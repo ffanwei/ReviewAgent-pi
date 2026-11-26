@@ -108,3 +108,12 @@
 - 结论：**prompt-only 全局多根因枚举 No-Go，不跑 34/91**。它让模型更愿意拆条，但没有把“已有 candidate 但只报一部分”的 hunk 定向补齐。
 - 下一步：改为 **candidate hunk 后置定向枚举**——只对已有 finding 的 candidate hunk 追问“还有没有独立根因”，不全局扩写；仍先 10 条 smoke。若不改结构，转 candidate 精度（43% none-match）。
 - 证据：`bench/experiments/exp-multifile-recall-M04-stage2-20261126/README.md`、`m04-stage2-report.{json,md}`。
+
+## Candidate 精度归因（2026-11-26，零模型 91 条）
+
+- 当前默认 280 findings / 111 命中；169 条未命中：45.0% 在无 GT hunk，36.1% 在有 GT 但未命中，18.9% 是同 hunk 的额外 findings；±2 行重复仅 6.5%，无 evidence 0，低置信 13.6%。
+- 过滤模拟：±2 去重 −0.1pp、confidence≥0.5 −1.4pp、排除 P3 −1.9pp、只留可靠性/安全 −4.5pp；唯一正向是排除「可测试性」+0.6pp、叠加测试路径 +0.7pp（丢 1 条命中 / 1 个 GT）。
+- 其他：每实例/每文件/每 10 行 cap 全部负向；title 去重 0 条；270/280 findings 本来就在新增行，changed-line scope −0.3~−0.5pp。
+- 结论：**candidate 精度没有可用的机械杠杆，不启动 34/91 A/B**。主要“未命中”是 GT 外问题或同 hunk 另一问题，硬过滤是在追不完整 GT，不是产品精度。
+- 若产品明确不报测试类建议，可把「可测试性」/测试路径排除作为独立产品规则（+0.6~0.7pp）；否则这条线收口。
+- 证据：`bench/experiments/exp-multifile-recall-M04-stage2-20261126/candidate-precision-attribution.md` 及其脚本。
