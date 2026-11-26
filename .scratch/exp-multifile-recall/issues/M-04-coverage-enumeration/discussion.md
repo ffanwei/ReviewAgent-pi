@@ -78,3 +78,10 @@
 - 机械过滤全部不划算：去重 −0.1pp、confidence −1.4pp、排 P3 −1.9pp、只留可靠性/安全 −4.5pp；cap 与 changed-line scope 也负向。
 - 唯一正向：排除「可测试性」+0.6pp，叠加测试路径 +0.7pp，代价 1 条命中 / 1 个 GT。收益太小，不值得 34/91。
 - 判断：candidate 精度不是重复/低置信问题，主要是 GT 不完整与同 hunk 另一问题；硬过滤会伤真问题。**不启动 candidate 精度 A/B**；若产品明确不报测试类建议，再单独立规则。
+
+## 2026-11-26 · Stage 3 候选 hunk 定向枚举
+
+- 形态：`limits.coverage.candidateHunkEnumeration` 默认 off；Phase 5 主候选产出后，只对已有候选所在的 hunk 追加一次同会话追问，要求补充未被已有候选覆盖的独立根因；不扩到其他 hunk，不写 no-issue。
+- 与 Stage 2 的区别：Stage 2 是 Phase 5 全局“同 hunk 多根因”清单；Stage 3 是候选后的窄范围追问，目标是减少全局提示带来的噪声。
+- 10 条 smoke：run-id `exp-multifile-recall-M04-stage3-20261126`，当前默认 + 该开关，单轮 judge，实例并发 5。
+- 判读：candidate hunk GT 覆盖是否上升；新增 findings 是否命中新 GT；±2 重复与 precision 是否可控；未过不跑 34/91。

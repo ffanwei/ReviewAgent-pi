@@ -320,6 +320,51 @@ test("Phase 5 二次扫描：新增候选并入主候选，PhaseRecord 仍为六
   expect(outcome.audit.phaseLog[4]?.note).toContain("合并重复 1 条");
 });
 
+test("M-04 candidateHunkEnumeration：只对已有候选的 hunk 追加定向补漏", async () => {
+  const extraCandidate = {
+    ...VALID_CANDIDATE,
+    id: "F002",
+    line: 20,
+    title: "Second independent issue in the same hunk",
+    rule: "MAINTAINABILITY-002",
+  };
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.coverage,
+        candidateHunkEnumeration: true,
+      },
+    },
+  };
+  const replies = [
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(`{"candidates":[${JSON.stringify(VALID_CANDIDATE)}]}`, 4),
+    textReply(
+      `{"candidates":[${JSON.stringify(VALID_CANDIDATE)},${JSON.stringify(extraCandidate)}]}`,
+      5,
+    ),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"F002","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, runtime);
+  const outcome = await run();
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", "F002"]);
+  expect(outcome.audit.phaseLog).toHaveLength(PHASE_COUNT);
+  expect(outcome.audit.phaseLog[4]?.requestCount).toBe(2);
+  expect(outcome.audit.phaseLog[4]?.note).toContain("候选 hunk 定向枚举新增 1 条");
+  const followUp = outcome.audit.requests[5]?.messages.at(-1)?.content ?? "";
+  expect(followUp).toContain("只看已有候选所在的 hunk");
+  expect(followUp).toContain("不要重复已有候选");
+});
+
 test("Zone A 稳定：可见工具面跨请求字节恒定（审计点分名 / wire 下划线名），消息前缀 append-only", async () => {
   const { run } = scriptedLoop(singleRoundScript());
   const outcome = await run();

@@ -255,6 +255,12 @@ export interface CoverageLimits {
    * hunk 内相互独立的缺陷分别成条，避免只报第一个最显眼的问题。默认 false。
    */
   readonly multiRootCauseEnumeration: boolean;
+  /**
+   * M-04 Stage 3：Phase 5 之后只对“已有候选的 hunk”追加一次定向补漏，追问是否
+   * 还有未被已有候选覆盖的独立根因。与 multiRootCauseEnumeration 的区别：
+   * 后者是全局 Phase 5 清单，本项是候选后的窄范围追问。默认 false。
+   */
+  readonly candidateHunkEnumeration: boolean;
 }
 
 export interface Limits {
@@ -344,6 +350,7 @@ export const DEFAULT_LIMITS: Limits = {
     },
     hunkEnumeration: false,
     multiRootCauseEnumeration: false,
+    candidateHunkEnumeration: false,
   },
 };
 
@@ -399,7 +406,7 @@ const MICRO_KEYS = [
   "argumentsSummaryChars",
   "progressDetailChars",
 ] as const;
-const COVERAGE_KEYS = ["repair", "hunkEnumeration", "multiRootCauseEnumeration"] as const;
+const COVERAGE_KEYS = ["repair", "hunkEnumeration", "multiRootCauseEnumeration", "candidateHunkEnumeration"] as const;
 const COVERAGE_REPAIR_KEYS = ["enabled", "maxRequests", "maxChars", "maxHunksPerRequest"] as const;
 
 
@@ -747,6 +754,11 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       coverageObj.multiRootCauseEnumeration,
       "limits.coverage.multiRootCauseEnumeration",
       DEFAULT_LIMITS.coverage.multiRootCauseEnumeration,
+    ),
+    candidateHunkEnumeration: boolOr(
+      coverageObj.candidateHunkEnumeration,
+      "limits.coverage.candidateHunkEnumeration",
+      DEFAULT_LIMITS.coverage.candidateHunkEnumeration,
     ),
   };
 

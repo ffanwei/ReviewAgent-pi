@@ -236,6 +236,7 @@ export async function runAgentReviewLoop(
   // 补漏请求，新增候选按 (file, line, category) 与主候选合并，主候选永不被丢弃。
   let phase5SweepState: "idle" | "requested" | "completed" = "idle";
   let phase5SweepCandidates: readonly unknown[] = [];
+  let phase5SweepMode: "sweep" | "candidate-hunk" | undefined;
   let emittedIds: ReadonlySet<string> = new Set();
   let emittedContentKeys: ReadonlySet<string> = new Set();
   let emittedRootKeys: ReadonlySet<string> = new Set();
@@ -638,7 +639,15 @@ export async function runAgentReviewLoop(
       if (parsed.parseFailure === undefined) {
         const merged = mergeSkillCandidates({
           primary: roundCandidates,
-          batches: [{ skill: "phase5-sweep", candidates: phase5SweepCandidates }],
+          batches: [
+            {
+              skill:
+                phase5SweepMode === "candidate-hunk"
+                  ? "candidate-hunk-enumeration"
+                  : "phase5-sweep",
+              candidates: phase5SweepCandidates,
+            },
+          ],
         });
         const mergedCount = merged.mergedCounts[0] ?? 0;
         const added = phase5SweepCandidates.length - mergedCount;
@@ -647,11 +656,13 @@ export async function runAgentReviewLoop(
         phase5SweepState = "completed";
         const previous = phaseLog.at(-1);
         if (previous !== undefined) {
+          const label =
+            phase5SweepMode === "candidate-hunk" ? "候选 hunk 定向枚举" : "六项镜头二次扫描";
           phaseLog[phaseLog.length - 1] = {
             ...previous,
             note: [
               previous.note,
-              `六项镜头二次扫描新增 ${String(added)} 条（合并重复 ${String(mergedCount)} 条）`,
+              `${label}新增 ${String(added)} 条（合并重复 ${String(mergedCount)} 条）`,
             ]
               .filter((part): part is string => part !== undefined && part.length > 0)
               .join("; "),
@@ -667,8 +678,19 @@ export async function runAgentReviewLoop(
     // Phase 5 之后、Phase 6 指令之前：顺序跑 skill 检视会话（ADR-0014）。
     // 种子 = 主会话此刻的 messages 快照；每个 skill 分叉自己的 history 与 ledger。
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
+      if (
+        runtime.limits.coverage.candidateHunkEnumeration &&
+        roundCandidates.length > 0 &&
+        phase5SweepState === "idle"
+      ) {
+        phase5SweepState = "requested";
+        phase5SweepMode = "candidate-hunk";
+        followUp(candidateHunkEnumerationMessage());
+        return false;
+      }
       if (runtime.limits.loop.phase5Sweep && phase5SweepState === "idle") {
         phase5SweepState = "requested";
+        phase5SweepMode = "sweep";
         followUp(phase5SweepMessage());
         return false;
       }
@@ -745,6 +767,7 @@ export async function runAgentReviewLoop(
     roundCandidates = [];
     phase5SweepState = "idle";
     phase5SweepCandidates = [];
+    phase5SweepMode = undefined;
     roundVerdicts = new Map();
     roundComplete = false;
     roundSkillBatches = [];
@@ -1094,6 +1117,39 @@ ${raw}`,
       // timestamp 不进 wire，字节门不受影响）
       timestamp: Date.now(),
     };
+  }
+
+  /**
+   * Phase 5 候选 hunk 定向补漏（`limits.coverage.candidateHunkEnumeration`）。
+   *
+   * 与全局 phase5Sweep 不同：只在主候选产出后，对已有候选所在的 hunk 追问
+   * “还有没有未被已有候选覆盖的独立根因”，不扩到其他 hunk，也不要求 no-issue。
+   */
+  function candidateHunkEnumerationMessage(): AgentMessage {
+    const existing = roundCandidates
+      .map((candidate) => {
+        if (!isRecord(candidate)) {
+          return undefined;
+        }
+        const file = typeof candidate.file === "string" ? candidate.file : "";
+        const line = typeof candidate.line === "number" ? candidate.line : 0;
+        const title = typeof candidate.title === "string" ? candidate.title : "";
+        return `${file}:${String(line)} ${title}`.trim();
+      })
+      .filter((line): line is string => line !== undefined && line.length > 0)
+      .join("\n");
+    const content = [
+      "Phase 5 定向补漏（同 hunk 多根因）。不要重复已有候选，只输出新增、且尚未被已有候选覆盖的独立根因。",
+      existing.length > 0 ? `已有候选：\n${existing}` : "已有候选：无",
+      "只看已有候选所在的 hunk。对每个这样的 hunk 判断：除了已有候选覆盖的根因，是否还有相互独立的缺陷根因？",
+      [
+        "- 不同根因分别成条；同一根因的多个症状合并；",
+        "- 不要扩到其他 hunk；没有新增就回空；不要为了凑数编造；",
+        "- 只报有代码证据的根因；No Evidence, No Finding 仍然有效。",
+      ].join("\n"),
+      '只回一个 JSON 对象：{"candidates":[...]}；没有新增就回 {"candidates":[]}。',
+    ].join("\n\n");
+    return { role: "user", content, timestamp: Date.now() };
   }
 
   /**

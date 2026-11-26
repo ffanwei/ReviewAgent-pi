@@ -117,3 +117,15 @@
 - 结论：**candidate 精度没有可用的机械杠杆，不启动 34/91 A/B**。主要“未命中”是 GT 外问题或同 hunk 另一问题，硬过滤是在追不完整 GT，不是产品精度。
 - 若产品明确不报测试类建议，可把「可测试性」/测试路径排除作为独立产品规则（+0.6~0.7pp）；否则这条线收口。
 - 证据：`bench/experiments/exp-multifile-recall-M04-stage2-20261126/candidate-precision-attribution.md` 及其脚本。
+
+## Stage 3 实现（2026-11-26，候选 hunk 定向枚举）
+
+- 开关：`limits.coverage.candidateHunkEnumeration`，默认 `false`。
+- 行为：Phase 5 主候选产出后，若存在已有候选，追加一次同会话定向补漏：
+  - 只列已有候选（file:line title）；
+  - 只问这些候选所在 hunk 是否还有未被覆盖的独立根因；
+  - 不扩到其他 hunk，不要求 no-issue，不回写账本；
+  - 新增候选按原候选门/Evidence Gate 合并。
+- 与 Stage 2 的区别：Stage 2 是 Phase 5 全局清单，Stage 3 是候选后的窄范围追问。
+- 测试：`agent-review-loop.test.ts` 覆盖“只对已有候选 hunk 追问 + 新增 1 条合并”；`config.test.ts` 覆盖默认关闭/显式开启。
+- 10 条 smoke：run-id `exp-multifile-recall-M04-stage3-20261126`，配置 `benchmark-aacr-v2-m04-candidate-hunk.jsonc`（当前默认 + 该开关），judge 单轮，实例并发 5。
