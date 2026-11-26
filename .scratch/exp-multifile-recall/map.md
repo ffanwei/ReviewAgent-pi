@@ -124,7 +124,8 @@ M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
 | M-02 | 文件分组计划 | 分片按字符打包，片内仍多文件；不是语义分组 | P0 | DONE | 确定性计划；文件不重复、尽量不拆；组大小/文件数有界；审计可见 | 2026-11-24 Stage 0 完成：`planGroups` + 13 单测；推荐 `directory-files5`；91 条 194 组 / 34 条子集 137 组；报告 `bench/experiments/exp-multifile-recall-M02-20261124/README.md` | [票](issues/M-02-file-grouping/ticket.md) · [讨论](issues/M-02-file-grouping/discussion.md) |
 | M-03 | 逐组独立检视 | 单遍注意力摊薄，工具/文件从 22.6 掉到 2.1 | P0 | DROPPED | 6+ 文件子集 B 提升；全量不回退 >2pp；tools/文件与 findings/GT 上升 | Stage 2：group-only B 28.5（ΔB −0.9pp）；**±2 行去重后单轮 B 33.6（+4.3pp）**；11–20 回退主因：5 文件组 candidate 11.3%。Stage 3 cap4：B 26.2，低于 files5 2.2pp、token +17%，**cap4 无效不进默认**。Stage 4 34 条（语义分组+逐文件枚举，2 轮）：B **30.7**（+1.4pp vs off，CI −4.1~+7.5；+2.3pp vs files5）；6–10 +10.3pp、11–20 **−4.0pp**、21+ +1.6pp；5 文件组 55.2%→13.7%、candidate 17.3%，**未过门禁，不进默认**；2026-11-26 按 No-Go 收口为 DROPPED，能力保留默认 off | [票](issues/M-03-group-pass/ticket.md) · [讨论](issues/M-03-group-pass/discussion.md) |
 | M-04 | 覆盖驱动候选枚举 | 到了但没报；输出不随 GT 扩张 | P1 | DROPPED | 每文件/组 candidate 或结构化 no-issue；recall 提升；precision 回退 ≤2pp | Stage 1：回执覆盖 9.9→82.7%；repair 仅 1 条 GT 命中；Stage 2 group-only：candidate hunk 15.8%、not-reached 84.2%；precision 主因是重复候选而非未接地/低置信度；去重后 precision 仍低于 off 9.8pp。2026-11-25 11–20 归因：Stage 4 读文件率 89.1%，125 条漏检 = 未读 4 + 读了但 not-reached **78（62.4%）** + candidate 未报 43；**逐 hunk 回执对症，repair 仍不是**。2026-11-26 no-issue 回执否决；candidate 未报 57% 为 partial。Stage 2 prompt-only 多根因 smoke：B 28.9 vs off 28.2（+0.7pp），同 hunk ≥2 finding 3→9，但 candidate GT 覆盖 61.8%→51.2%，+7 findings 只 +1 GT，**No-Go，不跑 34/91**。2026-11-26 candidate 精度零模型归因：169 条未命中中 45% 在无 GT hunk、36% 同 hunk 问题不对应；去重/置信度/P3/cap/changed-line 全部负向，唯一正向是排测试类 +0.7pp，**不启动精度 A/B**。Stage 3 候选 hunk 定向枚举 10 条 smoke：B 29.1 vs off 28.2（+0.9pp），R +2.7pp，P −7.6pp，±2 重复 0→6，+17 findings 只 +3 GT，**No-Go**；三条形态均失败，**M-04 按 DROPPED 收口** | [票](issues/M-04-coverage-enumeration/ticket.md) · [讨论](issues/M-04-coverage-enumeration/discussion.md) |
-| M-05 | 多文件评测与回归门禁 | 只看全量会掩盖分档退化 | P1 | BLOCKED | 固定多文件子集 + 成对 run + bootstrap CI + 回归阈值 | 2026-11-24 子集冻结：34 条 / 333 GT（6–10 13 + 11–20 17 + 21+ 4）；基线 P 43.5 / R 20.7 / B 28.1；Stage 2 已用该子集成对跑 group-only/off，并补 3 轮 off 重评；2026-11-26 阻塞：等 M-04 多根因枚举新形态，开跑前写死 judge 轮数与 −1pp/−2pp 阈值 | [票](issues/M-05-multifile-eval/ticket.md) · [讨论](issues/M-05-multifile-eval/discussion.md) |
+| M-05 | 多文件评测与回归门禁 | 只看全量会掩盖分档退化 | P1 | BLOCKED | 固定多文件子集 + 成对 run + bootstrap CI + 回归阈值 | 2026-11-24 子集冻结：34 条 / 333 GT（6–10 13 + 11–20 17 + 21+ 4）；基线 P 43.5 / R 20.7 / B 28.1；Stage 2 已用该子集成对跑 group-only/off，并补 3 轮 off 重评；2026-11-26 阻塞：M-04 三条形态全失败，等 M-06 新形态；开跑前写死 judge 轮数与 −1pp/−2pp 阈值 | [票](issues/M-05-multifile-eval/ticket.md) · [讨论](issues/M-05-multifile-eval/discussion.md) |
+| M-06 | not-reached 覆盖诊断 | 11–20 62.4% 漏检在 not-reached hunk；候选级修复碰不到 | P1 | DOING | Stage 0 可分离性；top 30% 覆盖 >50% not-reached GT 才进 Stage 1 | 2026-11-26 Stage 0 **通过**：M-01 91 条按实例 top30 LOO GT recall **61.0%**、precision 27.6%、AUC 0.744；`logChanged` 单特征 57.4%；11–20 55.5%、21+ 58.3%；Stage 4 34 条全局 56.0%。下一步 Stage 1：按增删行数 top30% 做 candidate-or-empty 二遍，先 10 smoke | [票](issues/M-06-not-reached-coverage/ticket.md) · [讨论](issues/M-06-not-reached-coverage/discussion.md) |
 
 ## 当前焦点
 
@@ -137,7 +138,9 @@ M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
 - [x] **M-04 Stage 2 prompt-only 多根因**：10 条 smoke B 28.9（+0.7pp vs off），同 hunk 多 finding 3→9，但 candidate GT 覆盖反降 61.8%→51.2%，No-Go；不跑 34/91。
 - [x] **M-04 candidate 精度归因**：91 条零模型；过滤/cap/changed-line 全部负向，唯一正向排测试类 +0.7pp；**不启动 34/91 A/B**，这条线收口。
 - [x] **M-04 Stage 3 候选 hunk 定向枚举**：10 条 smoke B 29.1（+0.9pp vs off），R +2.7pp，P −7.6pp，±2 重复 0→6，+17 findings 只 +3 GT；**No-Go，M-04 DROPPED**。
-- [ ] **M-05 Stage 2 正式口径（BLOCKED）**：M-04 无通过形态；需决定是否另开 not-reached 覆盖任务，或收口本分支。
+- [x] **M-06 Stage 0 not-reached 可分离性诊断**：M-01 91 条按实例 top30 LOO GT recall 61.0%、precision 27.6%；11–20 55.5%、21+ 58.3%；**通过**。
+- [ ] **M-06 Stage 1 top-K not-reached 二遍**：按增删行数 top30%，candidate-or-empty，不写 no-issue；先 10 条 smoke。
+- [ ] **M-05 Stage 2 正式口径（BLOCKED）**：等 M-06 Stage 1 通过后才跑 34 条 3 轮 + 91 成对。
 - [x] **precision 产品化**：±2 行去重收益不稳定（−0.2/+0.6），不单独产品化；只作为 M-04 smoke 的观测指标。
 
 ## 变更记录
@@ -175,4 +178,5 @@ M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
 - 2026-11-26：M-04 Stage 2 prompt-only 多根因 smoke：B 28.9 vs off 28.2（+0.7pp），同 hunk ≥2 finding 3→9，但 candidate GT 覆盖 61.8%→51.2%，+7 findings 只 +1 GT；**No-Go，不跑 34/91**。下一形态：候选 hunk 后置定向枚举。
 - 2026-11-26：candidate 精度零模型归因：169 条未命中中 45% 在无 GT hunk、36% 同 hunk 不对应；去重 −0.1pp、confidence −1.4pp、P3 −1.9pp、类别 −4.5pp、cap/scope 均负向；唯一正向排测试类 +0.7pp。**不启动精度 A/B**，M-04 需决定回 recall 结构杠杆或收口。
 - 2026-11-26：M-04 Stage 3 候选 hunk 定向枚举 10 条 smoke：B 29.1 vs off 28.2（+0.9pp），R +2.7pp，P −7.6pp，±2 重复 0→6，+17 findings 只 +3 GT；**No-Go**。M-04 三条形态全部失败，按 DROPPED 收口；M-05 仍 BLOCKED。
+- 2026-11-26：M-06 Stage 0 not-reached 可分离性诊断通过：M-01 91 条按实例 top30 LOO GT recall 61.0%、precision 27.6%、AUC 0.744；`logChanged` 单特征 57.4%；11–20 55.5%、21+ 58.3%；Stage 4 34 条全局 56.0%。下一步 Stage 1 top-K 二遍。
 - 2026-11-26：大 diff 分档数据汇总到 [大diff优化数据.md](大diff优化数据.md)：B/P/R、非缓存 token、总 token、秒/样本，以及 v3/arm2/Stage 4 的成本差异解释。

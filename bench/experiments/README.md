@@ -104,3 +104,9 @@
 | 目录 | 说明 | 结果 | 备注 |
 |---|---|---|---|
 | `exp-multifile-recall-M04-stage3-20261126/` | 10 条 smoke：当前默认 + `coverage.candidateHunkEnumeration`，只对已有候选所在 hunk 追问未覆盖的独立根因 | P 0.411 / R 0.225 / **B 0.291**（off 0.282，+0.9pp） | 同 hunk ≥2 finding 3→8，candidate hunk 含 GT 20→24；但 +17 findings 只 +3 GT，P −7.6pp，±2 重复 0→6，11–20 −6.3pp；**No-Go，M-04 DROPPED** |
+
+## 2026-11-26 · M-06 Stage 0 not-reached 可分离性
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M06-stage0-20261126/` | 零模型：Stage 4 34 条 + M-01 91 条，not-reached hunk 的 hunk/文件/diff/关键词特征 | M-01 91 条按实例 top30 LOO GT recall **61.0%**、precision 27.6%、AUC 0.744；`logChanged` 单特征 57.4% | 11–20 55.5%、21+ 58.3%、6–10 76.7%；Stage 4 34 条全局 56.0%；**通过**，可做 Stage 1 top-K 二遍 |
