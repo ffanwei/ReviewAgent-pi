@@ -32,6 +32,7 @@ export type {
   BoundaryLimits,
   ConfidenceLimits,
   FindingScopeLimits,
+  GroupPlanLimits,
   Limits,
   LoopLimits,
   MicroLimits,
@@ -589,6 +590,7 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
       values["limits.coverage.repair.maxChars"] = config.limits.coverage.repair.maxChars;
       values["limits.coverage.repair.maxHunksPerRequest"] =
         config.limits.coverage.repair.maxHunksPerRequest;
+      values["limits.coverage.hunkEnumeration"] = config.limits.coverage.hunkEnumeration;
       continue;
     }
     for (const [key, value] of Object.entries(entries)) {

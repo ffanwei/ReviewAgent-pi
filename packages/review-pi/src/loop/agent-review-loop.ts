@@ -35,7 +35,7 @@ import {
   TRUNCATION_MODEL_LENGTH,
   TRUNCATION_TOOL_BUDGET,
 } from "./constants.js";
-import { parseCandidatesReply, parseVerificationReply, type VerificationVerdict } from "../shared/parse.js";
+import { parseCandidatesReply, parseVerificationReply, type HunkReviewClaim, type VerificationVerdict } from "../shared/parse.js";
 import { MAX_SALVAGE_INPUT_CHARS, salvageCandidatesReply, salvageVerificationReply } from "./json-salvage.js";
 import {
   CANDIDATES_PHASE_INDEX,
@@ -167,6 +167,8 @@ export interface SkillPassRequest {
 
 export interface AgentReviewLoopOutcome {
   readonly findings: readonly Finding[];
+  /** Phase 5 逐 hunk 回执（M-04 Stage 1）；未启用 / 未产出时为空数组 */
+  readonly hunkReviews: readonly HunkReviewClaim[];
   /** 累计 usage：主会话 + skill 会话（skill 的真实成本不隐藏，ADR-0014 负后果一节已明示） */
   readonly usage: LlmUsage;
   readonly rounds: number;
@@ -227,6 +229,7 @@ export async function runAgentReviewLoop(
   let phaseParseRetries = 0;
   let shortRepairCalls = 0;
   let roundCandidates: readonly unknown[] = [];
+  const collectedHunkReviews: HunkReviewClaim[] = [];
   let roundVerdicts: ReadonlyMap<string, VerificationVerdict> = new Map();
   let roundComplete = false;
   // Phase 5 六项镜头二次扫描（limits.loop.phase5Sweep）：主候选产出后再发一次
@@ -527,6 +530,7 @@ export async function runAgentReviewLoop(
   };
   return {
     findings,
+    hunkReviews: collectedHunkReviews,
     usage,
     rounds: round,
     toolCalls: executedToolCalls + skillToolCalls,
@@ -940,6 +944,7 @@ export async function runAgentReviewLoop(
     parseCompactSupport(replyText);
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
+      collectedHunkReviews.push(...parsed.hunkReviews);
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
       candidateNormalizations.push(...normalized.records);
       if (phase5SweepState === "requested") {

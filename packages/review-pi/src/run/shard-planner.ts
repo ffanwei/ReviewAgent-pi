@@ -76,7 +76,7 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
   const prepared = blocks.map((block) => {
     const offset = hunkOffsets.get(block.path) ?? 0;
     hunkOffsets.set(block.path, offset + countHunks(block.text));
-    return prepareBlock(block, limits.maxShardChars, offset);
+    return prepareFileBlock(block, limits.maxShardChars, offset);
   });
   const packing = prepared.map((entry) => entry.block);
 
@@ -137,7 +137,7 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
   return { shards, blockCount: blocks.length, chars: diff.length };
 }
 
-interface PreparedBlock {
+export interface PreparedFileBlock {
   readonly block: DiffFileBlock;
   readonly truncation?: ShardTruncationRecord;
 }
@@ -152,7 +152,7 @@ interface PreparedBlock {
  *
  * 没有 hunk 的块（二进制 / 纯头部）无法安全截取，原样保留、不产生留痕。
  */
-function prepareBlock(block: DiffFileBlock, maxChars: number, hunkOffset: number): PreparedBlock {
+export function prepareFileBlock(block: DiffFileBlock, maxChars: number, hunkOffset: number): PreparedFileBlock {
   if (block.chars <= maxChars) {
     return { block };
   }

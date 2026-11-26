@@ -27,6 +27,7 @@ import {
 } from "../contracts/coverage.js";
 import type { ShardTruncationRecord } from "../contracts/run.js";
 import { parseUnifiedDiff, type ParsedFileChange, type ParsedHunk } from "../diff/parse.js";
+import type { HunkReviewClaim } from "../shared/parse.js";
 
 const ZERO_CAUSES: Record<NotReachedCause, number> = {
   "no-signal": 0,
@@ -300,6 +301,49 @@ export function markNoIssue(
     files: drafts,
     counts: computeCounts(drafts, ledger.counts.outOfHunk),
   };
+}
+
+/**
+ * M-04 Stage 1：把模型逐 hunk 回执里的 no-issue 写回账本。
+ *
+ * 只写仍是 `not-reached` 的 hunk；未知文件 / 未知 hunk / 空理由 / 已有
+ * candidate 的 hunk 都跳过。candidate 回执不在这里处理——finding 已由
+ * `backfillCandidates` 回填。单个坏回执不让整批失败。
+ */
+export function applyNoIssueClaims(
+  ledger: CoverageLedger,
+  claims: readonly HunkReviewClaim[],
+): CoverageLedger {
+  if (claims.length === 0) {
+    return ledger;
+  }
+  const files = new Map(ledger.files.map((file) => [normalizeFile(file.file), file]));
+  const selected = new Map<string, NoIssueClaim>();
+  for (const claim of claims) {
+    if (claim.status !== "no-issue" || claim.reason.trim().length === 0) {
+      continue;
+    }
+    const file = files.get(normalizeFile(claim.file));
+    if (file === undefined) {
+      continue;
+    }
+    const hunk = file.hunks.find((entry) => entry.index === claim.hunk);
+    if (hunk === undefined || hunk.status !== "not-reached") {
+      continue;
+    }
+    const key = `${file.file}\u0000${String(claim.hunk)}`;
+    if (!selected.has(key)) {
+      selected.set(key, { file: file.file, hunkIndex: claim.hunk, reason: claim.reason });
+    }
+  }
+  if (selected.size === 0) {
+    return ledger;
+  }
+  try {
+    return markNoIssue(ledger, [...selected.values()]);
+  } catch {
+    return ledger;
+  }
 }
 
 /**

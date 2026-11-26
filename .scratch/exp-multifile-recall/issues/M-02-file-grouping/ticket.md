@@ -1,6 +1,6 @@
 # M-02 文件分组计划
 
-- Status: `todo`
+- Status: `done`
 - 优先级：P0
 - 分支：`exp-multifile-recall`
 - 讨论归档：[discussion.md](discussion.md)
@@ -30,9 +30,23 @@
 - 审计字段完整，能被 M-03 直接消费。
 - 不改模型调用与 findings。
 
+## Stage 0 结果（2026-11-24）
+
+- 实现：`packages/review-pi/src/run/group-planner.ts`，`planGroups(diff, limits)`；未接入运行时。
+- 单测：`group-planner.test.ts` 13 个用例；与 `shard-planner.test.ts` 共 28 个通过；typecheck/build 通过。
+- 零模型数据：91 条实际送审 diff；当前 shard **91 条全部 1 片**。
+- 推荐默认：`keyMode=directory`、`maxFilesPerGroup=5`、`maxGroupChars=120000`、`maxGroups=16`、`contextSummaryChars=8000`。
+  - 91 条：**194 组**，均值 2.13 / 样本，最大 12，0 条超 16；输入开销 1.08x。
+  - 34 条固定子集：**137 组**，均值 4.03 / 样本，最大 12。
+  - 分档：2–5 文件保持 1 组；6–10 平均 2.69；11–20 平均 3.94；21+ 平均 8.75。
+- 备选：`diff-order-files5` 169 组（缓存/顺序更稳）；`directory-files10` 137 组但 6–10 不拆。
+- 产物：`bench/experiments/exp-multifile-recall-M02-20261124/`（README、`grouping-plan.{json,md}`、`group-plan-audit.json`、`analyze_grouping.mjs`）。
+- 边界：运行时接入、config 键与 audit 字段归 M-03；当前不改变模型调用与 findings。
+
 ## 待决
 
-- 分组键：目录、语言、文件数、字符预算，优先级如何组合。
-- 组大小默认值：字符上限与文件数上限。
-- 是否允许一个文件跨组；若不跨，单文件超预算如何降级。
-- 与缓存前缀稳定性的关系：分组变化会不会破坏 cache 命中。
+- ~~分组键：目录、语言、文件数、字符预算，优先级如何组合~~ → Stage 0 推荐 `directory`；`diff-order` 为缓存备选，待 M-03 小样本比较。
+- ~~组大小默认值~~ → 推荐 `maxFilesPerGroup=5`、`maxGroupChars=120000`、`maxGroups=16`。
+- 是否允许一个文件跨组 → 不允许；同路径块先合并，单文件超预算显式截取。
+- 与缓存前缀稳定性的关系：目录模式会改文件顺序，M-03 需量 cache 命中；必要时退回 `diff-order-files5`。
+- 旧 shard 映射：当前旧 shard 全为 1，`blockIndexes` 足够；split 触发后需在 M-03 补映射。

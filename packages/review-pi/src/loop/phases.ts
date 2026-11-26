@@ -96,6 +96,78 @@ export function buildStageInstruction(
 export const CANDIDATES_PHASE_INDEX = 4;
 
 /**
+ * 组内逐文件枚举（M-03 Stage 4）：只追加 Phase 5 的检查清单，不拆会话、
+ * 不改 Finding schema。多文件组要求模型先逐文件检查，再输出 candidates；
+ * 单文件 / 空列表返回 undefined（消息逐字节不变）。
+ */
+export function buildPerFileEnumerationBrief(
+  files: readonly { readonly path: string; readonly hunks: number }[],
+): string | undefined {
+  if (files.length <= 1) {
+    return undefined;
+  }
+  const lines = files.map(
+    (file) => `- ${file.path}（${String(file.hunks)} 个变更 hunk）`,
+  );
+  return [
+    "## 逐文件枚举（本遍必须覆盖）",
+    `本遍包含 ${String(files.length)} 个文件。输出 candidates 前，先逐个文件检查其全部变更 hunk：`,
+    ...lines,
+    "要求：",
+    "- 每个文件至少完成一次明确判断；不要因为文件多而合并跳过或只看第一个文件。",
+    "- 有可证据支撑的缺陷才输出 candidate；没有问题的文件不要编造候选。",
+    "- 仍然只输出一个 JSON 对象；逐文件检查不改变 Finding schema。",
+  ].join("\n");
+}
+
+/**
+ * 组内逐 hunk 回执（M-04 Stage 1）：Phase 5 追加本遍 hunk 清单，要求每个
+ * hunk 给 candidate 或 no-issue。只改阶段消息；候选仍走原 Finding schema。
+ */
+export interface HunkEnumerationFile {
+  readonly path: string;
+  readonly hunks: readonly {
+    readonly index: number;
+    readonly newStart: number;
+    readonly newCount: number;
+  }[];
+}
+
+export function buildPerHunkEnumerationBrief(
+  files: readonly HunkEnumerationFile[],
+): string | undefined {
+  const withHunks = files.filter((file) => file.hunks.length > 0);
+  const total = withHunks.reduce((sum, file) => sum + file.hunks.length, 0);
+  if (total === 0) {
+    return undefined;
+  }
+  const lines: string[] = [];
+  for (const file of withHunks) {
+    lines.push(`- ${file.path}`);
+    for (const hunk of file.hunks) {
+      const range =
+        hunk.newCount > 0
+          ? `新侧 ${String(hunk.newStart)}–${String(hunk.newStart + hunk.newCount - 1)} 行`
+          : "新侧无行（删除）";
+      lines.push(`  - hunk #${String(hunk.index)}（${range}）`);
+    }
+  }
+  return [
+    "## 逐 hunk 回执（本遍必须覆盖）",
+    `本遍包含 ${String(withHunks.length)} 个文件、${String(total)} 个变更 hunk。输出前必须逐个 hunk 判断：`,
+    ...lines,
+    "要求：",
+    "- 每个 hunk 恰好一条回执；`hunk` 用上面的 1-based 序号。",
+    "- 有可证据支撑的缺陷 → `status=\"candidate\"`，并在 candidates 里给出对应 finding（file/line 落在该 hunk）。",
+    "- 没有可证据支撑的缺陷 → `status=\"no-issue\"`，`reason` 写一行中文理由；不要为了凑回执编造候选。",
+    "- 不确定时按 no-issue 处理；No Evidence, No Finding 仍然有效。",
+    "- 只输出一个 JSON 对象，顶层同时含 candidates 与 hunkReviews：",
+    '{"candidates":[...],"hunkReviews":[{"file":"src/Foo.java","hunk":1,"status":"no-issue","reason":"仅调整日志文案，无行为变化"},{"file":"src/Bar.java","hunk":2,"status":"candidate","reason":"空指针路径"}]}',
+    "- hunkReviews 只描述判断，不替代候选的 Finding schema；候选字段保持不变。",
+  ].join("\n");
+}
+
+/**
  * 测试文件提示（`limits.testFiles.skip`）：只作阶段消息的**可选附加段**，
  * `PHASE_INSTRUCTIONS` 本体保持稳定（与 Phase 6 skill brief 同缝）。
  *

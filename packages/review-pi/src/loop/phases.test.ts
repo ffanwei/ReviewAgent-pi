@@ -5,6 +5,8 @@ import {
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
   buildPhaseInstruction,
+  buildPerFileEnumerationBrief,
+  buildPerHunkEnumerationBrief,
   buildStageInstruction,
 } from "./phases.js";
 
@@ -63,4 +65,41 @@ test("compact：Phase 1 合并风险分级、Phase 3 允许空 neededContext，�
       expect(compact).toBe(buildPhaseInstruction(index, false));
     }
   }
+});
+
+test("逐文件枚举只在多文件时生成 Phase 5 检查清单", () => {
+  expect(buildPerFileEnumerationBrief([])).toBeUndefined();
+  expect(buildPerFileEnumerationBrief([{ path: "src/A.java", hunks: 2 }])).toBeUndefined();
+  const brief = buildPerFileEnumerationBrief([
+    { path: "src/A.java", hunks: 2 },
+    { path: "src/B.java", hunks: 1 },
+  ]);
+  expect(brief).toContain("逐文件枚举");
+  expect(brief).toContain("src/A.java（2 个变更 hunk）");
+  expect(brief).toContain("src/B.java（1 个变更 hunk）");
+  expect(brief).toContain("逐文件检查不改变 Finding schema");
+  expect(brief).not.toContain("fileVerdicts");
+});
+
+test("逐 hunk 回执列出文件与 hunk，并要求 candidate/no-issue", () => {
+  expect(buildPerHunkEnumerationBrief([])).toBeUndefined();
+  expect(buildPerHunkEnumerationBrief([{ path: "src/A.java", hunks: [] }])).toBeUndefined();
+  const brief = buildPerHunkEnumerationBrief([
+    {
+      path: "src/A.java",
+      hunks: [
+        { index: 1, newStart: 10, newCount: 3 },
+        { index: 2, newStart: 40, newCount: 1 },
+      ],
+    },
+    { path: "src/B.java", hunks: [{ index: 1, newStart: 0, newCount: 0 }] },
+  ]);
+  expect(brief).toContain("逐 hunk 回执");
+  expect(brief).toContain("2 个文件、3 个变更 hunk");
+  expect(brief).toContain("hunk #1（新侧 10–12 行）");
+  expect(brief).toContain("hunk #2（新侧 40–40 行）");
+  expect(brief).toContain("新侧无行（删除）");
+  expect(brief).toContain('"hunkReviews"');
+  expect(brief).toContain('"status":"no-issue"');
+  expect(brief).toContain("No Evidence, No Finding");
 });

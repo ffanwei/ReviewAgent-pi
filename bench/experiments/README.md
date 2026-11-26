@@ -5,6 +5,7 @@
 
 归档脚本：`python bench/experiments/archive_run.py ...`（见脚本头注释）。
 纪律：审计 config 快照中的 key / secret / token 字段一律写为 `[redacted]`；不复制用户配置文件。
+命名（2026-11-24 起）：run-id 与归档目录用 `{branch}-{taskId}[-{stage}]-{YYYYMMDD}`，例如 `exp-multifile-recall-M05-stage2-20261124`；历史目录不追溯改名。
 
 ## 2026-11-21 · F-01b iterB10 A/B
 
@@ -43,3 +44,45 @@
 | `2026-11-22-f04/old-arm2.json` | 旧 0.6.1 arm2 1489 findings | grounded 1022 / unverified 463 / unverifiable 4 |
 | `2026-11-22-f04/eval_grounding.mjs` | 零模型回放脚本（编译后的 grounding 模块） | 只读审计 + git show head 文件 |
 | `2026-11-22-f04/README.md` | 方法与误杀风险说明 | drop 会排除约 32%，默认 off |
+
+## 2026-11-23 · M-01 当前默认 91 条基线
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `2026-11-23-m01/` | 当前默认（F-02 后代码，split 开），实例并发 5，judge 单轮 | P 0.396 / R 0.223 / **B 0.285** | 91/91 ok；**91 条全部无分片**（送审 diff 最大 80,730 字）；ΔB vs v3 −1.3pp（95% CI −5.1 ~ +2.5）；逐样本产物在外部 evaluation 结果目录 |
+
+## 2026-11-24 · M-05 Stage 0 多文件子集
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M05-stage0-20261124/` | 冻结 6+ 文件子集：6–10 13 + 11–20 17 + 21+ 4 | 34 条 / 333 GT；P 0.435 / R 0.207 / **B 0.281** | 子集 `bench/aacr-bench-v2/configs/iterF91-multifile34.jsonl`；只按预处理文件数选，不看 GT 类别 |
+
+## 2026-11-24 · M-02 Stage 0 文件分组计划
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M02-20261124/` | 零模型分组计划：directory-files5 等变体对比 | 91 条 91 片 → 推荐 **194 组**；34 条子集 → **137 组** | 模块 `packages/review-pi/src/run/group-planner.ts`；13 单测；未接入运行时；输入开销约 1.08x |
+
+## 2026-11-24 · M-03/M-04 Stage 1 smoke
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M03-stage1-20261124/` | 10 条多文件 smoke：分组 + per-group repair | P 0.277 / R 0.369 / **B 0.316**（旧 0.487 / 0.198 / 0.282） | 58 组；回执覆盖 82.7%；repair 仅 1 条 GT 命中、0.684M token；单轮 judge |
+
+## 2026-11-24 · M-03 Stage 2 34 条与候选去重
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M03-stage2-20261124/` | 34 条固定子集：group-only vs off；再做零模型 precision 扫描与过滤后重评 | group-only P 0.266 / R 0.306 / **B 0.285**（off 0.461 / 0.215 / 0.293，ΔB −0.9pp，CI −6.0~+4.4）；**±2 行去重后 B 0.336（+4.3pp）**，R 0.312 | on 2 轮 judge、过滤 arm 1 轮、off 3 轮；重复候选：on 70 同行 / 91 ±2 行，off 0 / 1；11–20 回退主因：81% hunk 在 5 文件组、candidate 11.3%；四组 run 已归档 `runs/` |
+
+## 2026-11-25 · M-03 Stage 3 maxFilesPerGroup=4
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M03-stage3-files4-20261124/` | 只把组上限 5→4，34 条 group-only；judge 分 9 块后合并 round1 | files4 P 0.235 / R 0.297 / **B 0.262**（files5 0.285，ΔB −2.2pp，CI −5.6~+1.2）；11–20 B 0.229，仍比 off 低 6.7pp | cap4 生效（160 组、5 文件组 0），但组数 +18%、token +17%、recall 反降；**cap4 不修复问题，不进默认** |
+
+## 2026-11-25 · M-03 Stage 4 语义分组 + 组内逐文件枚举
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M03-stage4-semantic-perfile-20261125/` | 34 条固定子集：`keyMode=semantic`（只发文件元信息）+ `perFileEnumeration`（Phase 5 逐文件清单）；repair off；2 轮分块 judge | P 0.296 / R 0.320 / **B 0.307**（off 0.293，+1.4pp，CI −4.1~+7.5；files5 0.285，+2.3pp）；6–10 +10.3pp、**11–20 −4.0pp**、21+ +1.6pp | 168 组；5 文件组 55.2%→13.7%；candidate 17.3%；findings 306、重复 41、非缓存 token 8.00M；**未过门禁，不进默认**；`typescript-go` 需 maxGroups=24 才能跑（19 组） |

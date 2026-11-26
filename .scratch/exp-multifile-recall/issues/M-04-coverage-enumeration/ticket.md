@@ -1,6 +1,6 @@
 # M-04 覆盖驱动候选枚举
 
-- Status: `todo`
+- Status: `claimed`
 - 优先级：P1
 - 分支：`exp-multifile-recall`
 - 讨论归档：[discussion.md](discussion.md)
@@ -30,9 +30,64 @@
 - 无伪造证据；无证据候选被拒绝的计数可审计。
 - token/请求有上限，补看不接近全量重扫。
 
+## Stage 1 结果（2026-11-24）
+
+- 形态：复用 per-group coverage repair；每组 pass 独立 8 请求预算。
+- 覆盖：candidate hunk 24.4%（旧 9.9%）；no-issue 58.2%（旧 0）；not-reached 17.3%（旧 90.1%）；回执覆盖 82.7%。
+- 质量：P 27.7 / R 36.9 / B 31.6；旧 P 48.7 / R 19.8 / B 28.2。
+- repair 贡献：143 请求 / 0.684M 非缓存 token（18.6%）；8 条 CR findings，仅 **1 条命中 GT（12.5%）**；rejected 29。
+- 近似 group-only：去掉 CR findings 后 P 28.6 / R 36.0 / B 31.9，略高于 group+repair。
+- 结论：repair 是“覆盖账本工具”，不是 recall 工具；默认不值得开关。precision 仍是主要风险。
+- 证据：`bench/experiments/exp-multifile-recall-M03-stage1-20261124/README.md`、`repair-contribution.json`。
+
+## Stage 2 结果（2026-11-24，group-only 无 repair）
+
+- 未开 repair 时：candidate hunk 15.8%，no-issue 0，not-reached 84.2%；回执覆盖仍低。
+- precision 归因：on 346 条中 70 条同行重复、91 条 ±2 行近重复；grounded-only 过滤 B 25.0、conf≥0.5 B 28.0，均伤 recall。
+- 输出层 ±2 行去重后单轮 B 33.6（+4.3pp vs off），但 precision 36.3 仍低于 off 46.1。
+- 结论：**repair 是覆盖账本工具，不是 recall/precision 工具**；当前不进默认。M-04 若继续，目标是结构化 no-issue 账本，而不是追 B。
+- 证据：`bench/experiments/exp-multifile-recall-M03-stage2-20261124/README.md`。
+
 ## 待决
 
 - `no-issue` 是否必须带 evidence，还是允许“已读但无问题”的结构化声明。
 - 逐文件回执与逐组回执的粒度取舍。
 - 补看开启的默认值：继续 off，还是仅在多文件组内开。
 - 如何避免“为了回执而编 no-issue”。
+- repair 若继续：先明确账本用途与精度指标，不再用 Overall B 作为主验收。
+
+## 11–20 归因（2026-11-25，Stage 4 审计）
+
+- 方法：零模型，把 11–20 的 175 GT 映射到 coverage hunk，并从 shard session 读取 `review_get_file` 调用范围。
+- Stage 4：读取文件率 **89.1%**；漏检 125 条中，未读文件仅 **4（3.2%）**，读了但 hunk `not-reached` **78（62.4%）**，hunk candidate 但未报 **43（34.4%）**。
+- files5：未读 8（6.0%）/ 读了但 not-reached 83（61.9%）/ candidate 未报 42（31.3%）。
+- off：未读 43（31.6%）/ 读了但 not-reached 61（44.9%）/ candidate 未报 22（16.2%）。
+- candidate hunk 的 GT recall 也只有 46.9%（Stage 4）；not-reached hunk 12.8%。
+- 结论：多文件形态已经“读到文件”，瓶颈是 **hunk 没有进入候选判断**。M-04 的逐 hunk candidate/no-issue 回执是对症的；repair 仍然不是。
+- 理论上限：若 78 条 not-reached GT 都进入 candidate，按当前 candidate recall 折算约 +36 GT（+20.6pp recall）；实际会受 precision/成本约束。
+- 证据：`bench/experiments/exp-multifile-recall-M03-stage4-semantic-perfile-20261125/cause-11-20.md`。
+
+## Stage 1 结果（2026-11-26，逐 hunk 回执 smoke）
+
+- 实现：`limits.coverage.hunkEnumeration`（默认 off）；Phase 5 列出本遍 hunk，要求每个 hunk 给 candidate / no-issue；no-issue 写回覆盖账本。
+- 10 条 smoke：回执覆盖率 81.5%（candidate 23.6% + no-issue 58.0% + not-reached 18.5%）。
+- 质量：P 32.7 / R 33.3 / B 33.0；Stage 4 为 30.8 / 35.1 / 32.8。ΔB +0.2pp，R −1.8pp。
+- 风险：no-issue hunk 内 27 条 GT 只覆盖 1 条，**26 条 GT 被 no-issue 埋掉**；多数理由写“行为等价”，不是“不确定”。
+- 结论：**no-issue 写回路线否决，不上 34/91**。逐 hunk 枚举没有提高 candidate 率，只新增了一条把 GT 标成无问题的路径。
+- 证据：`bench/experiments/exp-multifile-recall-M04-stage1-20261125/m04-smoke-report.md`。
+
+## Candidate 未报归因（2026-11-26）
+
+- Stage 4 34 条：198 个 candidate hunk；含 GT 105 个；candidate hunk 内 GT 190、覆盖 90（47.4%）。
+- findings 298，平均 1.51 条/candidate hunk；93/198（47.0%）candidate hunk 没有 GT。
+- 100 条未报 GT：57% 是“命中一部分仍漏其他”（同 hunk 多 GT，报了 1–2 条就停）；43% 是“finding 与该 hunk 的 GT 完全不对应”。
+- 下一步：同 hunk 多根因枚举（打 57% partial），或先治理 candidate 选择/范围（47% 无 GT + 43% none-match）；不再做 no-issue。
+- 证据：`bench/experiments/exp-multifile-recall-M03-stage4-semantic-perfile-20261125/candidate-miss-report.md`。
+
+## 下一步（2026-11-26，Stage 2 选择）
+
+- 选择：先做 **同 hunk 多根因枚举**，目标是 57% 的 partial 未报 GT；candidate 选择/精度作为并行的第二杠杆，不在本轮混入。
+- 形态：新增 `limits.coverage.multiRootCauseEnumeration`（默认 off）。开启后只在 Phase 5 追加一段“同一 hunk 内所有独立根因分别成条”的检查清单；不拆会话、不改 Finding schema、不引入 no-issue 回写。
+- 基线：当前默认（`group.enabled=false`、repair off），这样结论可直接用于产品默认，而不是只对 Stage 4 生效。
+- 验收：10 条 smoke 先看 candidate 数、同 hunk 多 finding 比例与 recall；通过后 34 条成对 2–3 轮 judge，要求 6+ 子集 recall 提升、precision 回退 ≤2pp、全量 B 不回退；未过不跑 91。
+- 风险：prompt-only 可能只增加重复候选而不增加覆盖；smoke 同时记录 findings/hunk、±2 行重复与 candidate hunk 无 GT 比例。

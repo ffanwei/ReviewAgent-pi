@@ -174,6 +174,28 @@ export interface SplitLimits {
   readonly concurrency: number;
 }
 
+/**
+ * M-02 文件级分组（Stage 1 原型）：按文件数 + 字符双上限分组，每组独立检视。
+ *
+ * - `enabled = false`（缺省）时完全走现有 split/single-pass 路径；
+ * - `keyMode` 决定分组键：diff-order / directory / language；
+ * - 与 `limits.split` 互斥：`group.enabled = true` 时优先使用文件级分组；
+ * - `maxGroups` 是成本护栏，超限在预检期显式报错。
+ */
+export interface GroupPlanLimits {
+  readonly enabled: boolean;
+  readonly keyMode: "diff-order" | "directory" | "language" | "semantic";
+  readonly maxFilesPerGroup: number;
+  readonly maxGroupChars: number;
+  readonly maxGroups: number;
+  readonly contextSummaryChars: number;
+  /**
+   * 组内逐文件枚举（M-03 Stage 4）：多文件组在 Phase 5 追加逐文件检查清单，
+   * 要求模型先逐文件、再输出 candidates。只改阶段消息，不改六阶段结构。
+   */
+  readonly perFileEnumeration: boolean;
+}
+
 export interface ArchiveLimits {
   readonly maxArchiveBytes: number;
   readonly maxEntries: number;
@@ -222,6 +244,12 @@ export interface CoverageRepairLimits {
 
 export interface CoverageLimits {
   readonly repair: CoverageRepairLimits;
+  /**
+   * M-04 Stage 1：Phase 5 逐 hunk 回执。开启后多文件（或任意）pass 的阶段消息
+   * 附带本遍 hunk 清单，要求每个 hunk 给出 candidate 或 no-issue；`no-issue`
+   * 写回覆盖账本。默认 false，不改变既有 wire 字节。
+   */
+  readonly hunkEnumeration: boolean;
 }
 
 export interface Limits {
@@ -236,6 +264,7 @@ export interface Limits {
   readonly evidence: EvidenceLimits;
   readonly boundary: BoundaryLimits;
   readonly split: SplitLimits;
+  readonly group: GroupPlanLimits;
   readonly archive: ArchiveLimits;
   readonly micro: MicroLimits;
   readonly retrieval: RetrievalLimits;
@@ -277,6 +306,15 @@ export const DEFAULT_LIMITS: Limits = {
   evidence: { mode: "warn", minMatchChars: 30 },
   boundary: { maxFiles: 10, maxDiffLines: 2_000, maxDiffChars: 1_000_000 },
   split: { enabled: true, maxShardChars: 120_000, maxShards: 12, contextSummaryChars: 8_000, concurrency: 1 },
+  group: {
+    enabled: false,
+    keyMode: "directory",
+    maxFilesPerGroup: 5,
+    maxGroupChars: 120_000,
+    maxGroups: 16,
+    contextSummaryChars: 8_000,
+    perFileEnumeration: false,
+  },
   archive: {
     maxArchiveBytes: 8 * 1024 * 1024,
     maxEntries: 2_000,
@@ -299,11 +337,12 @@ export const DEFAULT_LIMITS: Limits = {
       maxChars: 24_000,
       maxHunksPerRequest: 6,
     },
+    hunkEnumeration: false,
   },
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "evidence", "boundary", "split", "archive", "micro", "retrieval", "coverage"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "evidence", "boundary", "split", "group", "archive", "micro", "retrieval", "coverage"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -335,6 +374,15 @@ const BOUNDARY_KEYS = ["maxFiles", "maxDiffLines", "maxDiffChars"] as const;
 const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
 const SPLIT_KEYS = ["enabled", "maxShardChars", "maxShards", "contextSummaryChars", "concurrency"] as const;
+const GROUP_KEYS = [
+  "enabled",
+  "keyMode",
+  "maxFilesPerGroup",
+  "maxGroupChars",
+  "maxGroups",
+  "contextSummaryChars",
+  "perFileEnumeration",
+] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
 const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun"] as const;
 const MICRO_KEYS = [
@@ -345,7 +393,7 @@ const MICRO_KEYS = [
   "argumentsSummaryChars",
   "progressDetailChars",
 ] as const;
-const COVERAGE_KEYS = ["repair"] as const;
+const COVERAGE_KEYS = ["repair", "hunkEnumeration"] as const;
 const COVERAGE_REPAIR_KEYS = ["enabled", "maxRequests", "maxChars", "maxHunksPerRequest"] as const;
 
 
@@ -572,6 +620,56 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  const groupObj = optionalObject(limits.group, "limits.group", warnings);
+  assertKnownKeys(groupObj, GROUP_KEYS, "limits.group", warnings);
+  const groupKeyMode = groupObj.keyMode;
+  if (
+    groupKeyMode !== undefined &&
+    groupKeyMode !== "diff-order" &&
+    groupKeyMode !== "directory" &&
+    groupKeyMode !== "language" &&
+    groupKeyMode !== "semantic"
+  ) {
+    throw new Error('limits.group.keyMode must be "diff-order", "directory", "language" or "semantic"');
+  }
+  const group: GroupPlanLimits = {
+    enabled: boolOr(groupObj.enabled, "limits.group.enabled", DEFAULT_LIMITS.group.enabled),
+    keyMode: groupKeyMode ?? DEFAULT_LIMITS.group.keyMode,
+    maxFilesPerGroup: intOr(
+      groupObj.maxFilesPerGroup,
+      "limits.group.maxFilesPerGroup",
+      1,
+      200,
+      DEFAULT_LIMITS.group.maxFilesPerGroup,
+    ),
+    maxGroupChars: intOr(
+      groupObj.maxGroupChars,
+      "limits.group.maxGroupChars",
+      10_000,
+      100_000_000,
+      DEFAULT_LIMITS.group.maxGroupChars,
+    ),
+    maxGroups: intOr(
+      groupObj.maxGroups,
+      "limits.group.maxGroups",
+      1,
+      64,
+      DEFAULT_LIMITS.group.maxGroups,
+    ),
+    contextSummaryChars: intOr(
+      groupObj.contextSummaryChars,
+      "limits.group.contextSummaryChars",
+      1_000,
+      64_000,
+      DEFAULT_LIMITS.group.contextSummaryChars,
+    ),
+    perFileEnumeration: boolOr(
+      groupObj.perFileEnumeration,
+      "limits.group.perFileEnumeration",
+      DEFAULT_LIMITS.group.perFileEnumeration,
+    ),
+  };
+
   const archiveObj = optionalObject(limits.archive, "limits.archive", warnings);
   assertKnownKeys(archiveObj, ARCHIVE_KEYS, "limits.archive", warnings);
   const archive: ArchiveLimits = {
@@ -634,7 +732,12 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         DEFAULT_LIMITS.coverage.repair.maxHunksPerRequest,
       ),
     },
+    hunkEnumeration: boolOr(
+      coverageObj.hunkEnumeration,
+      "limits.coverage.hunkEnumeration",
+      DEFAULT_LIMITS.coverage.hunkEnumeration,
+    ),
   };
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, evidence, boundary, split, archive, micro, retrieval, coverage };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, evidence, boundary, split, group, archive, micro, retrieval, coverage };
 }

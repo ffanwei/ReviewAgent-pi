@@ -1,6 +1,6 @@
 # M-01 当前默认 91 条基线复跑
 
-- Status: `todo`
+- Status: `done`
 - 优先级：P0
 - 分支：`exp-multifile-recall`
 - 讨论归档：[discussion.md](discussion.md)
@@ -35,3 +35,12 @@
 - 并发用 1 还是 8；若用 8，先确认 findings 集合与串行等价。
 - judge 单轮先跑，还是直接 3 轮。
 - 是否复用同一 91 交集与 OCR 归档，避免换分母。
+
+## 结果（2026-11-23）
+
+- run-id `m01-default-c5-20261123`，commit `742623b`，实例并发 5，judge `deepseek-v4-pro` 单轮。
+- 91/91 ok，0 failed / 0 skipped，metrics `missing_instances=0`。
+- 全量：P 39.6% / R 22.3% / B **28.5%**；ΔB vs v3 −1.3pp（95% CI −5.1 ~ +2.5）；ΔB vs OCR −5.3pp（95% CI −9.7 ~ −0.7）。
+- **91 条全部无分片**；实际送审 diff 最大 80,730 字符，低于 `maxShardChars=120000`。当前默认在 iterF91 上仍是单遍基线。
+- 报告与复算脚本：`bench/experiments/2026-11-23-m01/`（`README.md`、`report.json`、`report.md`、`metrics-summary.json`、`analyze_m01.mjs`）。
+- 原始结果、审计与日志在仓外：`D:/Project/bench/aacr-bench/evaluation/results/iterF91/reviewpi/m01-default-c5-20261123/`。

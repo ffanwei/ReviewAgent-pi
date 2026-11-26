@@ -139,3 +139,28 @@ test("parseVerificationReply 分级原因：missing verdicts 是 missing-key", (
   expect(out.complete).toBe(true);
 });
 
+
+test("parseCandidatesReply 解析 hunkReviews 并过滤非法条目", () => {
+  const out = parseCandidatesReply(
+    JSON.stringify({
+      candidates: [],
+      hunkReviews: [
+        { file: "src/A.java", hunk: 1, status: "no-issue", reason: "仅重命名" },
+        { file: "src/B.java", hunkIndex: 2, status: "candidate", reason: "空指针" },
+        { file: "src/C.java", hunk: 0, status: "no-issue", reason: "非法序号" },
+        { file: "src/D.java", hunk: 1, status: "no-issue", reason: "  " },
+        { file: "src/A.java", hunk: 1, status: "candidate", reason: "重复" },
+      ],
+    }),
+  );
+  expect(out.candidates).toEqual([]);
+  expect(out.hunkReviews).toEqual([
+    { file: "src/A.java", hunk: 1, status: "no-issue", reason: "仅重命名" },
+    { file: "src/B.java", hunk: 2, status: "candidate", reason: "空指针" },
+  ]);
+});
+
+test("parseCandidatesReply 没有 hunkReviews 时为空数组", () => {
+  expect(parseCandidatesReply('{"candidates":[]}').hunkReviews).toEqual([]);
+  expect(parseCandidatesReply("garbage").hunkReviews).toEqual([]);
+});

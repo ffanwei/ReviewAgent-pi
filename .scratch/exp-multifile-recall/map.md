@@ -2,7 +2,7 @@
 
 > 分支：`exp-multifile-recall`（从 `exp-flow` @ `09870c7` 切出）
 > 状态：active
-> 更新：2026-11-23
+> 更新：2026-11-25
 > 设计依据：[`size-summary-2026-11-22.md`](../../../bench/aacr-bench-v2/ocr/full/size-summary-2026-11-22.md) + 本次按文件数复算
 > 约定：每个任务一个目录 `issues/<task-id>/`，内含 `ticket.md`（详情票）与 `discussion.md`（讨论归档）；本文件只做索引、状态与验收证据。
 
@@ -39,6 +39,21 @@
 - precision 各档仍有 32%–50%；问题主要是 recall，不是 precision。
 - v3 是 F-02 之前的基线，审计无 `shards`；当前默认的分片效果没有 91 条质量数据。
 
+M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
+
+- 全量 P 39.6 / R 22.3 / **B 28.5**；ΔB vs v3 −1.3pp（95% CI −5.1 ~ +2.5），统计上不可区分；vs OCR −5.3pp（CI −9.7 ~ −0.7）。
+- **91 条全部无分片**：实际送审 diff 最大 80,730 字符（53 文件），低于 `maxShardChars=120000`。当前默认在 iterF91 上仍是单遍基线。
+- **注意口径混杂**：v3 的配置快照把 `limits.coverage.repair` 覆盖为 **on**，M-01 走默认 **off**。同样 1,661 个 hunk，v3 账本 candidate 246 / no-issue 849 / not-reached 566；M-01 为 219 / 0 / 1,442。ΔB vs v3 同时包含复核开关与代码差异，不能归因到 F-02。
+- 报告：`bench/experiments/2026-11-23-m01/README.md`；逐样本产物在仓外。
+
+多文件退化归因（2026-11-24，同一批审计）：
+
+- 86.8% 的 hunk 没有产生 candidate；62.8% 的漏检 GT 落在 no-candidate hunk。candidate hunk 的 GT recall 40.1%，not-reached hunk 只有 5.9%。
+- “文件从未被 get_file 打开”只占漏检 GT 的 14.9%；11+ 文件时升到约 31%。位置效应不单调，不是“尾部文件被系统性跳过”。
+- 反事实：只补未读文件约 +2.6pp；把已读文件的 not-reached hunk 都变成 candidate 约 +14pp；两者同时约 +16.6pp（上限估计）。
+- 37.0% 的漏检 GT 已在 candidate hunk——“看到区域但判断错”，分组/覆盖枚举不能全修。
+- 全文：`bench/experiments/2026-11-23-m01/cause-analysis.md`。
+
 ## 状态图例
 
 | 状态 | 含义 |
@@ -66,6 +81,31 @@
 - 讨论：每次讨论追加到同目录 `discussion.md`，按 `YYYY-MM-DD · 主题` 分段；只增不改历史结论，结论变化写新日期段。
 - 本表「讨论」列必须指向对应 `discussion.md`；没有讨论文件的写 `—`。
 
+## 实验命名（2026-11-24 起）
+
+后续实验的 run-id、外部结果目录、仓内归档目录统一用：
+
+```text
+{branch}-{taskId}[-{stage}]-{YYYYMMDD}
+```
+
+- `branch`：当前分支名，如 `exp-multifile-recall`
+- `taskId`：做到哪一项，如 `M02` / `M03` / `M04` / `M05`
+- `stage`：可选，多阶段任务用 `stage0` / `stage1` / `stage2`
+- `date`：run 开始日期（本地时区），`YYYYMMDD`
+
+示例：
+
+| 用途 | 名称 |
+|---|---|
+| M-02 分组计划 | `exp-multifile-recall-M02-20261124` |
+| M-04 原型 | `exp-multifile-recall-M04-20261124` |
+| M-05 Stage 0 零模型子集 | `exp-multifile-recall-M05-stage0-20261124` |
+| M-05 Stage 2 成对 A/B | `exp-multifile-recall-M05-stage2-20261124` |
+
+- 历史 run 不追溯改名：M-01 的 `m01-default-c5-20261123` 保留原名，后续引用写清对应关系。
+- 仓内归档目录与外部 harness 的 `--run-id` 使用同一字符串，便于互查。
+
 ## 当前默认口径
 
 用于 M-01 和后续 A/B 的“当前默认”：
@@ -80,20 +120,53 @@
 
 | ID | 任务 | 对应问题 | 优先级 | 状态 | 验收（摘要） | 证据 / 备注 | 讨论 |
 |---|---|---|---|---|---|---|---|
-| M-01 | 当前默认 91 条基线复跑 | 没有“当前默认”的全量/文件分档基线 | P0 | TODO | 91/91；报告含 6 档 P/R/B、tools/文件、findings/GT、token、shard 分布 | 现有 v3 29.8% 无 F-02；full 23.7% 是 compact+预算实验配置 | [票](issues/M-01-current-baseline/ticket.md) · [讨论](issues/M-01-current-baseline/discussion.md) |
-| M-02 | 文件分组计划 | 分片按字符打包，片内仍多文件；不是语义分组 | P0 | TODO | 确定性计划；文件不重复、尽量不拆；组大小/文件数有界；审计可见 | 先零模型跑 91，比较分组数与片数 | [票](issues/M-02-file-grouping/ticket.md) · [讨论](issues/M-02-file-grouping/discussion.md) |
-| M-03 | 逐组独立检视 | 单遍注意力摊薄，工具/文件从 22.6 掉到 2.1 | P0 | TODO | 6+ 文件子集 B 提升；全量不回退 >2pp；tools/文件与 findings/GT 上升 | 控制 token/墙钟；复用候选门与证据门 | [票](issues/M-03-group-pass/ticket.md) · [讨论](issues/M-03-group-pass/discussion.md) |
-| M-04 | 覆盖驱动候选枚举 | 到了但没报；输出不随 GT 扩张 | P1 | TODO | 每文件/组 candidate 或结构化 no-issue；recall 提升；precision 回退 ≤2pp | 不绕过 Evidence Gate；补看仅 no-signal | [票](issues/M-04-coverage-enumeration/ticket.md) · [讨论](issues/M-04-coverage-enumeration/discussion.md) |
-| M-05 | 多文件评测与回归门禁 | 只看全量会掩盖分档退化 | P1 | TODO | 固定多文件子集 + 成对 run + bootstrap CI + 回归阈值 | 防止按 GT 类别过拟合 | [票](issues/M-05-multifile-eval/ticket.md) · [讨论](issues/M-05-multifile-eval/discussion.md) |
+| M-01 | 当前默认 91 条基线复跑 | 没有“当前默认”的全量/文件分档基线 | P0 | DONE | 91/91；报告含 6 档 P/R/B、tools/文件、findings/GT、token、shard 分布 | 2026-11-23 完成：P 39.6 / R 22.3 / **B 28.5**；ΔB vs v3 −1.3pp（CI 跨 0）；**91 条全部无分片**（送审 diff 最大 80,730 字）；报告 `bench/experiments/2026-11-23-m01/README.md` | [票](issues/M-01-current-baseline/ticket.md) · [讨论](issues/M-01-current-baseline/discussion.md) |
+| M-02 | 文件分组计划 | 分片按字符打包，片内仍多文件；不是语义分组 | P0 | DONE | 确定性计划；文件不重复、尽量不拆；组大小/文件数有界；审计可见 | 2026-11-24 Stage 0 完成：`planGroups` + 13 单测；推荐 `directory-files5`；91 条 194 组 / 34 条子集 137 组；报告 `bench/experiments/exp-multifile-recall-M02-20261124/README.md` | [票](issues/M-02-file-grouping/ticket.md) · [讨论](issues/M-02-file-grouping/discussion.md) |
+| M-03 | 逐组独立检视 | 单遍注意力摊薄，工具/文件从 22.6 掉到 2.1 | P0 | DROPPED | 6+ 文件子集 B 提升；全量不回退 >2pp；tools/文件与 findings/GT 上升 | Stage 2：group-only B 28.5（ΔB −0.9pp）；**±2 行去重后单轮 B 33.6（+4.3pp）**；11–20 回退主因：5 文件组 candidate 11.3%。Stage 3 cap4：B 26.2，低于 files5 2.2pp、token +17%，**cap4 无效不进默认**。Stage 4 34 条（语义分组+逐文件枚举，2 轮）：B **30.7**（+1.4pp vs off，CI −4.1~+7.5；+2.3pp vs files5）；6–10 +10.3pp、11–20 **−4.0pp**、21+ +1.6pp；5 文件组 55.2%→13.7%、candidate 17.3%，**未过门禁，不进默认**；2026-11-26 按 No-Go 收口为 DROPPED，能力保留默认 off | [票](issues/M-03-group-pass/ticket.md) · [讨论](issues/M-03-group-pass/discussion.md) |
+| M-04 | 覆盖驱动候选枚举 | 到了但没报；输出不随 GT 扩张 | P1 | DOING | 每文件/组 candidate 或结构化 no-issue；recall 提升；precision 回退 ≤2pp | Stage 1：回执覆盖 9.9→82.7%；repair 仅 1 条 GT 命中；Stage 2 group-only：candidate hunk 15.8%、not-reached 84.2%；precision 主因是重复候选而非未接地/低置信度；去重后 precision 仍低于 off 9.8pp。2026-11-25 11–20 归因：Stage 4 读文件率 89.1%，125 条漏检 = 未读 4 + 读了但 not-reached **78（62.4%）** + candidate 未报 43；**逐 hunk 回执对症，repair 仍不是**。2026-11-26 no-issue 回执否决；candidate 未报 57% 为 partial。**下一实验：同 hunk 多根因枚举，当前默认基线，10 smoke 先行** | [票](issues/M-04-coverage-enumeration/ticket.md) · [讨论](issues/M-04-coverage-enumeration/discussion.md) |
+| M-05 | 多文件评测与回归门禁 | 只看全量会掩盖分档退化 | P1 | BLOCKED | 固定多文件子集 + 成对 run + bootstrap CI + 回归阈值 | 2026-11-24 子集冻结：34 条 / 333 GT（6–10 13 + 11–20 17 + 21+ 4）；基线 P 43.5 / R 20.7 / B 28.1；Stage 2 已用该子集成对跑 group-only/off，并补 3 轮 off 重评；2026-11-26 阻塞：等 M-04 多根因枚举新形态，开跑前写死 judge 轮数与 −1pp/−2pp 阈值 | [票](issues/M-05-multifile-eval/ticket.md) · [讨论](issues/M-05-multifile-eval/discussion.md) |
 
 ## 当前焦点
 
-- [ ] **M-01**：先跑当前默认基线；没有它，M-03 的收益无法判断。
-- [ ] **M-02**：可与 M-01 并行，先做零模型分组计划，不改模型调用。
-- [ ] **M-03 / M-04**：等 M-01 基线和 M-02 计划结果后开工；先小样本 A/B，再全量。
-- [ ] **M-05**：与 M-01 一起定义多文件子集，避免事后挑样本。
+- [x] **M-01**：先跑当前默认基线；没有它，M-03 的收益无法判断。
+- [x] **M-05 子集**：冻结 6+ 文件 34 条子集与基线，避免事后挑样本。
+- [x] **M-02 Stage 0**：零模型文件分组计划；验收看确定性、组边界、审计字段与 checklist 体积。
+- [x] **M-04 + M-03 原型**：每组独立检视 + 每 hunk candidate/no-issue 回执；Stage 1 smoke、Stage 2 group-only 与去重扫描均已完成。
+- [x] **M-03 Stage 4 正式口径**：34 条 semantic + perfile（repair off），2 轮分块 judge；B 30.7，未过门禁，11–20 仍 −4.0pp。
+- [x] **M-03 收口**：按 No-Go 标 DROPPED；语义分组/逐文件枚举保留默认 off，不再调分组。
+- [ ] **M-04 同 hunk 多根因枚举**：57% 的未报 GT 是“同 hunk 只报了一部分”；先 10 条 smoke，基线用当前默认（group off、repair off），不再做 no-issue。
+- [x] **precision 产品化**：±2 行去重收益不稳定（−0.2/+0.6），不单独产品化；只作为 M-04 smoke 的观测指标。
+- [ ] **M-05 Stage 2 正式口径（BLOCKED）**：等 M-04 新形态；再跑 34 条 3 轮 + 91 成对，阈值开跑前写死。
 
 ## 变更记录
 
 - 2026-11-23：从 `exp-flow` 切出；导入 v3/OCR 文件分档证据；登记 M-01–M-05；明确当前默认口径与“不做”边界。
 - 2026-11-23：确认 v3 基线为 F-02 前、审计无 `shards`；当前默认尚未跑 91 条质量。
+- 2026-11-23：M-01 开工；按用户指定实例级并发 5，run-id `m01-default-c5-20261123`。
+- 2026-11-23：M-01 完成（91/91，B 28.5，ΔB vs v3 −1.3pp CI 跨 0）；发现 91 条全部无分片，当前默认仍为单遍基线。
+- 2026-11-24：确认 v3 为 repair on、M-01 为 repair off，比较口径混杂。
+- 2026-11-24：多文件退化归因完成：62.8% 漏检 GT 在 no-candidate hunk；未读文件只解释 14.9%。
+- 2026-11-24：M-05 Stage 0 子集冻结：6+ 文件 34 条 / 333 GT，基线 P 43.5 / R 20.7 / B 28.1。
+- 2026-11-24：M-02 Stage 0 完成：`planGroups` + 13 单测；推荐 `directory-files5`；91 条 194 组 / 34 条子集 137 组。
+- 2026-11-24：M-03/M-04 Stage 1 smoke 完成：10 条 58 组；P 27.7 / R 36.9 / B 31.6（旧 48.7 / 19.8 / 28.2）；repair 贡献 1 条 GT、成本 0.684M token。
+- 2026-11-24：M-03 Stage 2 开工：34 条 group-only（`exp-multifile-recall-M03-stage2-20261124`）vs 同批 off 3 轮重评（`...-off-20261124`）；分析脚本已就位，等跑完出报告。
+- 2026-11-24：Stage 2 两次后台命令被系统内存压力停止（非失败）：on 21/34 review、无 metrics；off 34/34 review、仅 judge round 1。待内存恢复后同 run-id 续跑。
+- 2026-11-24：Stage 2 续跑：on 34/34 review + judge round 1/2 完成；round 3 因内存压力未跑。两轮一致：group-only P≈26.6 / R≈30.6 / B≈28.5，对 off B 29.3 不升反略降。
+- 2026-11-24：precision 零模型扫描：同文件 ±2 行去重 B 32.4（+3.1pp vs off，round2 31.9），confidence/grounded 过滤单独使用均伤 recall；已生成过滤结果并重评。
+- 2026-11-24：过滤后真实 judge 确认：±2 行去重 B 33.6（+4.3pp vs off），同行去重 B 32.1；6–10 +15.3pp、21+ +6.7pp，但 11–20 仍 −3.4pp。Stage 2 未过滤 B 28.5（ΔB −0.9pp，CI 跨 0）。
+- 2026-11-24：四组 Stage 2 run 归档到 `bench/experiments/exp-multifile-recall-M03-stage2-20261124/runs/`；11–20 归因完成：81% hunk 在 5 文件组、candidate 11.3%，组均命中仅为 6–10 的 56%；下一步试 `maxFilesPerGroup=4`。
+- 2026-11-24：分组键验证（零模型）：混合/同质 5 文件组产出无一致差异；directory2 碎片化严重、language 接近当前、diff-order 更混合。结论：**不改 keyMode**；同实例配对显示 3–4 文件组 candidate/GT 覆盖约为 5 文件组 2 倍，转试 `maxFilesPerGroup=4`。
+- 2026-11-24：OCR 实际组大小对照：OCR 的 10 是硬上限，11–20 实际平均 3.23 文件/组、62.3% ≤3；我们 55.2% 的组正好 5。Stage 3 files4 已跑 33/34 条 review（缺 typescript-go），被内存压力中断，judge 未开始。
+- 2026-11-25：files4 续跑补齐 typescript-go，34/34 review 完成；judge 跑到 10/34 再次被内存压力停止，尚无 metrics。只差 judge-only 重跑。
+- 2026-11-25：judge 重跑到 round 1 的 31/34 时第三次被内存回收，metrics 未落盘；改用分块 judge（5 条/块、合并 eval_res）或关闭后台压力回收后再跑。
+- 2026-11-25：Stage 3 cap4 完成（round1 分 9 块 judge 合并）：B 26.2 vs files5 28.5（Δ −2.2pp）、off 29.3；11–20 B 22.9 仍 −6.7pp，candidate 仅 14.0→16.2%；组数 +18%、token +17%。结论：**cap4 不修复 11–20，不进默认**；后续转向组内每文件枚举/语义分组。
+- 2026-11-25：Stage 4 实现语义分组（`keyMode=semantic`，一次 LLM 只分组文件元信息，失败回落 directory）+ 组内逐文件枚举（`perFileEnumeration`，Phase 5 检查清单，不拆会话）；全量测试 1272 passed / 1 skipped。
+- 2026-11-25：Stage 4 10 条 smoke：B 32.8（+4.6pp vs off，+1.2pp vs Stage 1），11–20 0.0pp（Stage 1 −3.8pp）；5 文件组 55%→6%；candidate 23.6%；findings/token 均低于 Stage 1；待 34 条确认。
+- 2026-11-25：Stage 4 34 条完成（2 轮分块 judge）：B **30.7**，vs off +1.4pp（CI −4.1~+7.5），vs files5 +2.3pp；6–10 +10.3pp、11–20 **−4.0pp**、21+ +1.6pp；5 文件组 55.2%→13.7%，candidate 17.3%，findings 306（−12%）、重复 41（−55%）、非缓存 token +15%。**未过门禁，不进默认**；smoke 的 +4.6pp 未复现。
+- 2026-11-25：`typescript-go` 语义分组 19 组超过 `maxGroups=16` 直接拒跑；该条用 `maxGroups=24` 配置副本重跑（1889s）。产品化需在分组层合并小组或回落 directory，并把 source/labels/fallback 写入审计。
+- 2026-11-25：11–20 零模型归因：Stage 4 读文件率 89.1%，125 条漏检 = 未读 4（3.2%）+ 读了但 hunk not-reached 78（62.4%）+ candidate 未报 43（34.4%）；off 为 43/61/22。瓶颈是 hunk 未进入候选，不是文件没读；M-04 逐 hunk 回执是对症的，继续调分组/去重不再有价值。
+- 2026-11-26：M-04 Stage 1 逐 hunk 回执 smoke：回执覆盖率 81.5%、no-issue 58.0%、candidate 仍 23.6%；no-issue hunk 内 27 条 GT 只覆盖 1 条，**26 条 GT 被 no-issue 埋掉**。B 33.0（+0.2pp vs Stage 4），R 33.3（−1.8pp）。**no-issue 写回路线否决，不上 34/91**。
+- 2026-11-26：candidate 未报归因：198 个 candidate hunk，内含 GT 190、覆盖 90（47.4%）；1.51 findings/hunk；93 个（47.0%）candidate hunk 无 GT。100 条未报 GT 中 57% 是“命中一部分仍漏其他”，43% 是“finding 与 GT 完全不对应”。下一步转向同 hunk 多根因枚举或 candidate 选择/范围，不再做 no-issue。
+- 2026-11-26：91 交集实验盘点：真正 91 整跑为 v3 / M-01 / F-09 full；OCR 为 113∩91，旧 arm2 为 108∩91。F-09 B 23.7（16–20 最差 13.2），旧 arm2 B 10.9（P 仅 7.8）。五组细档与成本见 `bench/experiments/2026-11-23-m01/all-91-buckets.md`。
+- 2026-11-26：M-03 按 No-Go 收口为 DROPPED；`limits.group.*`、semantic、perFileEnumeration 全部默认 off，不再跑分组实验。
+- 2026-11-26：M-04 选定下一实验“同 hunk 多根因枚举”，当前默认基线，`limits.coverage.multiRootCauseEnumeration` 默认 off；先 10 smoke，再 34 成对。M-05 改 BLOCKED 等新形态。

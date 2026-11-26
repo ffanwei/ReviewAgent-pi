@@ -1,6 +1,6 @@
 # M-05 多文件评测与回归门禁
 
-- Status: `todo`
+- Status: `blocked`
 - 优先级：P1
 - 分支：`exp-multifile-recall`
 - 讨论归档：[discussion.md](discussion.md)
@@ -30,8 +30,33 @@
 - 门禁阈值写进 ticket/CI 文档；一次 run 不作为结论。
 - 子集选择规则可复现，不含 GT 类别特征。
 
+## 子集冻结（2026-11-24，Stage 0）
+
+- 命名：`exp-multifile-recall-M05-stage0-20261124`
+- 规则：M-01 off run 的 `audit.coverage.files` 文件数 ≥ 6；只使用预处理变量，不看 GT 类别/历史表现。
+- 样本：**34 条 / 333 GT**
+  - 6–10：13 条 / 105 GT
+  - 11–20：17 条 / 175 GT
+  - 21+：4 条 / 53 GT
+- 基线（M-01 off，单轮 judge）：P **43.5%** / R **20.7%** / B **28.1%**
+  - 6–10：43.8 / 22.9 / 30.0
+  - 11–20：42.2 / 20.6 / 27.7
+  - 21+：47.4 / 17.0 / 25.0
+- 文件：
+  - 子集 JSONL：`bench/aacr-bench-v2/configs/iterF91-multifile34.jsonl`（SHA-256 `71d0b004…33ce6`）
+  - 选择脚本：`bench/experiments/exp-multifile-recall-M05-stage0-20261124/select_subset.mjs`
+  - manifest：`subset-manifest.json`；基线：`subset-baseline.json`
+- 纪律：冻结后不修改；需要换样本时新建日期版本，并写明原因。
+
 ## 待决
 
-- 子集大小：只取 6+ 全部，还是每档固定条数。
+- ~~子集大小：只取 6+ 全部，还是每档固定条数~~ → 已决：6+ 全部 34 条。
 - judge 轮数：1 轮筛选、3 轮确认，还是一次 3 轮。
 - 回归阈值：多文件子集 −2pp 还是 −1pp。
+
+## 阻塞（2026-11-26）
+
+- 阻塞原因：等待 M-04 的多根因枚举实验产出新形态；没有新形态就不跑正式门禁，避免为旧形态重复付费。
+- 已就绪：34 条子集、manifest、基线、成对 runner 与报告模板均已存在。
+- 解锁条件：M-04 10 条 smoke 通过后，34 条成对 + 3 轮 judge；34 条过门禁后才跑 91 全量成对 A/B。
+- 待决不变：judge 轮数与回归阈值（−1pp / −2pp）需在开跑前写死。

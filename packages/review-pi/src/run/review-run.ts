@@ -30,9 +30,10 @@ import {
 } from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
-import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID } from "../provider/pi-client.js";
+import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID, reviewModelOf } from "../provider/pi-client.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
-import type { ConfigSnapshot, SplitLimits } from "../shared/config.js";
+import { retryPolicyFor } from "../shared/llm-retry.js";
+import type { ConfigSnapshot, GroupPlanLimits, SplitLimits } from "../shared/config.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
@@ -56,6 +57,8 @@ import {
   type Shard,
   type ShardPlan,
 } from "./shard-planner.js";
+import { planGroups } from "./group-planner.js";
+import { requestSemanticGrouping } from "./semantic-group-planner.js";
 
 // 单案全链入口（ADR-0024：配置矩阵删除后只剩唯一形态）：
 // MR 初始上下文 → pi-agent-core Agent 三钩子循环（八工具 + 轮次上界 + Ledger
@@ -304,7 +307,7 @@ type PrepareReviewOutcome =
  * 入口准入（ADR-0075 / ADR-0078）：过滤、体积门、边界与分片计划。
  * 预期内的跳过**返回数据**；只有真正的异常才向外抛。
  */
-function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
+async function prepareReview(input: ReviewRunInput): Promise<PrepareReviewOutcome> {
   const startedAt = input.startedAt ?? new Date();
   const emit = input.onProgress ?? NO_OP_PROGRESS_SINK;
   const runtime = input.runtime ?? DEFAULT_REVIEW_RUNTIME;
@@ -343,7 +346,11 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   // F-02：分片优先于体积门。`split.enabled=true` 且 diff 需要分片时，
   // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 由 planShards 显式抛错
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
-  const shards = planReviewShards(diff, runtime.limits.split);
+  // M-02/M-03：group.enabled 时优先使用文件级分组；否则沿用字符分片。
+  // 单组仍走单遍路径（零漂移），只有多组才进入分片执行。
+  const shards = runtime.limits.group.enabled
+    ? await planReviewGroups(input, diff, runtime.limits.group)
+    : planReviewShards(diff, runtime.limits.split);
   if (shards === null) {
     const maxChars = runtime.limits.boundary.maxDiffChars;
     const tooLarge = diffTooLargeError(diff, maxChars);
@@ -444,7 +451,7 @@ async function executeReview(
  * 公开的 `runReview` 保持「跳过即抛错」的旧契约，作为兼容适配器。
  */
 export async function runReviewOutcome(input: ReviewRunInput): Promise<ReviewRunOutcome> {
-  const prepared = prepareReview(input);
+  const prepared = await prepareReview(input);
   if (prepared.kind === "skipped") {
     return prepared;
   }
@@ -494,6 +501,64 @@ function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | 
   // 单块超预算（整份 diff 就是一个文件块）：唯一一片也是**截取片**，必须走
   // 分片路径，否则截取结果被丢弃、原始超预算 diff 会被整份发给模型（ADR-0070）。
   return plan.shards.some((shard) => shard.truncated.length > 0) ? plan.shards : null;
+}
+
+/**
+ * M-03 Stage 1：文件级分组计划 → 复用分片执行路径。
+ *
+ * - 单组返回 null，保持单遍路径零漂移；
+ * - 多组映射成 `Shard`，由 `executeShardedPasses` 逐组独立跑六阶段；
+ * - 组内 repair 若启用，则每组各自获得补漏预算（M-04 的 Stage 1 形态）。
+ */
+async function planReviewGroups(
+  input: ReviewRunInput,
+  diff: string,
+  group: GroupPlanLimits,
+): Promise<readonly Shard[] | null> {
+  if (!group.enabled) {
+    return null;
+  }
+  let keyMode = group.keyMode;
+  let keyResolver: ((path: string) => string) | undefined;
+  if (group.keyMode === "semantic") {
+    const runtime = input.runtime ?? DEFAULT_REVIEW_RUNTIME;
+    const model = reviewModelOf(input.modelId, input.baseUrl);
+    const semantic = await requestSemanticGrouping(diff, group.maxFilesPerGroup, {
+      baseUrl: model.baseUrl ?? "https://api.deepseek.com",
+      apiKey: input.apiKey,
+      modelId: input.modelId ?? REVIEW_MODEL_ID,
+      timeoutMs: runtime.limits.timeouts.oneShotMs,
+      retry: retryPolicyFor(runtime.limits.retry, "oneShot"),
+      ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+    });
+    if (semantic.source === "semantic") {
+      keyResolver = (file) => semantic.assignment.get(file) ?? "(unassigned)";
+    } else {
+      process.stderr.write(
+        `review-pi: 语义分组回落到 directory（${semantic.error ?? "unknown"}）\n`,
+      );
+      keyMode = "directory";
+    }
+  }
+  const plan = planGroups(diff, {
+    keyMode,
+    maxFilesPerGroup: group.maxFilesPerGroup,
+    maxGroupChars: group.maxGroupChars,
+    maxGroups: group.maxGroups,
+    contextSummaryChars: group.contextSummaryChars,
+    ...(keyResolver !== undefined ? { keyResolver } : {}),
+  });
+  if (plan.groups.length <= 1) {
+    return null;
+  }
+  return plan.groups.map((entry) => ({
+    index: entry.index,
+    diff: entry.diff,
+    files: entry.files,
+    chars: entry.chars,
+    otherFilesSummary: entry.otherFilesSummary,
+    truncated: entry.truncated,
+  }));
 }
 
 // ---------------------------------------------------------------------------

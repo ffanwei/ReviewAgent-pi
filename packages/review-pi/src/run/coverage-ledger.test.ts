@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import type { CoverageLedger, HunkCoverage } from "../contracts/coverage.js";
 import {
+  applyNoIssueClaims,
   assertCoverageInvariant,
   backfillCandidates,
   buildCoverageLedger,
@@ -614,5 +615,33 @@ describe("markNotReached（F-01b：补漏预算 / 上限收口）", () => {
       notReachedRatio: 1,
     });
     expect(summary.byCause["no-signal"]).toBe(2);
+  });
+});
+
+describe("applyNoIssueClaims（M-04 Stage 1）", () => {
+  test("只写 not-reached；candidate / 未知目标 / 空理由跳过", () => {
+    const base = buildCoverageLedger(TWO_HUNKS);
+    const candidate = backfillCandidates(
+      base,
+      [{ id: "F001", file: "src/a.ts", line: 1 }],
+      "main",
+    );
+    const updated = applyNoIssueClaims(candidate, [
+      { file: "src/a.ts", hunk: 1, status: "candidate", reason: "已有候选" },
+      { file: "src/a.ts", hunk: 2, status: "no-issue", reason: "仅格式化" },
+      { file: "src/a.ts", hunk: 2, status: "no-issue", reason: "重复" },
+      { file: "nope.ts", hunk: 1, status: "no-issue", reason: "未知文件" },
+      { file: "src/a.ts", hunk: 99, status: "no-issue", reason: "未知 hunk" },
+      { file: "src/a.ts", hunk: 2, status: "no-issue", reason: "   " },
+    ]);
+
+    expect(hunkOf(updated, "src/a.ts", 1).status).toBe("candidate");
+    expect(hunkOf(updated, "src/a.ts", 2)).toMatchObject({
+      status: "no-issue",
+      reason: "仅格式化",
+    });
+    expect(updated.counts).toMatchObject({ candidate: 1, noIssue: 1, notReached: 0 });
+    assertCoverageInvariant(updated);
+    expect(hunkOf(base, "src/a.ts", 2).status).toBe("not-reached");
   });
 });

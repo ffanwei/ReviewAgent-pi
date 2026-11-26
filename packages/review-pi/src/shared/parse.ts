@@ -10,9 +10,18 @@ import { extractModelJson } from "./model-json.js";
 
 export type { ModelJsonFailureKind };
 
+export interface HunkReviewClaim {
+  readonly file: string;
+  readonly hunk: number;
+  readonly status: "candidate" | "no-issue";
+  readonly reason: string;
+}
+
 export interface CandidatesParseResult {
   /** 原始候选对象列表（未经 Schema 校验） */
   readonly candidates: readonly unknown[];
+  /** Phase 5 逐 hunk 回执（M-04 Stage 1）；缺省 / 非法条目为空数组 */
+  readonly hunkReviews: readonly HunkReviewClaim[];
   readonly note?: string;
   /** 解析失败的分级原因（成功时缺席） */
   readonly failure?: ModelJsonFailureKind;
@@ -49,21 +58,55 @@ export function parseJsonReply(content: string, preferKey?: string): unknown {
 export function parseCandidatesReply(content: string): CandidatesParseResult {
   const extraction = extractModelJson(content, { preferKey: "candidates" });
   if (extraction.failure !== undefined && extraction.failure !== "missing-key") {
-    return { candidates: [], note: candidatesNote(extraction.failure), failure: extraction.failure };
+    return {
+      candidates: [],
+      hunkReviews: [],
+      note: candidatesNote(extraction.failure),
+      failure: extraction.failure,
+    };
   }
   const parsed = extraction.value;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { candidates: [], note: "深度推理回复不是合法 JSON", failure: "not-json" };
+    return { candidates: [], hunkReviews: [], note: "深度推理回复不是合法 JSON", failure: "not-json" };
   }
   const candidates = (parsed as { candidates?: unknown }).candidates;
   if (!Array.isArray(candidates)) {
     return {
       candidates: [],
+      hunkReviews: [],
       note: "深度推理回复没有 candidates 数组",
       failure: "missing-key",
     };
   }
-  return { candidates };
+  return {
+    candidates,
+    hunkReviews: parseHunkReviews((parsed as { hunkReviews?: unknown }).hunkReviews),
+  };
+}
+
+/** 逐 hunk 回执的宽松解析：非法条目跳过，重复 (file,hunk) 只留第一条。 */
+function parseHunkReviews(raw: unknown): readonly HunkReviewClaim[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const claims: HunkReviewClaim[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const record = entry as { file?: unknown; hunk?: unknown; hunkIndex?: unknown; status?: unknown; reason?: unknown };
+    const file = typeof record.file === "string" ? record.file.trim().replace(/\\/g, "/") : "";
+    const hunk = Number(record.hunk ?? record.hunkIndex);
+    const status = record.status;
+    const reason = typeof record.reason === "string" ? record.reason.trim() : "";
+    if (file.length === 0 || !Number.isInteger(hunk) || hunk < 1) continue;
+    if (status !== "candidate" && status !== "no-issue") continue;
+    if (status === "no-issue" && reason.length === 0) continue;
+    const key = `${file}\u0000${String(hunk)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    claims.push({ file, hunk, status, reason });
+  }
+  return claims;
 }
 
 /** 解析 Evidence Verification 回复的 verdicts + complete */

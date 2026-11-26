@@ -696,6 +696,55 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
   });
 });
 
+describe("loadConfig：limits.group（M-02 文件级分组）", () => {
+  test("缺省值：disabled / directory / 5 / 120000 / 16 / 8000", () => {
+    const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
+    expect(config.limits.group).toEqual({
+      enabled: false,
+      keyMode: "directory",
+      maxFilesPerGroup: 5,
+      maxGroupChars: 120_000,
+      maxGroups: 16,
+      contextSummaryChars: 8_000,
+      perFileEnumeration: false,
+    });
+    expect(warnings.join("\n")).not.toContain("limits.group");
+  });
+
+  test("逐键覆盖生效并记入 overridden", () => {
+    const { config } = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"group":{"enabled":true,"keyMode":"diff-order","maxFilesPerGroup":8,"maxGroupChars":60000,"maxGroups":20,"contextSummaryChars":4000,"perFileEnumeration":true}}`,
+        ),
+      ),
+    });
+    expect(config.limits.group).toEqual({
+      enabled: true,
+      keyMode: "diff-order",
+      maxFilesPerGroup: 8,
+      maxGroupChars: 60_000,
+      maxGroups: 20,
+      contextSummaryChars: 4_000,
+      perFileEnumeration: true,
+    });
+    expect(config.overridden).toContain("limits.group.enabled");
+    expect(config.overridden).toContain("limits.group.keyMode");
+  });
+
+  test("非法 keyMode / 越界数值 fail fast", () => {
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"group":{"keyMode":"repo"}}`)) }),
+    ).toThrow(/limits\.group\.keyMode/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"group":{"maxFilesPerGroup":0}}`)) }),
+    ).toThrow(/limits\.group\.maxFilesPerGroup/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"group":{"maxGroups":65}}`)) }),
+    ).toThrow(/limits\.group\.maxGroups/);
+  });
+});
+
 describe("loadConfig：codeintel.languages（语言开关，ADR-0040）", () => {
   test("缺省 auto = 跟随已实现语言；不进 overridden", () => {
     const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
@@ -1251,5 +1300,23 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
         ),
       }),
     ).toThrow(/limits\.coverage\.repair\.maxHunksPerRequest/);
+  });
+});
+
+describe("loadConfig：limits.coverage.hunkEnumeration（M-04 Stage 1）", () => {
+  test("缺省关闭", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.coverage.hunkEnumeration).toBe(false);
+    expect(DEFAULT_LIMITS.coverage.hunkEnumeration).toBe(false);
+  });
+
+  test("可显式开启并记录覆盖项", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"coverage":{"hunkEnumeration":true}}`),
+      ),
+    }).config;
+    expect(config.limits.coverage.hunkEnumeration).toBe(true);
+    expect(config.overridden).toContain("limits.coverage.hunkEnumeration");
   });
 });

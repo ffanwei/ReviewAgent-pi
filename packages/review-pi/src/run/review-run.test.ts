@@ -1280,3 +1280,117 @@ test("失败路径：coverage.json 旁路落盘，未覆盖 hunk 标 flow-error"
   expect(coverage.counts.notReached).toBe(1);
   expect(coverage.counts.byCause["flow-error"]).toBe(1);
 });
+
+test("limits.group.enabled：多文件按组切成独立 pass，审计 shards 可还原", async () => {
+  const files = ["a.ts", "b.ts", "c.ts"];
+  const diff = files
+    .map(
+      (file) =>
+        `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new`,
+    )
+    .join("\n");
+  const perPass: FakeReply[] = [
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ];
+  const script = fakeFetch([...perPass, ...perPass, ...perPass]);
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      loop: { ...base.limits.loop, stageCompression: "off" },
+      findingScope: { enabled: false, contextLines: 10 },
+      split: { ...base.limits.split, enabled: false },
+      group: {
+        enabled: true,
+        keyMode: "diff-order",
+        maxFilesPerGroup: 1,
+        maxGroupChars: 1_000_000,
+        maxGroups: 10,
+        contextSummaryChars: 8_000,
+        perFileEnumeration: false,
+      },
+    },
+  };
+  const { record, auditPath } = await runReview({
+    caseId: "group-wiring",
+    repoPath: repoFixturePath("sample"),
+    diff,
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  expect(script.requests).toHaveLength(18);
+  expect(record.shards).toHaveLength(3);
+  const audit = readAudit(auditPath) as unknown as {
+    shards: { filePaths: string[] }[];
+    coverage: { files: unknown[] };
+  };
+  expect(audit.shards.map((shard) => shard.filePaths)).toEqual([["a.ts"], ["b.ts"], ["c.ts"]]);
+  expect(audit.coverage.files).toHaveLength(3);
+});
+
+test("M-04 hunkEnumeration：Phase 5 的 no-issue 回执写回覆盖账本", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      coverage: { ...base.limits.coverage, hunkEnumeration: true },
+    },
+  };
+  const script = fakeFetch([
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    {
+      text: JSON.stringify({
+        candidates: [],
+        hunkReviews: [
+          {
+            file: "src/main/java/com/alibaba/fastjson/serializer/ObjectArrayCodec.java",
+            hunk: 1,
+            status: "no-issue",
+            reason: "仅调整计数路径，无证据支撑缺陷",
+          },
+        ],
+      }),
+      usage: ZERO,
+    },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ]);
+  const runsRoot = tempRunsRoot();
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot,
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  const audit = readAudit(auditPath) as {
+    coverage: { counts: { noIssue: number; notReached: number; candidate: number } };
+    requests: { wireBody: string }[];
+  };
+  expect(audit.coverage.counts).toMatchObject({ candidate: 0, noIssue: 1, notReached: 0 });
+  const phase5 = JSON.parse(audit.requests[4].wireBody) as {
+    messages: { content: string }[];
+  };
+  expect(phase5.messages.some((message) => message.content.includes("逐 hunk 回执"))).toBe(true);
+});

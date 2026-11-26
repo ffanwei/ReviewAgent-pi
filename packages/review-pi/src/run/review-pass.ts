@@ -32,6 +32,11 @@ import { createCandidateRepair } from "../loop/candidate-repair.js";
 import { TRUNCATION_MODEL_LENGTH, TRUNCATION_TOOL_BUDGET } from "../loop/constants.js";
 import { buildInitialUserMessage } from "../loop/messages.js";
 import {
+  buildPerFileEnumerationBrief,
+  buildPerHunkEnumerationBrief,
+  CANDIDATES_PHASE_INDEX,
+} from "../loop/phases.js";
+import {
   createRequestTimelineWriter,
   setRequestTimelineSink,
   type TimelineShard,
@@ -45,6 +50,7 @@ import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { buildReviewToolkit } from "../tools/toolkit.js";
 import { createContextLedger } from "../tools/ledger.js";
 import {
+  applyNoIssueClaims,
   backfillCandidates,
   buildCoverageLedger,
   closeCoverage,
@@ -295,7 +301,7 @@ async function executeReviewPass(
       ? undefined
       : buildSkillReviewBrief(skillReview, { ruleSkillLoaded });
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
-  const phaseBrief =
+  const skillPhaseBrief =
     skillReview === undefined
       ? undefined
       : (index: number): string | undefined => {
@@ -306,6 +312,48 @@ async function executeReviewPass(
             return buildSkillPhase6VerificationNote();
           }
           return undefined;
+        };
+  // M-03 Stage 4：组内逐文件枚举只追加 Phase 5 检查清单；单文件组不追加。
+  const enumerationBrief =
+    input.runtime.limits.group.enabled && input.runtime.limits.group.perFileEnumeration
+      ? buildPerFileEnumerationBrief(
+          parseUnifiedDiff(input.diff).files.map((file) => ({
+            path: file.path,
+            hunks: file.hunks.length,
+          })),
+        )
+      : undefined;
+  // M-04 Stage 1：逐 hunk 回执。默认关闭；开启后在 Phase 5 追加 hunk 清单。
+  const hunkEnumerationBrief = input.runtime.limits.coverage.hunkEnumeration
+    ? buildPerHunkEnumerationBrief(
+        parseUnifiedDiff(input.diff).files.map((file) => ({
+          path: file.path,
+          hunks: file.hunks.map((hunk, index) => ({
+            index: index + 1,
+            newStart: hunk.newStart,
+            newCount: hunk.newCount,
+          })),
+        })),
+      )
+    : undefined;
+  const phaseBrief =
+    skillPhaseBrief === undefined &&
+    enumerationBrief === undefined &&
+    hunkEnumerationBrief === undefined
+      ? undefined
+      : (index: number): string | undefined => {
+          const sections: string[] = [];
+          const skillSection = skillPhaseBrief?.(index);
+          if (skillSection !== undefined && skillSection.trim().length > 0) {
+            sections.push(skillSection);
+          }
+          if (index === CANDIDATES_PHASE_INDEX && enumerationBrief !== undefined) {
+            sections.push(enumerationBrief);
+          }
+          if (index === CANDIDATES_PHASE_INDEX && hunkEnumerationBrief !== undefined) {
+            sections.push(hunkEnumerationBrief);
+          }
+          return sections.length === 0 ? undefined : sections.join("\n\n");
         };
   // ADR-0109：只有 --repo 停在 base / mixed 侧时才追加可执行提示；head 是大多数
   // 情况，保持初始消息逐字节不变。提示放在 extra section 末尾，模型最后看到。
@@ -403,15 +451,17 @@ async function executeReviewPass(
     }),
   });
 
-  // 覆盖收口（F-01a）：finding 按新侧行号回填 candidate；F-01b 启用时再对
-  // 仍未覆盖的 hunk 发独立补漏请求，补漏候选仍走同一候选门。
+  // 覆盖收口（F-01a）：finding 按新侧行号回填 candidate；M-04 Stage 1 再把
+  // 模型显式给出的 no-issue 回执写回账本（只写仍是 not-reached 的 hunk）。
+  // F-01b 启用时再对仍未覆盖的 hunk 发独立补漏请求，补漏候选仍走同一候选门。
   const mainCoverage = backfillCandidates(coverage, outcome.findings, "main");
+  const receiptCoverage = applyNoIssueClaims(mainCoverage, outcome.hunkReviews);
   const repairLimits = input.runtime.limits.coverage.repair;
   const repair =
     repairLimits.enabled
       ? await repairCoverageGaps({
           diff: input.diff,
-          ledger: mainCoverage,
+          ledger: receiptCoverage,
           findings: outcome.findings,
           limits: repairLimits,
           ...(scope !== undefined ? { scope } : {}),
@@ -431,7 +481,7 @@ async function executeReviewPass(
   // 不并入主会话 usage（避免与 one-shot 汇总重复计数）。
   const usage = outcome.usage;
   const closedCoverage = closeCoverage(
-    repair?.ledger ?? mainCoverage,
+    repair?.ledger ?? receiptCoverage,
     coverageCauseFor(outcome),
   );
 
