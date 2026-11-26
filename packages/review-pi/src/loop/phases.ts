@@ -168,6 +168,23 @@ export function buildPerHunkEnumerationBrief(
 }
 
 /**
+ * 同 hunk 多根因枚举（M-04 Stage 2）：Phase 5 追加检查清单。目标是 candidate
+ * hunk 内“命中一部分 GT 仍漏其他”的 partial 漏报；只改阶段消息，不改
+ * Finding schema，也不引入 no-issue 回写。
+ */
+export function buildMultiRootCauseBrief(): string {
+  return [
+    "## 同 hunk 多根因枚举",
+    "对本遍每个变更 hunk，不要只报第一个最显眼的问题：",
+    "- 先识别该 hunk 内所有相互独立的缺陷/风险根因；",
+    "- 不同根因分别输出 candidate，不要合并成一条，也不要在报出第一条后停止；",
+    "- 同一根因的多个症状合并为一条，不要为了凑数量拆条；",
+    "- 只报有代码证据的根因；No Evidence, No Finding 仍然有效；",
+    "- Finding schema 不变；仍然只输出一个 JSON 对象。",
+  ].join("\n");
+}
+
+/**
  * 测试文件提示（`limits.testFiles.skip`）：只作阶段消息的**可选附加段**，
  * `PHASE_INSTRUCTIONS` 本体保持稳定（与 Phase 6 skill brief 同缝）。
  *

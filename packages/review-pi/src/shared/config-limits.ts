@@ -250,6 +250,11 @@ export interface CoverageLimits {
    * 写回覆盖账本。默认 false，不改变既有 wire 字节。
    */
   readonly hunkEnumeration: boolean;
+  /**
+   * M-04 Stage 2：Phase 5 追加“同 hunk 多根因枚举”检查清单。开启后要求同一
+   * hunk 内相互独立的缺陷分别成条，避免只报第一个最显眼的问题。默认 false。
+   */
+  readonly multiRootCauseEnumeration: boolean;
 }
 
 export interface Limits {
@@ -338,6 +343,7 @@ export const DEFAULT_LIMITS: Limits = {
       maxHunksPerRequest: 6,
     },
     hunkEnumeration: false,
+    multiRootCauseEnumeration: false,
   },
 };
 
@@ -393,7 +399,7 @@ const MICRO_KEYS = [
   "argumentsSummaryChars",
   "progressDetailChars",
 ] as const;
-const COVERAGE_KEYS = ["repair", "hunkEnumeration"] as const;
+const COVERAGE_KEYS = ["repair", "hunkEnumeration", "multiRootCauseEnumeration"] as const;
 const COVERAGE_REPAIR_KEYS = ["enabled", "maxRequests", "maxChars", "maxHunksPerRequest"] as const;
 
 
@@ -736,6 +742,11 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       coverageObj.hunkEnumeration,
       "limits.coverage.hunkEnumeration",
       DEFAULT_LIMITS.coverage.hunkEnumeration,
+    ),
+    multiRootCauseEnumeration: boolOr(
+      coverageObj.multiRootCauseEnumeration,
+      "limits.coverage.multiRootCauseEnumeration",
+      DEFAULT_LIMITS.coverage.multiRootCauseEnumeration,
     ),
   };
 

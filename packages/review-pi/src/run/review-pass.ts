@@ -32,6 +32,7 @@ import { createCandidateRepair } from "../loop/candidate-repair.js";
 import { TRUNCATION_MODEL_LENGTH, TRUNCATION_TOOL_BUDGET } from "../loop/constants.js";
 import { buildInitialUserMessage } from "../loop/messages.js";
 import {
+  buildMultiRootCauseBrief,
   buildPerFileEnumerationBrief,
   buildPerHunkEnumerationBrief,
   CANDIDATES_PHASE_INDEX,
@@ -336,10 +337,15 @@ async function executeReviewPass(
         })),
       )
     : undefined;
+  // M-04 Stage 2：同 hunk 多根因枚举。默认关闭；开启后只在 Phase 5 追加清单。
+  const multiRootCauseBrief = input.runtime.limits.coverage.multiRootCauseEnumeration
+    ? buildMultiRootCauseBrief()
+    : undefined;
   const phaseBrief =
     skillPhaseBrief === undefined &&
     enumerationBrief === undefined &&
-    hunkEnumerationBrief === undefined
+    hunkEnumerationBrief === undefined &&
+    multiRootCauseBrief === undefined
       ? undefined
       : (index: number): string | undefined => {
           const sections: string[] = [];
@@ -352,6 +358,9 @@ async function executeReviewPass(
           }
           if (index === CANDIDATES_PHASE_INDEX && hunkEnumerationBrief !== undefined) {
             sections.push(hunkEnumerationBrief);
+          }
+          if (index === CANDIDATES_PHASE_INDEX && multiRootCauseBrief !== undefined) {
+            sections.push(multiRootCauseBrief);
           }
           return sections.length === 0 ? undefined : sections.join("\n\n");
         };

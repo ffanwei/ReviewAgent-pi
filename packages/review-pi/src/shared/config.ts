@@ -591,6 +591,8 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
       values["limits.coverage.repair.maxHunksPerRequest"] =
         config.limits.coverage.repair.maxHunksPerRequest;
       values["limits.coverage.hunkEnumeration"] = config.limits.coverage.hunkEnumeration;
+      values["limits.coverage.multiRootCauseEnumeration"] =
+        config.limits.coverage.multiRootCauseEnumeration;
       continue;
     }
     for (const [key, value] of Object.entries(entries)) {

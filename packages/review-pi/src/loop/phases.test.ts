@@ -5,6 +5,7 @@ import {
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
   buildPhaseInstruction,
+  buildMultiRootCauseBrief,
   buildPerFileEnumerationBrief,
   buildPerHunkEnumerationBrief,
   buildStageInstruction,
@@ -102,4 +103,16 @@ test("逐 hunk 回执列出文件与 hunk，并要求 candidate/no-issue", () =>
   expect(brief).toContain('"hunkReviews"');
   expect(brief).toContain('"status":"no-issue"');
   expect(brief).toContain("No Evidence, No Finding");
+});
+
+test("同 hunk 多根因枚举要求独立根因分别成条、不合并", () => {
+  const brief = buildMultiRootCauseBrief();
+  expect(brief).toContain("同 hunk 多根因枚举");
+  expect(brief).toContain("所有相互独立的缺陷/风险根因");
+  expect(brief).toContain("不同根因分别输出 candidate");
+  expect(brief).toContain("不要合并成一条");
+  expect(brief).toContain("不要在报出第一条后停止");
+  expect(brief).toContain("同一根因的多个症状合并为一条");
+  expect(brief).toContain("Finding schema 不变");
+  expect(brief).not.toContain("no-issue");
 });

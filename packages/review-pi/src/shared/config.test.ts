@@ -1320,3 +1320,21 @@ describe("loadConfig：limits.coverage.hunkEnumeration（M-04 Stage 1）", () =>
     expect(config.overridden).toContain("limits.coverage.hunkEnumeration");
   });
 });
+
+describe("loadConfig：limits.coverage.multiRootCauseEnumeration（M-04 Stage 2）", () => {
+  test("缺省关闭", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.coverage.multiRootCauseEnumeration).toBe(false);
+    expect(DEFAULT_LIMITS.coverage.multiRootCauseEnumeration).toBe(false);
+  });
+
+  test("可显式开启并记录覆盖项", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"coverage":{"multiRootCauseEnumeration":true}}`),
+      ),
+    }).config;
+    expect(config.limits.coverage.multiRootCauseEnumeration).toBe(true);
+    expect(config.overridden).toContain("limits.coverage.multiRootCauseEnumeration");
+  });
+});

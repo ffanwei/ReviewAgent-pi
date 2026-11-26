@@ -1394,3 +1394,47 @@ test("M-04 hunkEnumeration：Phase 5 的 no-issue 回执写回覆盖账本", asy
   };
   expect(phase5.messages.some((message) => message.content.includes("逐 hunk 回执"))).toBe(true);
 });
+
+test("M-04 multiRootCauseEnumeration：Phase 5 追加同 hunk 多根因检查清单", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      coverage: { ...base.limits.coverage, multiRootCauseEnumeration: true },
+    },
+  };
+  const script = fakeFetch([
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ]);
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  const audit = readAudit(auditPath) as {
+    requests: { wireBody: string }[];
+  };
+  const phase5 = JSON.parse(audit.requests[4].wireBody) as {
+    messages: { content: string }[];
+  };
+  expect(
+    phase5.messages.some((message) => message.content.includes("同 hunk 多根因枚举")),
+  ).toBe(true);
+  expect(
+    phase5.messages.some((message) => message.content.includes("不同根因分别输出 candidate")),
+  ).toBe(true);
+});
