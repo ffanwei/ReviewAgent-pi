@@ -85,3 +85,11 @@
 - 与 Stage 2 的区别：Stage 2 是 Phase 5 全局“同 hunk 多根因”清单；Stage 3 是候选后的窄范围追问，目标是减少全局提示带来的噪声。
 - 10 条 smoke：run-id `exp-multifile-recall-M04-stage3-20261126`，当前默认 + 该开关，单轮 judge，实例并发 5。
 - 判读：candidate hunk GT 覆盖是否上升；新增 findings 是否命中新 GT；±2 重复与 precision 是否可控；未过不跑 34/91。
+
+## 2026-11-26 · Stage 3 候选 hunk 定向枚举：No-Go
+
+- 10 条 smoke：B 29.1 vs off 28.2（+0.9pp），R +2.7pp，P −7.6pp。
+- 机制有动：同 hunk ≥2 finding 3→8，candidate hunk 含 GT 20→24；但 +17 findings 只 +3 covered GT，candidate hunk GT 覆盖率 61.8%→58.5%，±2 重复 0→6。
+- 分档：6–10 +19.7pp（alibaba/gofr c1 拉动），11–20 −6.3pp，21+ +0.1pp。
+- 结论：precision 回退超过 ≤2pp 门禁，转换率太低，**No-Go，不跑 34/91**。
+- M-04 三条形态全部失败，按 **DROPPED** 收口；后续只剩 not-reached 覆盖这条结构性路线。

@@ -1,6 +1,6 @@
 # M-04 覆盖驱动候选枚举
 
-- Status: `claimed`
+- Status: `dropped`
 - 优先级：P1
 - 分支：`exp-multifile-recall`
 - 讨论归档：[discussion.md](discussion.md)
@@ -129,3 +129,12 @@
 - 与 Stage 2 的区别：Stage 2 是 Phase 5 全局清单，Stage 3 是候选后的窄范围追问。
 - 测试：`agent-review-loop.test.ts` 覆盖“只对已有候选 hunk 追问 + 新增 1 条合并”；`config.test.ts` 覆盖默认关闭/显式开启。
 - 10 条 smoke：run-id `exp-multifile-recall-M04-stage3-20261126`，配置 `benchmark-aacr-v2-m04-candidate-hunk.jsonc`（当前默认 + 该开关），judge 单轮，实例并发 5。
+
+## Stage 3 结果（2026-11-26，候选 hunk 定向枚举）
+
+- 10 条 smoke：P 41.1 / R 22.5 / **B 29.1**；off 48.7 / 19.8 / 28.2；ΔB +0.9pp、ΔR +2.7pp、ΔP −7.6pp。
+- 机制：同 hunk ≥2 finding 的 hunk 3→8，candidate hunk 含 GT 20→24；但 +17 findings 只换 +3 covered GT，candidate hunk GT 覆盖率 61.8%→58.5%，±2 重复 0→6。
+- 分档：6–10 +19.7pp（alibaba/gofr c1 拉动）、11–20 −6.3pp、21+ +0.1pp。
+- 结论：**No-Go，不跑 34/91**。precision 回退 −7.6pp 超过 ≤2pp 门禁，转换率太低。
+- M-04 三条形态（no-issue 回执、全局多根因 prompt、候选 hunk 定向枚举）均已失败，按 DROPPED 收口。
+- 证据：`bench/experiments/exp-multifile-recall-M04-stage3-20261126/README.md`、`m04-stage3-report.{json,md}`。

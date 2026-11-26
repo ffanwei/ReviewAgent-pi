@@ -98,3 +98,9 @@
 | 目录 | 说明 | 结果 | 备注 |
 |---|---|---|---|
 | `exp-multifile-recall-M04-stage2-20261126/` | 10 条 smoke：当前默认 + `coverage.multiRootCauseEnumeration`，Phase 5 要求同 hunk 独立根因分别成条 | P 0.478 / R 0.207 / **B 0.289**（off 0.282，+0.7pp） | 同 hunk ≥2 finding 3→9，含 GT 的 candidate hunk 20→24；但 candidate GT 覆盖 61.8%→51.2%，+7 findings 只 +1 GT；**No-Go，不跑 34/91** |
+
+## 2026-11-26 · M-04 Stage 3 候选 hunk 定向枚举
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M04-stage3-20261126/` | 10 条 smoke：当前默认 + `coverage.candidateHunkEnumeration`，只对已有候选所在 hunk 追问未覆盖的独立根因 | P 0.411 / R 0.225 / **B 0.291**（off 0.282，+0.9pp） | 同 hunk ≥2 finding 3→8，candidate hunk 含 GT 20→24；但 +17 findings 只 +3 GT，P −7.6pp，±2 重复 0→6，11–20 −6.3pp；**No-Go，M-04 DROPPED** |
