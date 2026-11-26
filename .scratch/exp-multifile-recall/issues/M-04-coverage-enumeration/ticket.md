@@ -91,3 +91,20 @@
 - 基线：当前默认（`group.enabled=false`、repair off），这样结论可直接用于产品默认，而不是只对 Stage 4 生效。
 - 验收：10 条 smoke 先看 candidate 数、同 hunk 多 finding 比例与 recall；通过后 34 条成对 2–3 轮 judge，要求 6+ 子集 recall 提升、precision 回退 ≤2pp、全量 B 不回退；未过不跑 91。
 - 风险：prompt-only 可能只增加重复候选而不增加覆盖；smoke 同时记录 findings/hunk、±2 行重复与 candidate hunk 无 GT 比例。
+
+## Stage 2 实现（2026-11-26）
+
+- 开关：`limits.coverage.multiRootCauseEnumeration`，默认 `false`；配置快照记录该键。
+- 行为：开启后 Phase 5 末尾追加「同 hunk 多根因枚举」清单；要求同一 hunk 内相互独立的根因分别成条，同一根因的多个症状合并；不拆会话、不改 Finding schema、不写 no-issue。
+- 测试：`phases.test.ts` 覆盖清单措辞；`config.test.ts` 覆盖默认关闭/显式开启；`review-run.test.ts` 验证 Phase 5 wire 含该段。
+- smoke：run-id `exp-multifile-recall-M04-stage2-20261126`，10 条 `iterF91-multifile10-smoke`，配置 `C:/Users/Li/.PiAgent/benchmark-aacr-v2-m04-multiroot.jsonc`（当前默认 + 该开关），judge 单轮，实例并发 5。
+- 分析：`bench/experiments/exp-multifile-recall-M04-stage2-20261126/analyze_m04_stage2.mjs`；对照 off 用 M-01 同 10 条，Stage 4 仅作参考。
+
+## Stage 2 结果（2026-11-26，同 hunk 多根因 prompt）
+
+- 10 条 smoke：P 47.8 / R 20.7 / **B 28.9**；off 48.7 / 19.8 / 28.2；ΔB +0.7pp、ΔR +0.9pp、ΔP −0.9pp；非缓存 token +8.5%。
+- 机制：同 hunk ≥2 finding 的 hunk 3→9，同 hunk 多 finding 内 findings 6→19；含 GT 的 candidate hunk 20→24，无 GT 的 candidate hunk 15→11。
+- 但：candidate hunk GT 覆盖 21/34（61.8%）→22/43（51.2%）；+7 findings 只换 +1 covered GT；21+ B −5.6pp；6–10 +15.9pp 主要来自 2 条样本。
+- 结论：**prompt-only 全局多根因枚举 No-Go，不跑 34/91**。它让模型更愿意拆条，但没有把“已有 candidate 但只报一部分”的 hunk 定向补齐。
+- 下一步：改为 **candidate hunk 后置定向枚举**——只对已有 finding 的 candidate hunk 追问“还有没有独立根因”，不全局扩写；仍先 10 条 smoke。若不改结构，转 candidate 精度（43% none-match）。
+- 证据：`bench/experiments/exp-multifile-recall-M04-stage2-20261126/README.md`、`m04-stage2-report.{json,md}`。

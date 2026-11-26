@@ -63,3 +63,11 @@
 - 基线：当前默认（group off、repair off），使结论可直接用于产品默认；不叠加 Stage 4 的 semantic/perfile，避免混入分组效应。
 - 验收：10 条 smoke 看 candidate 数、同 hunk 多 finding 比例、±2 行重复、candidate hunk 无 GT 比例；通过后 34 条成对 2–3 轮，要求 6+ 子集 recall 提升、precision 回退 ≤2pp、全量 B 不回退；未过不跑 91。
 - 风险：prompt-only 可能只增加重复/低质候选；若 smoke 显示只增 findings 不增覆盖，下一轮转 candidate 选择/精度，而不是继续加提示词。
+
+## 2026-11-26 · Stage 2 同 hunk 多根因 prompt：No-Go
+
+- 10 条 smoke：B 28.9 vs off 28.2（+0.7pp），R +0.9pp，P −0.9pp；token +8.5%。
+- 机制有动：同 hunk ≥2 finding 的 hunk 3→9，含 GT 的 candidate hunk 20→24，无 GT 的 candidate hunk 15→11。
+- 但转换差：candidate hunk GT 覆盖 61.8%→51.2%；+7 findings 只 +1 covered GT；21+ B −5.6pp；6–10 +15.9pp 由 alibaba/gofr c1 两条拉动。
+- 结论：全局 prompt 只让所有 hunk 更容易多报，没有定向补齐 partial；**No-Go，不跑 34/91**。
+- 下一步：候选 hunk 后置定向枚举（只对已有 finding 的 candidate hunk 追问独立根因），仍 10 smoke；否则转 candidate 精度（43% none-match）。

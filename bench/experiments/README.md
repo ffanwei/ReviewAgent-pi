@@ -86,3 +86,15 @@
 | 目录 | 说明 | 结果 | 备注 |
 |---|---|---|---|
 | `exp-multifile-recall-M03-stage4-semantic-perfile-20261125/` | 34 条固定子集：`keyMode=semantic`（只发文件元信息）+ `perFileEnumeration`（Phase 5 逐文件清单）；repair off；2 轮分块 judge | P 0.296 / R 0.320 / **B 0.307**（off 0.293，+1.4pp，CI −4.1~+7.5；files5 0.285，+2.3pp）；6–10 +10.3pp、**11–20 −4.0pp**、21+ +1.6pp | 168 组；5 文件组 55.2%→13.7%；candidate 17.3%；findings 306、重复 41、非缓存 token 8.00M；**未过门禁，不进默认**；`typescript-go` 需 maxGroups=24 才能跑（19 组） |
+
+## 2026-11-25 · M-04 Stage 1 逐 hunk 回执
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M04-stage1-20261125/` | 10 条 smoke：semantic + perFileEnumeration + `coverage.hunkEnumeration`，每个 hunk 给 candidate/no-issue | P 0.327 / R 0.333 / **B 0.330**（Stage 4 0.328；off 0.282） | 回执覆盖 81.5%；no-issue hunk 内 27 GT 只覆盖 1 条，**26 条 GT 被埋**；no-issue 写回路线否决，不上 34/91 |
+
+## 2026-11-26 · M-04 Stage 2 同 hunk 多根因 prompt
+
+| 目录 | 说明 | 结果 | 备注 |
+|---|---|---|---|
+| `exp-multifile-recall-M04-stage2-20261126/` | 10 条 smoke：当前默认 + `coverage.multiRootCauseEnumeration`，Phase 5 要求同 hunk 独立根因分别成条 | P 0.478 / R 0.207 / **B 0.289**（off 0.282，+0.7pp） | 同 hunk ≥2 finding 3→9，含 GT 的 candidate hunk 20→24；但 candidate GT 覆盖 61.8%→51.2%，+7 findings 只 +1 GT；**No-Go，不跑 34/91** |
