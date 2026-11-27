@@ -78,6 +78,7 @@ export type OneShotPurpose =
   | "candidate-repair"
   | "reply-repair"
   | "coverage-repair"
+  | "not-reached-topk"
   | "finding-verification"
   | "semantic-grouping";
 

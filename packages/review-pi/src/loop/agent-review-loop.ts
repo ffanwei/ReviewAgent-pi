@@ -35,6 +35,7 @@ import {
   TRUNCATION_MODEL_LENGTH,
   TRUNCATION_TOOL_BUDGET,
 } from "./constants.js";
+import type { NotReachedRecheckTarget } from "../contracts/coverage.js";
 import { parseCandidatesReply, parseVerificationReply, type HunkReviewClaim, type VerificationVerdict } from "../shared/parse.js";
 import { MAX_SALVAGE_INPUT_CHARS, salvageCandidatesReply, salvageVerificationReply } from "./json-salvage.js";
 import {
@@ -139,6 +140,16 @@ export interface AgentReviewLoopInputs {
    */
   readonly phaseBrief?: (index: number) => string | undefined;
   /**
+   * M-07：Phase 5 后同会话 not-reached 定向复核。返回空数组 = 本轮不复核。
+   * 只在 run 层启用 `limits.coverage.notReachedRecheck.enabled` 时传入。
+   */
+  readonly notReachedRecheck?: {
+    readonly targets: (
+      candidates: readonly unknown[],
+      findings: readonly Finding[],
+    ) => readonly NotReachedRecheckTarget[];
+  };
+  /**
    * 分片标签（ADR-0076 请求时间线）：多片路径由 run 层传入，单片路径缺席。
    * 只进时间线行，不进审计 / wire 字节。
    */
@@ -236,7 +247,12 @@ export async function runAgentReviewLoop(
   // 补漏请求，新增候选按 (file, line, category) 与主候选合并，主候选永不被丢弃。
   let phase5SweepState: "idle" | "requested" | "completed" = "idle";
   let phase5SweepCandidates: readonly unknown[] = [];
-  let phase5SweepMode: "sweep" | "candidate-hunk" | undefined;
+  let phase5SweepMode: "sweep" | "candidate-hunk" | "not-reached" | undefined;
+  let notReachedRecheckRounds = 0;
+  let notReachedRecheckTargeted = 0;
+  let notReachedRecheckCandidates = 0;
+  let notReachedRecheckAdded = 0;
+  const notReachedRecheckTargets: { file: string; hunkIndex: number }[] = [];
   let emittedIds: ReadonlySet<string> = new Set();
   let emittedContentKeys: ReadonlySet<string> = new Set();
   let emittedRootKeys: ReadonlySet<string> = new Set();
@@ -520,6 +536,18 @@ export async function runAgentReviewLoop(
           },
         }
       : {}),
+    ...(inputs.notReachedRecheck !== undefined
+      ? {
+          notReachedRecheck: {
+            enabled: true,
+            rounds: notReachedRecheckRounds,
+            targetedHunks: notReachedRecheckTargeted,
+            candidates: notReachedRecheckCandidates,
+            addedCandidates: notReachedRecheckAdded,
+            targets: notReachedRecheckTargets,
+          },
+        }
+      : {}),
   };
   if (firstRequestAt === undefined) {
     throw new Error("internal error: agent review loop finished without a model request");
@@ -644,7 +672,9 @@ export async function runAgentReviewLoop(
               skill:
                 phase5SweepMode === "candidate-hunk"
                   ? "candidate-hunk-enumeration"
-                  : "phase5-sweep",
+                  : phase5SweepMode === "not-reached"
+                    ? "not-reached-recheck"
+                    : "phase5-sweep",
               candidates: phase5SweepCandidates,
             },
           ],
@@ -652,12 +682,20 @@ export async function runAgentReviewLoop(
         const mergedCount = merged.mergedCounts[0] ?? 0;
         const added = phase5SweepCandidates.length - mergedCount;
         roundCandidates = merged.candidates;
+        if (phase5SweepMode === "not-reached") {
+          notReachedRecheckCandidates += phase5SweepCandidates.length;
+          notReachedRecheckAdded += added;
+        }
         phase5SweepCandidates = [];
         phase5SweepState = "completed";
         const previous = phaseLog.at(-1);
         if (previous !== undefined) {
           const label =
-            phase5SweepMode === "candidate-hunk" ? "候选 hunk 定向枚举" : "六项镜头二次扫描";
+            phase5SweepMode === "candidate-hunk"
+              ? "候选 hunk 定向枚举"
+              : phase5SweepMode === "not-reached"
+                ? "not-reached 定向复核"
+                : "六项镜头二次扫描";
           phaseLog[phaseLog.length - 1] = {
             ...previous,
             note: [
@@ -687,6 +725,33 @@ export async function runAgentReviewLoop(
         phase5SweepMode = "candidate-hunk";
         followUp(candidateHunkEnumerationMessage());
         return false;
+      }
+      if (
+        inputs.notReachedRecheck !== undefined &&
+        phase5SweepState === "idle"
+      ) {
+        const targets = inputs.notReachedRecheck.targets(roundCandidates, findings);
+        if (targets.length > 0) {
+          phase5SweepState = "requested";
+          phase5SweepMode = "not-reached";
+          notReachedRecheckRounds += 1;
+          notReachedRecheckTargeted += targets.length;
+          for (const target of targets) {
+            if (
+              !notReachedRecheckTargets.some(
+                (entry) =>
+                  entry.file === target.file && entry.hunkIndex === target.hunkIndex,
+              )
+            ) {
+              notReachedRecheckTargets.push({
+                file: target.file,
+                hunkIndex: target.hunkIndex,
+              });
+            }
+          }
+          followUp(notReachedRecheckMessage(targets));
+          return false;
+        }
       }
       if (runtime.limits.loop.phase5Sweep && phase5SweepState === "idle") {
         phase5SweepState = "requested";
@@ -1150,6 +1215,53 @@ ${raw}`,
       '只回一个 JSON 对象：{"candidates":[...]}；没有新增就回 {"candidates":[]}。',
     ].join("\n\n");
     return { role: "user", content, timestamp: Date.now() };
+  }
+
+  /**
+   * Phase 5 内联 not-reached 定向复核（`limits.coverage.notReachedRecheck`）。
+   *
+   * 在主候选解析后、Phase 6 前列出仍未形成候选的 hunk；模型保留当前会话
+   * 上下文，并可调用工具查看周围代码。只接受新增 candidate，不接受 no-issue。
+   */
+  function notReachedRecheckMessage(
+    targets: readonly NotReachedRecheckTarget[],
+  ): AgentMessage {
+    const existing = roundCandidates
+      .map((candidate) => {
+        if (!isRecord(candidate)) {
+          return undefined;
+        }
+        const file = typeof candidate.file === "string" ? candidate.file : "";
+        const line = typeof candidate.line === "number" ? candidate.line : 0;
+        const title = typeof candidate.title === "string" ? candidate.title : "";
+        return `${file}:${String(line)} ${title}`.trim();
+      })
+      .filter((line): line is string => line !== undefined && line.length > 0)
+      .join("\n");
+    const list = targets
+      .map(
+        (target) =>
+          `- ${target.file}: hunk ${String(target.hunkIndex)}, 新侧 ${rangeLabel(target.new)}，旧侧 ${rangeLabel(target.old)}`,
+      )
+      .join("\n");
+    const content = [
+      "Phase 5 not-reached 定向复核。以下 hunk 在当前轮没有形成候选；请结合当前会话上下文和工具重新判断。",
+      "你可以调用 review_get_file / review_get_symbol / review_search_code 查看这些 hunk 周围的代码、符号和调用点；只根据真实代码判断。",
+      `未形成候选的 hunk：\n${list}`,
+      existing.length > 0 ? `已有候选（勿重复）：\n${existing}` : "已有候选：无",
+      [
+        "- 只输出新增 candidate；不要重复已有候选；",
+        "- 不输出 no-issue；没有发现真实缺陷就输出空数组；",
+        "- 不要为了覆盖而编造；No Evidence, No Finding 仍然有效；",
+        "- candidate.line 必须落在对应 hunk 的新侧行区间内。",
+      ].join("\n"),
+      '只回一个 JSON 对象：{"candidates":[...]}；没有新增就回 {"candidates":[]}。',
+    ].join("\n\n");
+    return { role: "user", content, timestamp: Date.now() };
+  }
+
+  function rangeLabel(range: { readonly start: number; readonly count: number }): string {
+    return range.count > 0 ? `${String(range.start)}-${String(range.start + range.count - 1)}` : "0";
   }
 
   /**

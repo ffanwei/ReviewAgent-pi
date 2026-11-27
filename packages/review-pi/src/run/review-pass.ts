@@ -59,6 +59,8 @@ import {
 } from "./coverage-ledger.js";
 import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import { repairCoverageGaps } from "./coverage-repair.js";
+import { runNotReachedTopK } from "./not-reached-topk.js";
+import { selectNotReachedRecheckTargets } from "./not-reached-recheck.js";
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
 import { formatRepoSnapshotModelNote, type RepoSnapshotSideRecord } from "./repo-side.js";
 import {
@@ -442,6 +444,19 @@ async function executeReviewPass(
     ...(scope !== undefined ? { scope } : {}),
     ...(evidenceGrounding !== undefined ? { evidenceGrounding } : {}),
     ...(phaseBrief !== undefined ? { phaseBrief } : {}),
+    ...(input.runtime.limits.coverage.notReachedRecheck.enabled
+      ? {
+          notReachedRecheck: {
+            targets: (candidates: readonly unknown[], findings: readonly Finding[]) =>
+              selectNotReachedRecheckTargets({
+                ledger: coverage,
+                candidates,
+                findings,
+                limits: input.runtime.limits.coverage.notReachedRecheck,
+              }),
+          },
+        }
+      : {}),
     // Phase 5 之后追加独立 skill 检视会话（Phase 5 消息不再被修改）
     skillPass: {
       skills: input.ruleSkills,
@@ -465,13 +480,35 @@ async function executeReviewPass(
   // F-01b 启用时再对仍未覆盖的 hunk 发独立补漏请求，补漏候选仍走同一候选门。
   const mainCoverage = backfillCandidates(coverage, outcome.findings, "main");
   const receiptCoverage = applyNoIssueClaims(mainCoverage, outcome.hunkReviews);
+  // M-06 Stage 1：对 not-reached 中按增删行数排序的 top-K hunk 做第二遍
+  // candidate-only 补漏；不接受 no-issue，不回写 no-issue 账本。
+  const topKLimits = input.runtime.limits.coverage.notReachedTopK;
+  const topK = topKLimits.enabled
+    ? await runNotReachedTopK({
+        diff: input.diff,
+        ledger: receiptCoverage,
+        findings: outcome.findings,
+        limits: topKLimits,
+        ...(scope !== undefined ? { scope } : {}),
+        llm: {
+          baseUrl: repairModel.baseUrl,
+          apiKey: input.apiKey,
+          modelId: input.modelId,
+          timeoutMs: input.runtime.limits.timeouts.oneShotMs,
+          retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
+          ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+        },
+      })
+    : undefined;
+  const topKFindings =
+    topK === undefined ? outcome.findings : [...outcome.findings, ...topK.findings];
   const repairLimits = input.runtime.limits.coverage.repair;
   const repair =
     repairLimits.enabled
       ? await repairCoverageGaps({
           diff: input.diff,
-          ledger: receiptCoverage,
-          findings: outcome.findings,
+          ledger: topK?.ledger ?? receiptCoverage,
+          findings: topKFindings,
           limits: repairLimits,
           ...(scope !== undefined ? { scope } : {}),
           llm: {
@@ -485,12 +522,12 @@ async function executeReviewPass(
         })
       : undefined;
   const findings =
-    repair === undefined ? outcome.findings : [...outcome.findings, ...repair.findings];
-  // 补漏是一次性调用：成本记在 `coverageRepair.usage` 与 one-shot 账本，
-  // 不并入主会话 usage（避免与 one-shot 汇总重复计数）。
+    repair === undefined ? topKFindings : [...topKFindings, ...repair.findings];
+  // 补漏是一次性调用：成本记在 `coverageRepair.usage` / `notReachedTopK.usage`
+  // 与 one-shot 账本，不并入主会话 usage（避免与 one-shot 汇总重复计数）。
   const usage = outcome.usage;
   const closedCoverage = closeCoverage(
-    repair?.ledger ?? receiptCoverage,
+    repair?.ledger ?? topK?.ledger ?? receiptCoverage,
     coverageCauseFor(outcome),
   );
 
@@ -516,6 +553,7 @@ async function executeReviewPass(
     ...outcome.audit,
     coverage: closedCoverage,
     ...(repair !== undefined ? { coverageRepair: repair.audit } : {}),
+    ...(topK !== undefined ? { notReachedTopK: topK.audit } : {}),
     ruleSkill: input.ruleSkillAudit,
     ...(outcome.audit.skillPassLog !== undefined ? { skillPassLog: persisted.records } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),

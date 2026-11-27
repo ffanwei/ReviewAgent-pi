@@ -14,6 +14,8 @@ import type {
   MrBoundaryRecord,
   MrFilterRecord,
   ModelFallbackRecord,
+  NotReachedRecheckAudit,
+  NotReachedTopKAudit,
   PhaseRecord,
   RuleSkillAudit,
   RuleSkillPassRecord,
@@ -111,6 +113,13 @@ export interface AuditFileContent {
    * 键序紧接 coverage，config / modelFallback 仍在尾部。
    */
   readonly coverageRepair?: CoverageRepairAudit;
+  /**
+   * M-06 Stage 1：not-reached top-K 第二遍；只在启用时出现（缺省省键）。
+   * 键序紧接 coverageRepair。
+   */
+  readonly notReachedTopK?: NotReachedTopKAudit;
+  /** M-07：Phase 5 内联 not-reached 复核；只在启用时出现 */
+  readonly notReachedRecheck?: NotReachedRecheckAudit;
   /** 检索预算计数（F-08b）：只在配置了上限时出现 */
   readonly retrievalBudget?: RetrievalBudgetAudit;
   /**
@@ -199,6 +208,12 @@ export function buildAuditFileContent(args: {
     ...(args.audit.coverage !== undefined ? { coverage: args.audit.coverage } : {}),
     ...(args.audit.coverageRepair !== undefined
       ? { coverageRepair: args.audit.coverageRepair }
+      : {}),
+    ...(args.audit.notReachedTopK !== undefined
+      ? { notReachedTopK: args.audit.notReachedTopK }
+      : {}),
+    ...(args.audit.notReachedRecheck !== undefined
+      ? { notReachedRecheck: args.audit.notReachedRecheck }
       : {}),
     ...(args.audit.retrievalBudget !== undefined
       ? { retrievalBudget: args.audit.retrievalBudget }

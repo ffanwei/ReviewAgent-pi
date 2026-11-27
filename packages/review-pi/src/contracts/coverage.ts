@@ -130,3 +130,11 @@ export interface NoIssueClaim {
   readonly hunkIndex: number;
   readonly reason: string;
 }
+
+/** M-07：Phase 5 内联 not-reached 复核的单个目标 */
+export interface NotReachedRecheckTarget {
+  readonly file: string;
+  readonly hunkIndex: number;
+  readonly old: CoverageLineRange;
+  readonly new: CoverageLineRange;
+}

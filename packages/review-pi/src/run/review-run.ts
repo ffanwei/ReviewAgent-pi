@@ -46,6 +46,8 @@ import {
 import { mergeShardFindings } from "./findings-merge.js";
 import { mergeCoverageLedgers } from "./coverage-ledger.js";
 import { mergeCoverageRepairAudits } from "./coverage-repair.js";
+import { mergeNotReachedTopKAudits } from "./not-reached-topk.js";
+import { mergeNotReachedRecheckAudits } from "./not-reached-recheck.js";
 import {
   buildRunContext,
   runPasses,
@@ -671,6 +673,19 @@ async function aggregateShards(
       entry.pass.audit.coverageRepair !== undefined ? [entry.pass.audit.coverageRepair] : [],
     ),
   );
+  // M-06 Stage 1：not-reached top-K 审计按片求和；未启用时整键不写。
+  const notReachedTopK = mergeNotReachedTopKAudits(
+    executed.flatMap((entry) =>
+      entry.pass.audit.notReachedTopK !== undefined ? [entry.pass.audit.notReachedTopK] : [],
+    ),
+  );
+  const notReachedRecheck = mergeNotReachedRecheckAudits(
+    executed.flatMap((entry) =>
+      entry.pass.audit.notReachedRecheck !== undefined
+        ? [entry.pass.audit.notReachedRecheck]
+        : [],
+    ),
+  );
   // 单文件超预算截取留痕（ADR-0070）：片序 → 块序，无截取时为空数组
   const shardTruncation = executed.flatMap((entry) =>
     entry.descriptor.kind === "shard" ? entry.descriptor.shard.truncated : [],
@@ -821,6 +836,8 @@ async function aggregateShards(
     shards: shardAudits,
     coverage,
     ...(coverageRepair.enabled ? { coverageRepair } : {}),
+    ...(notReachedTopK.enabled ? { notReachedTopK } : {}),
+    ...(notReachedRecheck.enabled ? { notReachedRecheck } : {}),
     ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),

@@ -23,3 +23,10 @@
 - 已就绪：34 条子集、manifest、基线、runner、报告模板。
 - 解锁条件：M-04 10 条 smoke 通过 → 34 条成对 3 轮 → 门禁通过 → 才跑 91。
 - 开跑前必须写死：judge 轮数与回归阈值（−1pp / −2pp）。
+
+## 2026-11-26 · M-06 收口后仍 BLOCKED
+
+- M-06 Stage 1 top-K not-reached 二遍 10 条 smoke 为 No-Go（B −1.1pp、P −9.8pp、选中 GT 检出率 10.7%），不跑 34/91。
+- M-06 已按 DROPPED 收口，能力保留默认 off。
+- M-05 没有新的默认开形态可验证，保持 **BLOCKED**；34 条子集、manifest、基线、runner 与报告模板继续保留。
+- 若后续出现新的默认开候选（任何 recall/coverage 杠杆），再按“10 smoke → 34 成对 3 轮 → 91 成对”的门禁启动。

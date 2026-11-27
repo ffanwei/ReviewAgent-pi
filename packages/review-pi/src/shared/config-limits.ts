@@ -242,6 +242,37 @@ export interface CoverageRepairLimits {
   readonly maxHunksPerRequest: number;
 }
 
+/**
+ * M-06 Stage 1：not-reached hunk 的 top-K 二遍覆盖。
+ *
+ * - 只处理主检视结束后账本里仍是 `not-reached(no-signal)` 的 hunk；
+ * - 按 hunk 增删行数降序，每个 pass 取 `topFraction` 比例，最多 `maxHunks` 个；
+ * - 只接受 candidate，不接受 no-issue，不回写 no-issue 账本；
+ * - 请求数 / hunk 数 / 字符数都有硬上限。
+ */
+export interface NotReachedTopKLimits {
+  readonly enabled: boolean;
+  /** 每个 pass 选中的 not-reached hunk 比例（按增删行数排序） */
+  readonly topFraction: number;
+  /** 每个 pass 选中 hunk 数的绝对上限（成本护栏） */
+  readonly maxHunks: number;
+  readonly maxRequests: number;
+  readonly maxChars: number;
+  readonly maxHunksPerRequest: number;
+}
+
+/**
+ * M-07：Phase 5 主候选解析后、Phase 6 前的同会话 not-reached 定向复核。
+ * 只对选中的未覆盖 hunk 追问新增 candidate，允许模型使用当前会话和工具。
+ */
+export interface NotReachedRecheckLimits {
+  readonly enabled: boolean;
+  /** 每个 round 选中的 not-reached hunk 比例 */
+  readonly topFraction: number;
+  /** 每个 round 选中 hunk 数的绝对上限 */
+  readonly maxHunks: number;
+}
+
 export interface CoverageLimits {
   readonly repair: CoverageRepairLimits;
   /**
@@ -261,6 +292,10 @@ export interface CoverageLimits {
    * 后者是全局 Phase 5 清单，本项是候选后的窄范围追问。默认 false。
    */
   readonly candidateHunkEnumeration: boolean;
+  /** M-06 Stage 1：not-reached top-K 第二遍（默认 false） */
+  readonly notReachedTopK: NotReachedTopKLimits;
+  /** M-07：Phase 5 后同会话 not-reached 定向复核（默认 false） */
+  readonly notReachedRecheck: NotReachedRecheckLimits;
 }
 
 export interface Limits {
@@ -351,6 +386,19 @@ export const DEFAULT_LIMITS: Limits = {
     hunkEnumeration: false,
     multiRootCauseEnumeration: false,
     candidateHunkEnumeration: false,
+    notReachedTopK: {
+      enabled: false,
+      topFraction: 0.3,
+      maxHunks: 40,
+      maxRequests: 8,
+      maxChars: 24_000,
+      maxHunksPerRequest: 6,
+    },
+    notReachedRecheck: {
+      enabled: false,
+      topFraction: 0.3,
+      maxHunks: 20,
+    },
   },
 };
 
@@ -406,8 +454,17 @@ const MICRO_KEYS = [
   "argumentsSummaryChars",
   "progressDetailChars",
 ] as const;
-const COVERAGE_KEYS = ["repair", "hunkEnumeration", "multiRootCauseEnumeration", "candidateHunkEnumeration"] as const;
+const COVERAGE_KEYS = ["repair", "hunkEnumeration", "multiRootCauseEnumeration", "candidateHunkEnumeration", "notReachedTopK", "notReachedRecheck"] as const;
 const COVERAGE_REPAIR_KEYS = ["enabled", "maxRequests", "maxChars", "maxHunksPerRequest"] as const;
+const NOT_REACHED_TOPK_KEYS = [
+  "enabled",
+  "topFraction",
+  "maxHunks",
+  "maxRequests",
+  "maxChars",
+  "maxHunksPerRequest",
+] as const;
+const NOT_REACHED_RECHECK_KEYS = ["enabled", "topFraction", "maxHunks"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
@@ -716,6 +773,23 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   assertKnownKeys(coverageObj, COVERAGE_KEYS, "limits.coverage", warnings);
   const repairObj = optionalObject(coverageObj.repair, "limits.coverage.repair", warnings);
   assertKnownKeys(repairObj, COVERAGE_REPAIR_KEYS, "limits.coverage.repair", warnings);
+  const topKObj = optionalObject(
+    coverageObj.notReachedTopK,
+    "limits.coverage.notReachedTopK",
+    warnings,
+  );
+  assertKnownKeys(topKObj, NOT_REACHED_TOPK_KEYS, "limits.coverage.notReachedTopK", warnings);
+  const recheckObj = optionalObject(
+    coverageObj.notReachedRecheck,
+    "limits.coverage.notReachedRecheck",
+    warnings,
+  );
+  assertKnownKeys(
+    recheckObj,
+    NOT_REACHED_RECHECK_KEYS,
+    "limits.coverage.notReachedRecheck",
+    warnings,
+  );
   const coverage: CoverageLimits = {
     repair: {
       enabled: boolOr(
@@ -760,6 +834,69 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       "limits.coverage.candidateHunkEnumeration",
       DEFAULT_LIMITS.coverage.candidateHunkEnumeration,
     ),
+    notReachedTopK: {
+      enabled: boolOr(
+        topKObj.enabled,
+        "limits.coverage.notReachedTopK.enabled",
+        DEFAULT_LIMITS.coverage.notReachedTopK.enabled,
+      ),
+      topFraction: numberOr(
+        topKObj.topFraction,
+        "limits.coverage.notReachedTopK.topFraction",
+        0.05,
+        1,
+        DEFAULT_LIMITS.coverage.notReachedTopK.topFraction,
+      ),
+      maxHunks: intOr(
+        topKObj.maxHunks,
+        "limits.coverage.notReachedTopK.maxHunks",
+        1,
+        500,
+        DEFAULT_LIMITS.coverage.notReachedTopK.maxHunks,
+      ),
+      maxRequests: intOr(
+        topKObj.maxRequests,
+        "limits.coverage.notReachedTopK.maxRequests",
+        0,
+        64,
+        DEFAULT_LIMITS.coverage.notReachedTopK.maxRequests,
+      ),
+      maxChars: intOr(
+        topKObj.maxChars,
+        "limits.coverage.notReachedTopK.maxChars",
+        1_000,
+        500_000,
+        DEFAULT_LIMITS.coverage.notReachedTopK.maxChars,
+      ),
+      maxHunksPerRequest: intOr(
+        topKObj.maxHunksPerRequest,
+        "limits.coverage.notReachedTopK.maxHunksPerRequest",
+        1,
+        50,
+        DEFAULT_LIMITS.coverage.notReachedTopK.maxHunksPerRequest,
+      ),
+    },
+    notReachedRecheck: {
+      enabled: boolOr(
+        recheckObj.enabled,
+        "limits.coverage.notReachedRecheck.enabled",
+        DEFAULT_LIMITS.coverage.notReachedRecheck.enabled,
+      ),
+      topFraction: numberOr(
+        recheckObj.topFraction,
+        "limits.coverage.notReachedRecheck.topFraction",
+        0.05,
+        1,
+        DEFAULT_LIMITS.coverage.notReachedRecheck.topFraction,
+      ),
+      maxHunks: intOr(
+        recheckObj.maxHunks,
+        "limits.coverage.notReachedRecheck.maxHunks",
+        1,
+        200,
+        DEFAULT_LIMITS.coverage.notReachedRecheck.maxHunks,
+      ),
+    },
   };
 
   return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, evidence, boundary, split, group, archive, micro, retrieval, coverage };

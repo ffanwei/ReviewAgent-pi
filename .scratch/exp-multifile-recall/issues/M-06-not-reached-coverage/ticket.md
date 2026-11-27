@@ -1,6 +1,6 @@
 # M-06 not-reached 覆盖诊断与 top-K 二次检视
 
-- Status: `claimed`
+- Status: `dropped`
 - 优先级：P1
 - 分支：`exp-multifile-recall`
 - 讨论归档：[discussion.md](discussion.md)
@@ -52,3 +52,25 @@
 - 结论：**通过**（top30 >50%）。信号主要来自“大 hunk”；`logChanged` 单特征已够用作 Stage 1 无模型基线。
 - 风险：top30 precision 只有 27.6%，约 72% 选中 hunk 无 GT；第二遍成本需控制；只覆盖 top30，不是全量。
 - 证据：`bench/experiments/exp-multifile-recall-M06-stage0-20261126/README.md`、`not-reached-diagnostic*.{md,json}`。
+
+## Stage 1 实现（2026-11-26）
+
+- 开关：`limits.coverage.notReachedTopK`（默认 off）：
+  - `topFraction` 默认 0.3；`maxHunks` 40；`maxRequests` 8；`maxChars` 24000；`maxHunksPerRequest` 6。
+- 选择：只取账本 `not-reached(no-signal)`；按 hunk 增删行数降序，同分按文本长度、路径、hunk 序号；每 pass 取 `ceil(notReached * topFraction)`，再受 `maxHunks` 限制。
+- 请求：按文件装箱，受 `maxHunksPerRequest` / `maxChars` / `maxRequests` 约束；只要求输出 `{"candidates":[...]}`，**不输出 no-issue**。
+- 候选：行号必须落在本次发出的 hunk 新侧区间；normalize 后重编号 `NR001…`；走独立证伪门（与 coverage-repair v3 同款）+ 原候选门（schema / evidence / scope / 去重）；回填来源 `repair`。
+- 审计：`RunAudit.notReachedTopK`（`audit-writer` 已投影）：前 not-reached hunk 数、选中 hunk 数、请求/失败、候选/接受/拒绝、预算跳过、生成与验证 usage；分片聚合按片求和。
+- 成本：生成请求用途 `not-reached-topk`；验证请求沿用 `coverage-repair` 用途。
+- 测试：`not-reached-topk.test.ts` 7 条（排序/上限/预算/解析/回填/去重/失败/禁用）；`config.test.ts` 默认与显式覆盖；`review-run.test.ts` 全链开关与审计键。
+- smoke：run-id `exp-multifile-recall-M06-stage1-20261126`，数据集 `iterF91-multifile10-smoke`，配置 `C:/Users/Li/.PiAgent/benchmark-aacr-v2-m06-topk.jsonc`（当前默认 + 该开关），judge 单轮，实例并发 5。
+
+## Stage 1 结果（2026-11-26，smoke）
+
+- 10 条 smoke：P 38.9 / R 20.7 / **B 27.0**；off 48.7 / 19.8 / **28.2**；ΔB −1.1pp、ΔR +0.9pp、ΔP −9.8pp。
+- 选中 hunk：计划 98 个；含 GT 19 个（precision 19.4%）；not-reached GT 72，选中 hunk 内 GT 28（38.9%，低于 45% 门禁）；最终命中 3（检出率 10.7%）。
+- 二遍产出：50 请求 / 26 候选 / 10 接受 / 16 拒绝；NR findings 10 条，3 条命中 GT（30%）；选中 hunk 因预算跳过 31 个。
+- 成本：topK 228k 非缓存 token、21 次验证请求；总墙钟 3,181s vs off 2,000s（+59%）。
+- 分档：11–20 **−15.1pp**；21+ −0.2pp；6–10 +27.1pp（由 2 条样本拉动）。
+- 结论：**No-Go**。排序覆盖低于诊断，选中后检出率只有 10.7%，precision 回退 −9.8pp；不跑 34/91。M-06 按 DROPPED 收口。
+- 证据：`bench/experiments/exp-multifile-recall-M06-stage1-20261126/README.md`、`m06-stage1-report.{json,md}`。

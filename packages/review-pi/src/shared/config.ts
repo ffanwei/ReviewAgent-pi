@@ -37,6 +37,8 @@ export type {
   LoopLimits,
   MicroLimits,
   MrFilterLimits,
+  NotReachedTopKLimits,
+  NotReachedRecheckLimits,
   RetryLimits,
   SeverityLimits,
   SplitLimits,
@@ -595,6 +597,24 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
         config.limits.coverage.multiRootCauseEnumeration;
       values["limits.coverage.candidateHunkEnumeration"] =
         config.limits.coverage.candidateHunkEnumeration;
+      values["limits.coverage.notReachedTopK.enabled"] =
+        config.limits.coverage.notReachedTopK.enabled;
+      values["limits.coverage.notReachedTopK.topFraction"] =
+        config.limits.coverage.notReachedTopK.topFraction;
+      values["limits.coverage.notReachedTopK.maxHunks"] =
+        config.limits.coverage.notReachedTopK.maxHunks;
+      values["limits.coverage.notReachedTopK.maxRequests"] =
+        config.limits.coverage.notReachedTopK.maxRequests;
+      values["limits.coverage.notReachedTopK.maxChars"] =
+        config.limits.coverage.notReachedTopK.maxChars;
+      values["limits.coverage.notReachedTopK.maxHunksPerRequest"] =
+        config.limits.coverage.notReachedTopK.maxHunksPerRequest;
+      values["limits.coverage.notReachedRecheck.enabled"] =
+        config.limits.coverage.notReachedRecheck.enabled;
+      values["limits.coverage.notReachedRecheck.topFraction"] =
+        config.limits.coverage.notReachedRecheck.topFraction;
+      values["limits.coverage.notReachedRecheck.maxHunks"] =
+        config.limits.coverage.notReachedRecheck.maxHunks;
       continue;
     }
     for (const [key, value] of Object.entries(entries)) {

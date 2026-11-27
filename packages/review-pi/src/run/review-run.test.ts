@@ -1438,3 +1438,130 @@ test("M-04 multiRootCauseEnumeration：Phase 5 追加同 hunk 多根因检查清
     phase5.messages.some((message) => message.content.includes("不同根因分别输出 candidate")),
   ).toBe(true);
 });
+
+test("M-06 notReachedTopK：默认关闭；开启后对 not-reached top-K 发 candidate-only 二遍并写审计", async () => {
+  const base = sixPhaseRuntime();
+  const offRuntime: ReviewRuntime = base;
+  const onRuntime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      coverage: {
+        ...base.limits.coverage,
+        notReachedTopK: {
+          enabled: true,
+          topFraction: 1,
+          maxHunks: 100,
+          maxRequests: 1,
+          maxChars: 500_000,
+          maxHunksPerRequest: 50,
+        },
+      },
+    },
+  };
+
+  const off = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime: offRuntime,
+    ruleSkillLoader: async () => [],
+  });
+  const offAudit = readAudit(off.auditPath) as { notReachedTopK?: unknown };
+  expect(offAudit.notReachedTopK).toBeUndefined();
+
+  const script = fakeFetch([
+    ...sixPhaseNoToolCorpus(),
+    { text: '{"candidates":[]}', usage: ZERO },
+  ]);
+  const on = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime: onRuntime,
+    ruleSkillLoader: async () => [],
+  });
+  const audit = readAudit(on.auditPath) as unknown as {
+    notReachedTopK?: {
+      enabled: boolean;
+      notReachedHunks: number;
+      selectedHunks: number;
+      requests: number;
+      candidates: number;
+    };
+    coverage: { counts: { notReached: number } };
+  };
+  expect(audit.notReachedTopK).toMatchObject({
+    enabled: true,
+    requests: 1,
+    candidates: 0,
+  });
+  expect(audit.notReachedTopK?.notReachedHunks).toBeGreaterThan(0);
+  expect(audit.notReachedTopK?.selectedHunks).toBeGreaterThan(0);
+});
+
+test("M-07 notReachedRecheck：Phase 5 后同会话复核 not-reached，审计目标与新增计数", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      coverage: {
+        ...base.limits.coverage,
+        notReachedRecheck: { enabled: true, topFraction: 1, maxHunks: 20 },
+      },
+    },
+  };
+  const script = fakeFetch([
+    ...sixPhaseNoToolCorpus(),
+    { text: '{"candidates":[]}', usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ]);
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  const audit = readAudit(auditPath) as unknown as {
+    notReachedRecheck?: {
+      enabled: boolean;
+      rounds: number;
+      targetedHunks: number;
+      candidates: number;
+      addedCandidates: number;
+      targets: { file: string; hunkIndex: number }[];
+    };
+    requests: { wireBody: string }[];
+  };
+  expect(audit.notReachedRecheck).toMatchObject({
+    enabled: true,
+    rounds: 1,
+    candidates: 0,
+    addedCandidates: 0,
+  });
+  expect(audit.notReachedRecheck?.targetedHunks).toBeGreaterThan(0);
+  expect(audit.notReachedRecheck?.targets.length).toBeGreaterThan(0);
+  const recheck = audit.requests
+    .map((request) => JSON.parse(request.wireBody) as { messages: { content: string }[] })
+    .find((body) => body.messages.some((message) => message.content.includes("not-reached 定向复核")));
+  expect(recheck).toBeDefined();
+});

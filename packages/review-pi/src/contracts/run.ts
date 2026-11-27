@@ -1,7 +1,7 @@
 // run 级留痕契约（测量常量面：审计投影的形状与 DSH 线一致，
 // 冻结 analyze 脚本据此消费 pi RunRecord）。随模块落地逐步补齐。
 
-import type { CoverageLedger, DroppedHunkRange } from "./coverage.js";
+import type { CoverageHunkRef, CoverageLedger, DroppedHunkRange } from "./coverage.js";
 import type { Finding } from "./finding.js";
 import type { LedgerEntry } from "./ledger.js";
 import type { LlmUsage, ToolSchema, WireMessage } from "./llm.js";
@@ -423,6 +423,16 @@ export interface RunAudit {
    * 关闭时整键缺席（零漂移）。
    */
   readonly coverageRepair?: CoverageRepairAudit;
+  /**
+   * M-06 Stage 1：not-reached top-K 第二遍。只在启用
+   * `limits.coverage.notReachedTopK.enabled` 时在场；关闭时整键缺席（零漂移）。
+   */
+  readonly notReachedTopK?: NotReachedTopKAudit;
+  /**
+   * M-07：Phase 5 后同会话 not-reached 定向复核。只在启用
+   * `limits.coverage.notReachedRecheck.enabled` 时在场。
+   */
+  readonly notReachedRecheck?: NotReachedRecheckAudit;
 }
 
 /**
@@ -467,6 +477,51 @@ export interface CoverageRepairAudit {
   readonly usage: LlmUsage;
   /** v3 独立证伪门；只在真有补漏候选并执行验证时在场 */
   readonly verification?: CoverageRepairVerificationAudit;
+}
+
+/**
+ * not-reached top-K 第二遍的审计投影（M-06 Stage 1）。
+ *
+ * - `notReachedHunks` 是进入排序的 not-reached(no-signal) hunk 数；
+ * - `selectedHunks` 是按增删行数选中的 hunk 数（topFraction + maxHunks 后）；
+ * - `requests` / `failedRequests` 是实际发出的 one-shot 请求数；
+ * - `candidates` 是回执候选数；`acceptedFindings` 是通过候选门后的条数；
+ * - `rejectedCandidates` 是候选门拒绝 + 回执结构非法的条数；
+ * - `skippedByBudget` 是选中但因 `maxRequests` 未发出的 hunk 数；
+ * - `usage` 是本模块 one-shot 用量；审计根 `usage` 不含它。
+ */
+export interface NotReachedTopKAudit {
+  readonly enabled: boolean;
+  readonly notReachedHunks: number;
+  readonly selectedHunks: number;
+  readonly topFraction: number;
+  readonly requests: number;
+  readonly failedRequests: number;
+  readonly candidates: number;
+  readonly acceptedFindings: number;
+  readonly rejectedCandidates: number;
+  readonly skippedByBudget: number;
+  readonly usage: LlmUsage;
+  /** 独立证伪门；只在真有候选并执行验证时在场 */
+  readonly verification?: CoverageRepairVerificationAudit;
+}
+
+/**
+ * Phase 5 内联 not-reached 复核的审计投影（M-07）。
+ *
+ * - `rounds` 是触发了复核的轮次数；
+ * - `targetedHunks` 是各轮目标 hunk 数之和；
+ * - `candidates` 是复核回复里的原始候选数；
+ * - `addedCandidates` 是与主候选合并后真正新增的条数；
+ * - `targets` 是各轮目标 hunk 的并集（按轮次顺序去重）。
+ */
+export interface NotReachedRecheckAudit {
+  readonly enabled: boolean;
+  readonly rounds: number;
+  readonly targetedHunks: number;
+  readonly candidates: number;
+  readonly addedCandidates: number;
+  readonly targets: readonly CoverageHunkRef[];
 }
 
 /** 六阶段循环一次完整运行的结果（审计投影的输入） */

@@ -735,6 +735,7 @@ const ONE_SHOT_PURPOSE_ORDER: readonly OneShotPurposeKey[] = [
   "reply-repair",
   "semantic-grouping",
   "coverage-repair",
+  "not-reached-topk",
   "finding-verification",
   "other",
 ];
@@ -746,6 +747,7 @@ const ONE_SHOT_PURPOSE_LABEL: Readonly<Record<OneShotPurposeKey, string>> = {
   "reply-repair": "解析修复",
   "semantic-grouping": "语义分组",
   "coverage-repair": "覆盖补漏",
+  "not-reached-topk": "not-reached 二遍",
   "finding-verification": "独立证伪",
   other: "其他",
 };

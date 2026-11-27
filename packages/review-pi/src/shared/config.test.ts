@@ -1356,3 +1356,65 @@ describe("loadConfig：limits.coverage.candidateHunkEnumeration（M-04 Stage 3�
     expect(config.overridden).toContain("limits.coverage.candidateHunkEnumeration");
   });
 });
+
+describe("loadConfig：limits.coverage.notReachedTopK（M-06 Stage 1）", () => {
+  test("缺省关闭，参数有缺省值", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.coverage.notReachedTopK).toEqual({
+      enabled: false,
+      topFraction: 0.3,
+      maxHunks: 40,
+      maxRequests: 8,
+      maxChars: 24_000,
+      maxHunksPerRequest: 6,
+    });
+    expect(DEFAULT_LIMITS.coverage.notReachedTopK.enabled).toBe(false);
+  });
+
+  test("可显式开启并覆盖参数", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"coverage":{"notReachedTopK":{"enabled":true,"topFraction":0.5,"maxHunks":12,"maxRequests":4,"maxChars":12000,"maxHunksPerRequest":3}}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.coverage.notReachedTopK).toEqual({
+      enabled: true,
+      topFraction: 0.5,
+      maxHunks: 12,
+      maxRequests: 4,
+      maxChars: 12_000,
+      maxHunksPerRequest: 3,
+    });
+    expect(config.overridden).toContain("limits.coverage.notReachedTopK");
+  });
+});
+
+describe("loadConfig：limits.coverage.notReachedRecheck（M-07）", () => {
+  test("缺省关闭", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.coverage.notReachedRecheck).toEqual({
+      enabled: false,
+      topFraction: 0.3,
+      maxHunks: 20,
+    });
+    expect(DEFAULT_LIMITS.coverage.notReachedRecheck.enabled).toBe(false);
+  });
+
+  test("可显式开启并覆盖参数", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"coverage":{"notReachedRecheck":{"enabled":true,"topFraction":0.5,"maxHunks":12}}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.coverage.notReachedRecheck).toEqual({
+      enabled: true,
+      topFraction: 0.5,
+      maxHunks: 12,
+    });
+    expect(config.overridden).toContain("limits.coverage.notReachedRecheck");
+  });
+});
