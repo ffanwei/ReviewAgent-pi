@@ -55,6 +55,21 @@ test("枚举：只保留源码/配置，按路径排序，跳过原因可枚举"
   );
 });
 
+test("枚举：src/ 下的 build 包名不当作构建产物排除", async () => {
+  const root = tempRepo();
+  write(root, "src/main/java/org/example/build/A.java", "class A {}\n");
+  write(root, "build/artifact.js", "module.exports = 1;\n");
+
+  const result = await enumerateRepoFiles({
+    repoPath: root,
+    maxFiles: 10,
+    maxFileChars: 100,
+  });
+
+  // src 下的 build 是包名，必须进检视面；根级 build/（构建产物）仍被剪掉。
+  expect(result.files.map((file) => file.path)).toEqual(["src/main/java/org/example/build/A.java"]);
+});
+
 test("枚举：git 仓库默认只检视已跟踪文件，trackedOnly=false 才纳入 untracked", async () => {
   const root = tempRepo();
   try {

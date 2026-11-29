@@ -73,12 +73,23 @@ const SOURCE_EXTENSIONS = new Set([
 /** 目录名级排除：spike 不做 glob 解析，按路径段判断，确定性且快。
  * `.aireview` = 历史意见失效检查（R-21）的输入目录，恒不进检视面——
  * 无论 trackedOnly / 功能是否启用。 */
-const EXCLUDED_DIRS = new Set([
+/** 任何位置都排除的目录：VCS / 依赖缓存 / 工具缓存，不含「构建产物」类名字。 */
+const HARD_EXCLUDED_DIRS = new Set([
   ".git",
   ".hg",
   ".svn",
   ".aireview",
   "node_modules",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".next",
+  ".nuxt",
+  ".cache",
+]);
+
+/** 构建产物目录：只在源码根 `src/` 之外排除——Java 包名就叫 `build` 是常见情况。 */
+const BUILD_OUTPUT_DIRS = new Set([
   "dist",
   "build",
   "out",
@@ -86,14 +97,8 @@ const EXCLUDED_DIRS = new Set([
   "vendor",
   "third_party",
   "external",
-  "__pycache__",
-  ".venv",
-  "venv",
   "generated",
   "coverage",
-  ".next",
-  ".nuxt",
-  ".cache",
   "tmp",
   "temp",
   "testdata",
@@ -101,6 +106,8 @@ const EXCLUDED_DIRS = new Set([
   "snapshots",
   "__snapshots__",
 ]);
+
+const EXCLUDED_DIRS = new Set([...HARD_EXCLUDED_DIRS, ...BUILD_OUTPUT_DIRS]);
 
 /** 文件名级排除：锁文件 / 源映射 / 压缩产物。 */
 const EXCLUDED_BASENAMES = new Set([
@@ -276,7 +283,9 @@ async function walkFiles(root: string): Promise<readonly string[]> {
       const full = path.join(dir, entry.name);
       const rel = toPosix(path.relative(root, full));
       if (entry.isDirectory()) {
-        if (!EXCLUDED_DIRS.has(entry.name)) {
+        // 与 isExcludedPath 同口径：`src/**` 下只剪硬排除目录，避免把包名 `build` 剪掉。
+        const dirSet = rel.split("/")[0] === "src" ? HARD_EXCLUDED_DIRS : EXCLUDED_DIRS;
+        if (!dirSet.has(entry.name)) {
           await visit(full);
         }
         continue;
@@ -303,7 +312,10 @@ async function looksBinary(fullPath: string): Promise<boolean> {
 
 function isExcludedPath(rel: string): boolean {
   const parts = rel.split("/");
-  if (parts.some((part) => EXCLUDED_DIRS.has(part))) {
+  // `src/**` 下只应用硬排除：`src/main/java/.../build/A.java` 的 `build` 是包名，
+  // 不是构建产物；`<module>/build` 这类产物目录不在 `src/` 下，仍被排除。
+  const dirSet = parts[0] === "src" ? HARD_EXCLUDED_DIRS : EXCLUDED_DIRS;
+  if (parts.some((part) => dirSet.has(part))) {
     return true;
   }
   const base = parts.at(-1) ?? "";
