@@ -1,6 +1,6 @@
 # R-06b-s1 · VUL4J 仓级回滚全仓召回（6 例）
 
-- Status: DOING
+- Status: DONE（2026-11-29）
 - Branch: `exp-repo-review`
 - Created: 2026-11-29
 - 父任务：[R-06b](R-06b-recall/ticket.md)（全仓召回评测）
@@ -52,9 +52,22 @@ VUL4J 此前只做过 MR/diff 级评测（10 例、30 例），回答不了「�
 `BUILD_OUTPUT_DIRS`（构建产物）；**`src/**` 下只应用硬排除**，`src/**/build` 作为包名保留。
 `walkFiles` 与 `isExcludedPath` 同口径。新增单测 1 条（11/11 通过）。
 
-## 验收
+## 评测脚本的两个工程细节
 
-- 6 例全部回滚成功、truth 行全部被回滚改到（`changedAtTruth` = truth 数）；
-- 全仓扫描覆盖真值文件（`truthFilesNotReached` = 0）；
-- 产出 `metrics.json` + `report.md`（逐例 recall / precision / usage / coverage）；
-- 与 30 例 MR 级口径并列报告，明确「仓级全仓召回 ≠ diff 级召回」。
+- **Windows 长路径**：VUL4J-38 的工作目录深 + 文件名长，`git add` 报
+  `Filename too long`；所有 git 调用加 `-c core.longpaths=true`。首轮 38 因此失败，
+  收尾后单独补跑并用 `--aggregate-only` 合并，不重跑其他案例。
+- **`--aggregate-only`**：从 `<out>/<case>/metrics.json` 重算汇总，补跑单例后
+  无需重跑整批。
+
+## 验收（2026-11-29 完成）
+
+- 6/6 例回滚成功，truth 行全部被回滚改到（`changedAtTruth` = truth 数）；
+- 真值文件未覆盖 **0**（枚举器修复后 6 例真值文件全部进检视面）；
+- **位置召回 13.3%（6/45）、案例召回 66.7%（4/6）、回滚文件精准度 30.0%（6/20）**；
+- findings 294 条（MR 级 30 例才 62 条），绝大多数落在真值行之外；
+- 引擎时间 188.6 分钟，token 输入 1.67M / 输出 1.84M / 缓存 25.4M，估算成本约 $0.8；
+- 归档 `bench/experiments/2026-11-29-vul4j-repo-rollback/`（README + metrics + 日志）。
+
+口径提醒：6 例是**最小仓锚点**，不代表 30 例全仓；`--max-rounds 1` 是成本控制值
+（产品缺省 3），更深轮次可能提高召回；单 rep，VUL4J-57 冒烟 1/2、正式 0/2 属采样波动。

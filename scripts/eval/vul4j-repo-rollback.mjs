@@ -105,12 +105,13 @@ function prepareRepo(snapshot, workDir, rawDiff) {
   mkdirSync(workDir, { recursive: true });
   cpSync(snapshot, workDir, { recursive: true });
 
-  const init = run("git", ["-C", workDir, "init", "-q"]);
+  const init = run("git", ["-C", workDir, "-c", "core.longpaths=true", "init", "-q"]);
   if (init.status !== 0) return { ok: false, stage: "git-init", detail: init.stderr };
-  const add = run("git", ["-C", workDir, "add", "-A"]);
+  const add = run("git", ["-C", workDir, "-c", "core.longpaths=true", "add", "-A"]);
   if (add.status !== 0) return { ok: false, stage: "git-add", detail: add.stderr };
   const commit = run("git", [
     "-C", workDir,
+    "-c", "core.longpaths=true",
     "-c", "user.email=eval@local",
     "-c", "user.name=eval",
     "commit", "-q", "-m", "vuln snapshot",
@@ -125,14 +126,14 @@ function prepareRepo(snapshot, workDir, rawDiff) {
 
   // 快照是修复后树；diff 方向因案例而异（fix→vuln 或 vuln→fix），
   // 用 git apply --check 先探方向，再真正应用。
-  const forward = run("git", ["-C", workDir, "apply", "--check", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
+  const forward = run("git", ["-C", workDir, "-c", "core.longpaths=true", "apply", "--check", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
   if (forward.status === 0) {
-    const applied = run("git", ["-C", workDir, "apply", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
+    const applied = run("git", ["-C", workDir, "-c", "core.longpaths=true", "apply", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
     if (applied.status === 0) return { ok: true, stripLevel: level, direction: "forward", diffText };
   }
-  const reverse = run("git", ["-C", workDir, "apply", "--check", "-R", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
+  const reverse = run("git", ["-C", workDir, "-c", "core.longpaths=true", "apply", "--check", "-R", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
   if (reverse.status === 0) {
-    const applied = run("git", ["-C", workDir, "apply", "-R", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
+    const applied = run("git", ["-C", workDir, "-c", "core.longpaths=true", "apply", "-R", "--whitespace=nowarn", `-p${String(level)}`, diffPath]);
     if (applied.status === 0) return { ok: true, stripLevel: level, direction: "reverse", diffText };
   }
   return {
@@ -215,9 +216,73 @@ function main() {
   const maxRounds = String(args["max-rounds"] ?? "1");
   const outDir = typeof args.out === "string" ? resolve(args.out) : join(REPO_ROOT, "repo-diff-skill-result", "vul4j-repo-rollback", stamp());
   const dryRun = args["dry-run"] === true;
+  const aggregateOnly = args["aggregate-only"] === true;
   mkdirSync(outDir, { recursive: true });
 
   process.stdout.write(`[vul4j-repo-rollback] ${String(cases.length)} 例，容差 ±${String(tolerance)}，maxRounds=${maxRounds}，归档 ${relative(REPO_ROOT, outDir)}\n`);
+
+  if (aggregateOnly) {
+    const results = cases.map((caseData) => {
+      const p = join(outDir, caseData.caseId, "metrics.json");
+      return existsSync(p)
+        ? JSON.parse(readFileSync(p, "utf8"))
+        : { caseId: caseData.caseId, error: "missing metrics.json" };
+    });
+    writeAggregate(outDir, tolerance, results);
+    return;
+  }
+
+  if (args["synthesize-only"] === true) {
+    const results = [];
+    for (const caseData of cases) {
+      const caseId = caseData.caseId;
+      const caseDir = join(outDir, caseId);
+      mkdirSync(caseDir, { recursive: true });
+      const taskDir = join(caseDir, "run");
+      const resultJson = join(taskDir, caseId, "repo-review-result.json");
+      let result = null;
+      if (existsSync(resultJson)) {
+        try {
+          result = JSON.parse(readFileSync(resultJson, "utf8"));
+        } catch {
+          result = null;
+        }
+      }
+      if (result === null) result = synthesizePartialResult(taskDir, caseId);
+      if (result === null) {
+        results.push({ caseId, error: "synthesize: missing job.json" });
+        continue;
+      }
+      const mapped = caseData.truth.locations.map((loc) => ({
+        file: normalizePath(loc.file),
+        lineStart: loc.lineStart,
+        lineEnd: loc.lineEnd,
+        defectNature: loc.defectNature,
+      }));
+      const coverageFiles = new Map();
+      for (const f of result.coverage.files) coverageFiles.set(normalizePath(f.path), f.state);
+      const evaluation = evaluateCase(caseId, mapped, result.findings, coverageFiles, tolerance);
+      const entry = {
+        caseId,
+        partial: result.partial === true,
+        mapped,
+        unmapped: [],
+        changedAtTruth: null,
+        files: result.files,
+        groups: result.groups.length,
+        usage: result.usage,
+        coverageSummary: result.coverage.summary,
+        ...evaluation,
+      };
+      writeFileSync(join(caseDir, "metrics.json"), JSON.stringify({ ...entry, findingRows: result.findings }, null, 2), "utf8");
+      results.push(entry);
+      process.stdout.write(
+        `[vul4j-repo-rollback] ${caseId}：partial 汇总 命中 ${String(evaluation.truthHit)}/${String(evaluation.truth)}，findings=${String(evaluation.findings)}\n`,
+      );
+    }
+    writeAggregate(outDir, tolerance, results);
+    return;
+  }
 
   const results = [];
   for (const caseData of cases) {
@@ -285,7 +350,7 @@ function main() {
       "--no-progress",
     ];
     if (configPath !== undefined) reviewArgs.push("--config", configPath);
-    const review = run(process.execPath, reviewArgs, { cwd: runDir, timeout: 60 * 60 * 1000 });
+    const review = run(process.execPath, reviewArgs, { cwd: runDir, timeout: 120 * 60 * 1000 });
 
     const resultPath = join(runDir, caseId, "repo-review-result.json");
     let result = null;
@@ -294,6 +359,14 @@ function main() {
         result = JSON.parse(readFileSync(resultPath, "utf8"));
       } catch {
         result = null;
+      }
+    }
+    if (result === null) {
+      // 进程被杀 / 未收尾：用 job.json + 已完成组的 reviews_all.json 兜底汇总，
+      // 保证已花的模型调用不白费；标记 partial 供报告区分。
+      result = synthesizePartialResult(runDir, caseId);
+      if (result !== null) {
+        process.stderr.write(`[vul4j-repo-rollback] ${caseId}：无 repo-review-result.json，使用 partial 兜底（${String(result.groups.length)} 组）\n`);
       }
     }
     if (result === null) {
@@ -310,6 +383,7 @@ function main() {
       caseId,
       stripLevel: prep.stripLevel,
       direction: prep.direction,
+      partial: result.partial === true,
       changedAtTruth,
       mapped,
       unmapped,
@@ -321,7 +395,7 @@ function main() {
       coverageSummary: result.coverage?.summary,
       ...evaluation,
     };
-    writeFileSync(join(caseDir, "metrics.json"), JSON.stringify({ ...entry, findings: result.findings ?? [] }, null, 2), "utf8");
+    writeFileSync(join(caseDir, "metrics.json"), JSON.stringify({ ...entry, findingRows: result.findings ?? [] }, null, 2), "utf8");
     results.push(entry);
     process.stdout.write(
       `[vul4j-repo-rollback] ${caseId}：命中 ${String(evaluation.truthHit)}/${String(evaluation.truth)}，findings=${String(evaluation.findings)}，回滚文件精准度=${(evaluation.rollbackFilePrecision * 100).toFixed(1)}%，未覆盖真值文件=${String(evaluation.truthFilesNotReached.length)}\n`,
@@ -329,40 +403,112 @@ function main() {
   }
 
   if (!dryRun) {
-    const ok = results.filter((r) => r.error === undefined);
-    const totals = ok.reduce(
-      (acc, r) => {
-        acc.truth += r.truth;
-        acc.hit += r.truthHit;
-        acc.findings += r.findings;
-        acc.matched += r.matchedFindings;
-        acc.rollbackFindings += r.rollbackFileFindings;
-        acc.matchedRollback += r.matchedRollbackFindings;
-        acc.notReachedTruthFiles += r.truthFilesNotReached.length;
-        return acc;
-      },
-      { truth: 0, hit: 0, findings: 0, matched: 0, rollbackFindings: 0, matchedRollback: 0, notReachedTruthFiles: 0 },
-    );
-    const summary = {
-      cases: results.length,
-      ok: ok.length,
-      errors: results.length - ok.length,
-      truth: totals.truth,
-      hit: totals.hit,
-      recallMicro: totals.truth === 0 ? 0 : totals.hit / totals.truth,
-      caseRecall: ok.length === 0 ? 0 : ok.filter((r) => r.truthHit > 0).length / ok.length,
-      findings: totals.findings,
-      matchedFindings: totals.matched,
-      rollbackFileFindings: totals.rollbackFindings,
-      matchedRollbackFindings: totals.matchedRollback,
-      rollbackFilePrecision: totals.rollbackFindings === 0 ? 0 : totals.matchedRollback / totals.rollbackFindings,
-      truthFilesNotReached: totals.notReachedTruthFiles,
-    };
-    writeFileSync(join(outDir, "metrics.json"), JSON.stringify({ generatedAt: new Date().toISOString(), tolerance, summary, cases: results }, null, 2), "utf8");
-    process.stdout.write(
-      `[vul4j-repo-rollback] 汇总：案例 ${String(summary.ok)}/${String(summary.cases)}，位置召回 ${(summary.recallMicro * 100).toFixed(1)}%（${String(summary.hit)}/${String(summary.truth)}），案例召回 ${(summary.caseRecall * 100).toFixed(1)}%，回滚文件精准度 ${(summary.rollbackFilePrecision * 100).toFixed(1)}%（${String(summary.matchedRollbackFindings)}/${String(summary.rollbackFileFindings)}）\n`,
-    );
+    writeAggregate(outDir, tolerance, results);
   }
+}
+
+function sanitizeGroupKey(key) {
+  const value = String(key).replace(/[^a-zA-Z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
+  return value === "" ? "root" : value;
+}
+
+/** 进程被杀或未收尾时，从 job.json + 已完成组的 reviews_all.json 兜底汇总。 */
+function synthesizePartialResult(runDir, caseId) {
+  const taskDir = join(runDir, caseId);
+  const jobPath = join(taskDir, "job.json");
+  if (!existsSync(jobPath)) return null;
+  let job;
+  try {
+    job = JSON.parse(readFileSync(jobPath, "utf8"));
+  } catch {
+    return null;
+  }
+  const groups = Array.isArray(job.groups) ? job.groups : [];
+  if (groups.length === 0) return null;
+
+  const findings = [];
+  const files = [];
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+  for (const group of groups) {
+    const dirName = `g${String(group.index).padStart(3, "0")}-${sanitizeGroupKey(group.key)}`;
+    const reviewsPath = join(taskDir, "runs", dirName, "runs", "reviews_all.json");
+    let groupFindings = [];
+    if (existsSync(reviewsPath)) {
+      try {
+        groupFindings = JSON.parse(readFileSync(reviewsPath, "utf8")).findings ?? [];
+      } catch {
+        groupFindings = [];
+      }
+    }
+    findings.push(...groupFindings);
+    const state = group.status === "done" ? (groupFindings.length > 0 ? "candidate" : "no-issue") : "not-reached";
+    for (const file of group.files ?? []) {
+      files.push({
+        path: file,
+        state,
+        findingIds: groupFindings
+          .filter((f) => normalizePath(f.file) === normalizePath(file))
+          .map((f) => f.id),
+      });
+    }
+    if (group.usage !== undefined) {
+      usage.inputTokens += group.usage.inputTokens ?? 0;
+      usage.outputTokens += group.usage.outputTokens ?? 0;
+      usage.cacheReadTokens += group.usage.cacheReadTokens ?? 0;
+    }
+  }
+  return {
+    partial: true,
+    files: { discovered: new Set(files.map((f) => f.path)).size, selected: new Set(files.map((f) => f.path)).size, skipped: 0 },
+    groups: groups.map((group) => ({ key: group.key, status: group.status, files: group.files ?? [] })),
+    findings,
+    usage,
+    coverage: {
+      summary: {
+        selected: files.length,
+        candidate: files.filter((f) => f.state === "candidate").length,
+        noIssue: files.filter((f) => f.state === "no-issue").length,
+        notReached: files.filter((f) => f.state === "not-reached").length,
+      },
+      files,
+    },
+  };
+}
+
+function writeAggregate(outDir, tolerance, results) {
+  const ok = results.filter((r) => r.error === undefined);
+  const totals = ok.reduce(
+    (acc, r) => {
+      acc.truth += r.truth;
+      acc.hit += r.truthHit;
+      acc.findings += Array.isArray(r.findings) ? r.findings.length : (r.findings ?? 0);
+      acc.matched += r.matchedFindings;
+      acc.rollbackFindings += r.rollbackFileFindings;
+      acc.matchedRollback += r.matchedRollbackFindings;
+      acc.notReachedTruthFiles += Array.isArray(r.truthFilesNotReached) ? r.truthFilesNotReached.length : (r.truthFilesNotReached ?? 0);
+      return acc;
+    },
+    { truth: 0, hit: 0, findings: 0, matched: 0, rollbackFindings: 0, matchedRollback: 0, notReachedTruthFiles: 0 },
+  );
+  const summary = {
+    cases: results.length,
+    ok: ok.length,
+    errors: results.length - ok.length,
+    truth: totals.truth,
+    hit: totals.hit,
+    recallMicro: totals.truth === 0 ? 0 : totals.hit / totals.truth,
+    caseRecall: ok.length === 0 ? 0 : ok.filter((r) => r.truthHit > 0).length / ok.length,
+    findings: totals.findings,
+    matchedFindings: totals.matched,
+    rollbackFileFindings: totals.rollbackFindings,
+    matchedRollbackFindings: totals.matchedRollback,
+    rollbackFilePrecision: totals.rollbackFindings === 0 ? 0 : totals.matchedRollback / totals.rollbackFindings,
+    truthFilesNotReached: totals.notReachedTruthFiles,
+  };
+  writeFileSync(join(outDir, "metrics.json"), JSON.stringify({ generatedAt: new Date().toISOString(), tolerance, summary, cases: results }, null, 2), "utf8");
+  process.stdout.write(
+    `[vul4j-repo-rollback] 汇总：案例 ${String(summary.ok)}/${String(summary.cases)}，位置召回 ${(summary.recallMicro * 100).toFixed(1)}%（${String(summary.hit)}/${String(summary.truth)}），案例召回 ${(summary.caseRecall * 100).toFixed(1)}%，回滚文件精准度 ${(summary.rollbackFilePrecision * 100).toFixed(1)}%（${String(summary.matchedRollbackFindings)}/${String(summary.rollbackFileFindings)}）\n`,
+  );
 }
 
 main();
