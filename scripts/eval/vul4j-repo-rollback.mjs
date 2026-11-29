@@ -146,6 +146,22 @@ function prepareRepo(snapshot, workDir, rawDiff) {
 
 const REVIEW_DIFF_TMP_DIR = join(REPO_ROOT, ".cache", "tmp");
 
+function buildCoverageMap(result) {
+  const map = new Map();
+  // 以组内 hunk 账本为准：文件级 state 会把 output-truncated 的文件记成 no-issue。
+  for (const group of result.groups ?? []) {
+    for (const cf of group.coverage?.files ?? []) {
+      const notReached = (cf.hunks ?? []).some((h) => h.status === "not-reached");
+      map.set(normalizePath(cf.file), notReached ? "not-reached" : "reviewed");
+    }
+  }
+  for (const f of result.coverage?.files ?? []) {
+    const key = normalizePath(f.path);
+    if (!map.has(key)) map.set(key, f.state);
+  }
+  return map;
+}
+
 function evaluateCase(caseId, mappedTruth, findings, coverageFiles, tolerance) {
   const fileSet = new Set(mappedTruth.map((t) => t.file));
   const rollbackFiles = new Set(mappedTruth.map((t) => t.file));
@@ -259,8 +275,7 @@ function main() {
         lineEnd: loc.lineEnd,
         defectNature: loc.defectNature,
       }));
-      const coverageFiles = new Map();
-      for (const f of result.coverage.files) coverageFiles.set(normalizePath(f.path), f.state);
+      const coverageFiles = buildCoverageMap(result);
       const evaluation = evaluateCase(caseId, mapped, result.findings, coverageFiles, tolerance);
       const entry = {
         caseId,
@@ -376,8 +391,7 @@ function main() {
       continue;
     }
 
-    const coverageFiles = new Map();
-    for (const f of result.coverage?.files ?? []) coverageFiles.set(normalizePath(f.path), f.state);
+    const coverageFiles = buildCoverageMap(result);
     const evaluation = evaluateCase(caseId, mapped, result.findings ?? [], coverageFiles, tolerance);
     const entry = {
       caseId,
