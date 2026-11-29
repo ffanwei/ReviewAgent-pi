@@ -1,6 +1,6 @@
 # R-10 · 全仓检视 MCP 上报
 
-- Status: DOING（实现、单测与 stub 端到端完成；待真实 server 联调）
+- Status: done（2026-11-29 生产真实 server 联调通过，收口）
 - Branch: `exp-repo-review`
 - Created: 2026-11-25
 
@@ -44,3 +44,12 @@
 - 单测覆盖：四 tool 名与平铺参数、生命周期顺序 / 空数组 / 沉降 / 幂等、按文件 tips 与空包、回调时点 / 抛错不影响 / resume 不重报。
 - 进程级 stub 端到端：`repo-review --taskId repo-t1 --files service/cmd/main.go` 实测四工具顺序为 `fullRepoStartTask → fullRepoReportReviewResult → fullRepoFilerCurrentTips → fullRepoEndTask`，report 的 `filePath` / `reviewTips` 与 `currentTips` 空数组均正确，未误用 PR 四工具。
 - 待办：接真实 MCP server 做一次 `repo-review --taskId` 联调，核对平台展示。
+
+## 收口（2026-11-29）
+
+- 生产真实 MCP server 联调**通过**（用户确认）：四工具顺序
+  （fullRepoStartTask → fullRepoReportReviewResult ×N → fullRepoFilerCurrentTips
+  → fullRepoEndTask）、按批逐文件上报、currentTips（R-21 起携带历史意见
+  失效清单）全链正常。
+- 此前验收证据不变：单测 + 进程级 stub 端到端（全包 1307 passed / 1 skipped）、
+  失败不改退出码 / 建连降级不阻断检视。
