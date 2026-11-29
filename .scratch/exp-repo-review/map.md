@@ -88,7 +88,7 @@
 | R-07 | 增量扫描 | 全仓重扫成本高 | P2 | TODO | 同快照全量 vs 增量结果一致；缓存失效规则明确；审计记录命中 | 依赖 R-02、R-04；2026-11-25 决定暂缓，后续可能做 | [票](issues/R-07-incremental-scan/ticket.md) · [讨论](issues/R-07-incremental-scan/discussion.md) |
 | R-08 | 与多文件实验及主线的合并路径 | 三条实验线共享文件，长期分叉 | P1 | BLOCKED | 集成顺序与冲突面清单；共享文件改动清单；合并前回归范围 | 等 `exp-flow → main` 与 multifile 结论 | [票](issues/R-08-merge-path/ticket.md) · — |
 | R-09 | 持久化编排与总预算 | 单进程；253/255 内存停止后靠人工 `--files` 补跑 | P0 | DONE | `job.json` + `--resume`；kill 后续跑一致；临时 / 永久错误分流；`--max-total-tokens` | 2026-11-25 完成：job 清单 + hash 校验 + resume + 重试 + 总预算；全包 1290 passed / 1 skipped；真实 resume 8.4s 无模型请求；预算超出上界为在飞组数 | [票](issues/R-09-durable-scan-job/ticket.md) · [讨论](issues/R-09-durable-scan-job/discussion.md) |
-| R-10 | 全仓检视 MCP 上报 | `repo-review` 不接 MCP，平台收不到任务与按文件意见 | P0 | DOING | 四工具（start / report / currentTips / end）顺序；按批逐文件上报；复用同一 server 配置；失败不改退出码 | 2026-11-25 实现、单测与进程级 stub 端到端完成：全包 1307 passed / 1 skipped，build 通过；待真实 MCP server 联调 | [票](issues/R-10-full-repo-mcp-reporting/ticket.md) · [讨论](issues/R-10-full-repo-mcp-reporting/discussion.md) |
+| R-10 | 全仓检视 MCP 上报 | `repo-review` 不接 MCP，平台收不到任务与按文件意见 | P0 | DONE | 四工具（start / report / currentTips / end）顺序；按批逐文件上报；复用同一 server 配置；失败不改退出码 | 2026-11-29 生产真实 server 联调通过（用户确认），收口 DONE；此前实现 / 单测 / 进程级 stub 全绿（1307 passed），R-21 后 currentTips 携带失效清单一并联调 | [票](issues/R-10-full-repo-mcp-reporting/ticket.md) · [讨论](issues/R-10-full-repo-mcp-reporting/discussion.md) |
 | R-11 | 全仓 CLI 与 review 对齐 | repo 缺 taskId/tasks-dir/model 口径，产物不在任务目录 | P0 | DONE | `--taskId` 必填；产物落 `<tasks>/<taskId>`；`--tasks-dir` / `--model` 同 review；`--include/--exclude` 过滤路径 | 2026-11-25 完成：全包 1309 passed / 1 skipped，build 通过；参数 / 枚举 / 进程级用例覆盖 | [票](issues/R-11-repo-cli-task-dir/ticket.md) · [讨论](issues/R-11-repo-cli-task-dir/discussion.md) |
 | R-12 | `limits.repoScan` 配置块 | repo 缺省只能靠 CLI，`config init` 不含这些值 | P1 | DONE | `config init` 生成 repoScan 默认块；CLI > 配置 > 内置；范围校验 | 2026-11-25 完成：`config init` 实测生成 repoScan 块；全包 1314 passed / 1 skipped，build 通过 | [票](issues/R-12-repo-scan-config/ticket.md) · [讨论](issues/R-12-repo-scan-config/discussion.md) |
 | R-13 | 语言缺陷清单（MR + 全仓） | 需要复用 OCR 的语言规则，但不能增加每组会话成本 | P1 | DONE | 5 种 AST 语言；Phase 5 注入；MR / Repo 独立开关；中文缺陷清单；`<rules for>` 分块 | 2026-11-25 完成：全包 1324 passed / 1 skipped，build 通过；Phase 5 注入与开关单测通过 | [票](issues/R-13-language-rules/ticket.md) · [讨论](issues/R-13-language-rules/discussion.md) |
@@ -113,7 +113,7 @@
 - [x] **R-04b scan 语义**：完成；`repo-review` + 中性文件快照 + scan Zone A，20 组 A/B 通过（precision 0.816 vs 0.776）。
 - [x] **R-05b 覆盖账本**：完成；文件三态 + 稳定 reason + `repo-review-result.json`，真实 smoke 通过。
 - [x] **R-09 持久化编排**：完成；`job.json` + `--resume` + 重试 + 总 token 预算，真实 resume 通过。
-- [ ] **R-10 全仓 MCP 上报**：实现与单测完成；待真实 server 联调（四工具顺序、按批文件包、currentTips 空数组）。
+- [x] **R-10 全仓 MCP 上报**：完成——2026-11-29 生产真实 server 联调通过（用户确认）。
 - [x] **R-11 CLI 对齐**：完成；`--taskId` 必填、产物落 `<tasks>/<taskId>`、`--tasks-dir` / `--model` 同 review、`--include/--exclude` 路径过滤。
 - [x] **R-12 repoScan 配置**：完成；`config init` 生成 `limits.repoScan`，优先级 CLI > 配置 > 内置。
 - [x] **R-13 语言缺陷清单**：完成；5 种 AST 语言、Phase 5 注入、MR / Repo 独立开关，缺省关闭。
@@ -163,3 +163,4 @@
 - 2026-11-28：R-21 真实模型端到端验证归档 `bench/experiments/2026-11-28-r21-hist-verify/`：12 文件临时仓两次真实跑（deepseek-v4.1-flash + MCP 回环 stub）——SQL 注入保留→硬档「重复」、泄漏/stdout 修复→LLM 判「已修复」（note 准确指出修复位置）、删文件→「文件已删除」；INVALIDATED/REJECTED/ACCEPTED 按设计跳过；裁决 3 次调用 3,120/382 token；MCP 顺序契约不变。配置参数完整性双向检查（loadConfig 解析模板零警告 + 107 个源码键字面量全在模板）亦通过，唯一缺席为 mcp.*（模板整块注释，设计内）。
 - 2026-11-28：R-21 完成：`.aireview/history_review_tips.json` 失效检查全链落地——判定矩阵（规则层零模型 + LLM 四值裁决开关）、reason 中文枚举（文件已删除/重复/已修复）、随组流水线 + 原子落盘续跑复用、MCP 关闭整功能跳过、每条候选恰一次裁决（无预算截断）；全包 1435 passed / 1 skipped，replay 6/6；commit `7be10d2`，ADR-0122。
 - 2026-11-28：R-21 方案封版并开工：`.aireview/history_review_tips.json` 历史意见失效检查——判定矩阵（规则层 + LLM 语义裁决开关）、reason 中文枚举（文件已删除/重复/已修复）、随组流水线 + sidecar 持久化 + 续跑复用、无预算截断（每条恰好一次裁决尝试）、MCP 缺失整功能跳过；两新配置键进 config init。
+- 2026-11-29：R-10 收口 DONE——用户确认生产真实 MCP server 联调通过（四工具顺序、按批逐文件上报、currentTips 携带 R-21 失效清单）。分支未完成项只剩 R-06b / R-06c / R-07（主动暂缓）与 R-08（等 exp-flow → main）。
