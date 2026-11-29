@@ -1314,6 +1314,8 @@ test("limits.group.enabled：多文件按组切成独立 pass，审计 shards �
         maxGroups: 10,
         contextSummaryChars: 8_000,
         perFileEnumeration: false,
+        routeMinFiles: 0,
+        routeMaxFiles: 100_000,
       },
     },
   };
@@ -1518,7 +1520,7 @@ test("M-07 notReachedRecheck：Phase 5 后同会话复核 not-reached，审计�
       ...base.limits,
       coverage: {
         ...base.limits.coverage,
-        notReachedRecheck: { enabled: true, topFraction: 1, maxHunks: 20 },
+        notReachedRecheck: { enabled: true, topFraction: 1, maxHunks: 20, allowNoIssue: false },
       },
     },
   };
@@ -1564,4 +1566,97 @@ test("M-07 notReachedRecheck：Phase 5 后同会话复核 not-reached，审计�
     .map((request) => JSON.parse(request.wireBody) as { messages: { content: string }[] })
     .find((body) => body.messages.some((message) => message.content.includes("not-reached 定向复核")));
   expect(recheck).toBeDefined();
+});
+
+test("M-08 notReachedRecheck：接受带 evidence 的目标 no-issue，拒绝无证据/非目标", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      coverage: {
+        ...base.limits.coverage,
+        notReachedRecheck: {
+          enabled: true,
+          topFraction: 1,
+          maxHunks: 20,
+          allowNoIssue: true,
+        },
+      },
+    },
+  };
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -1,1 +1,1 @@",
+    "-a",
+    "+b",
+  ].join("\n");
+  const script = fakeFetch([
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    {
+      text: JSON.stringify({
+        candidates: [],
+        hunkReviews: [
+          {
+            file: "src/a.ts",
+            hunk: 1,
+            status: "no-issue",
+            reason: "纯格式化",
+            evidence: ["仅缩进变化"],
+          },
+          {
+            file: "src/a.ts",
+            hunk: 1,
+            status: "no-issue",
+            reason: "重复且无证据",
+          },
+          {
+            file: "src/a.ts",
+            hunk: 2,
+            status: "no-issue",
+            reason: "非目标",
+            evidence: ["x"],
+          },
+        ],
+      }),
+      usage: ZERO,
+    },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ]);
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-M08",
+    repoPath: repoFixturePath("sample"),
+    diff,
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  const audit = readAudit(auditPath) as unknown as {
+    notReachedRecheck?: {
+      enabled: boolean;
+      noIssueClaims: number;
+      noIssueRejected: number;
+      noIssueTargets: { file: string; hunkIndex: number }[];
+    };
+  };
+  expect(audit.notReachedRecheck).toMatchObject({
+    enabled: true,
+    noIssueClaims: 1,
+    // 同 (file,hunk) 的重复回执在 parser 里已去重；这里只剩“非目标 hunk 2”一条。
+    noIssueRejected: 1,
+  });
+  expect(audit.notReachedRecheck?.noIssueTargets).toEqual([
+    { file: "src/a.ts", hunkIndex: 1 },
+  ]);
 });

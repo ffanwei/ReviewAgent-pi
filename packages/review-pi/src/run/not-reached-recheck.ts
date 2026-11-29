@@ -12,6 +12,7 @@ import type {
 import type { Finding } from "../contracts/finding.js";
 import type { NotReachedRecheckAudit } from "../contracts/run.js";
 import type { NotReachedRecheckLimits } from "../shared/config-limits.js";
+import type { HunkReviewClaim } from "../shared/parse.js";
 import { backfillCandidates } from "./coverage-ledger.js";
 
 export interface SelectNotReachedRecheckInput {
@@ -107,7 +108,7 @@ function candidateRefs(
   return refs;
 }
 
-/** 分片聚合：各片计数求和，targets 按 file#hunk 去重 */
+/** 分片聚合：各片计数求和，targets / noIssueTargets 按 file#hunk 去重 */
 export function mergeNotReachedRecheckAudits(
   audits: readonly NotReachedRecheckAudit[],
 ): NotReachedRecheckAudit {
@@ -119,6 +120,9 @@ export function mergeNotReachedRecheckAudits(
       candidates: 0,
       addedCandidates: 0,
       targets: [],
+      noIssueClaims: 0,
+      noIssueRejected: 0,
+      noIssueTargets: [],
     };
   }
   let enabled = false;
@@ -126,22 +130,100 @@ export function mergeNotReachedRecheckAudits(
   let targetedHunks = 0;
   let candidates = 0;
   let addedCandidates = 0;
+  let noIssueClaims = 0;
+  let noIssueRejected = 0;
   const seen = new Set<string>();
   const targets: CoverageHunkRef[] = [];
+  const noIssueSeen = new Set<string>();
+  const noIssueTargets: CoverageHunkRef[] = [];
   for (const audit of audits) {
     enabled = enabled || audit.enabled;
     rounds += audit.rounds;
     targetedHunks += audit.targetedHunks;
     candidates += audit.candidates;
     addedCandidates += audit.addedCandidates;
+    noIssueClaims += audit.noIssueClaims;
+    noIssueRejected += audit.noIssueRejected;
     for (const target of audit.targets) {
-      const key = `${target.file.replace(/\\/g, "/").toLowerCase()}\u0000${String(target.hunkIndex)}`;
+      const key = notReachedTargetKey(target.file, target.hunkIndex);
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
       targets.push(target);
     }
+    for (const target of audit.noIssueTargets) {
+      const key = notReachedTargetKey(target.file, target.hunkIndex);
+      if (noIssueSeen.has(key)) {
+        continue;
+      }
+      noIssueSeen.add(key);
+      noIssueTargets.push(target);
+    }
   }
-  return { enabled, rounds, targetedHunks, candidates, addedCandidates, targets };
+  return {
+    enabled,
+    rounds,
+    targetedHunks,
+    candidates,
+    addedCandidates,
+    targets,
+    noIssueClaims,
+    noIssueRejected,
+    noIssueTargets,
+  };
+}
+
+/** 目标 hunk 的稳定键（大小写 / 反斜杠归一） */
+export function notReachedTargetKey(file: string, hunkIndex: number): string {
+  return `${file.replace(/\\/g, "/").toLowerCase()}\u0000${String(hunkIndex)}`;
+}
+
+/**
+ * M-08：从同会话复核回复里挑出可接受的 no-issue。
+ *
+ * 只接受同时满足以下条件的回执：
+ * - `status=no-issue`；
+ * - `evidence` 非空；
+ * - `(file, hunk)` 在本轮目标集合内；
+ * - 同一目标只接受第一条。
+ *
+ * 其余一律计入 rejected，不写账本。M-07（allowNoIssue=false）下所有 no-issue
+ * 都被拒绝，保持 candidate-only 语义。
+ */
+export function acceptNoIssueClaims(input: {
+  readonly claims: readonly HunkReviewClaim[];
+  readonly targets: readonly CoverageHunkRef[];
+  readonly allowNoIssue: boolean;
+}): {
+  readonly accepted: readonly HunkReviewClaim[];
+  readonly rejected: number;
+  readonly targets: readonly CoverageHunkRef[];
+} {
+  const raw = input.claims.filter((claim) => claim.status === "no-issue");
+  if (!input.allowNoIssue) {
+    return { accepted: [], rejected: raw.length, targets: [] };
+  }
+  const targetKeys = new Set(
+    input.targets.map((target) => notReachedTargetKey(target.file, target.hunkIndex)),
+  );
+  const seen = new Set<string>();
+  const accepted: HunkReviewClaim[] = [];
+  const targets: CoverageHunkRef[] = [];
+  let rejected = 0;
+  for (const claim of raw) {
+    const key = notReachedTargetKey(claim.file, claim.hunk);
+    if (
+      (claim.evidence?.length ?? 0) === 0 ||
+      !targetKeys.has(key) ||
+      seen.has(key)
+    ) {
+      rejected += 1;
+      continue;
+    }
+    seen.add(key);
+    accepted.push(claim);
+    targets.push({ file: claim.file, hunkIndex: claim.hunk });
+  }
+  return { accepted, rejected, targets };
 }

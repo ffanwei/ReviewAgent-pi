@@ -133,6 +133,8 @@ export interface ReviewPassInput {
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
   /** 分片标签（ADR-0076 请求时间线）：多片才在场，单片路径缺席 */
   readonly shard?: TimelineShard;
+  /** M-10：本遍来自文件级分组；只影响 perFileEnumeration 是否追加 */
+  readonly groupActive?: boolean;
   readonly emit: RunProgressSink;
 }
 
@@ -318,7 +320,7 @@ async function executeReviewPass(
         };
   // M-03 Stage 4：组内逐文件枚举只追加 Phase 5 检查清单；单文件组不追加。
   const enumerationBrief =
-    input.runtime.limits.group.enabled && input.runtime.limits.group.perFileEnumeration
+    input.groupActive === true && input.runtime.limits.group.perFileEnumeration
       ? buildPerFileEnumerationBrief(
           parseUnifiedDiff(input.diff).files.map((file) => ({
             path: file.path,
@@ -447,6 +449,7 @@ async function executeReviewPass(
     ...(input.runtime.limits.coverage.notReachedRecheck.enabled
       ? {
           notReachedRecheck: {
+            allowNoIssue: input.runtime.limits.coverage.notReachedRecheck.allowNoIssue,
             targets: (candidates: readonly unknown[], findings: readonly Finding[]) =>
               selectNotReachedRecheckTargets({
                 ledger: coverage,

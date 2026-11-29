@@ -194,10 +194,24 @@ export interface GroupPlanLimits {
    * 要求模型先逐文件、再输出 candidates。只改阶段消息，不改六阶段结构。
    */
   readonly perFileEnumeration: boolean;
+  /**
+   * M-10 按文件数路由：只有变更文件数落在 [routeMinFiles, routeMaxFiles] 时才
+   * 启用分组；缺省 0..100000 = 不限制，保持 M-03 的全局语义。
+   */
+  readonly routeMinFiles: number;
+  readonly routeMaxFiles: number;
 }
 
-export interface ArchiveLimits {
-  readonly maxArchiveBytes: number;
+/** M-10：按变更文件数判断本次 run 是否启用分组。 */
+export function groupRouteAllows(limits: GroupPlanLimits, fileCount: number): boolean {
+  return (
+    limits.enabled &&
+    fileCount >= limits.routeMinFiles &&
+    fileCount <= limits.routeMaxFiles
+  );
+}
+
+export interface ArchiveLimits {  readonly maxArchiveBytes: number;
   readonly maxEntries: number;
   readonly maxTotalUncompressed: number;
   readonly maxCompressionRatio: number;
@@ -271,6 +285,11 @@ export interface NotReachedRecheckLimits {
   readonly topFraction: number;
   /** 每个 round 选中 hunk 数的绝对上限 */
   readonly maxHunks: number;
+  /**
+   * M-08：允许同会话回执 `no-issue`。默认 false = M-07 的 candidate-only。
+   * 开启后 no-issue 必须带 evidence，且只接受本轮目标 hunk 的回执。
+   */
+  readonly allowNoIssue: boolean;
 }
 
 export interface CoverageLimits {
@@ -360,6 +379,8 @@ export const DEFAULT_LIMITS: Limits = {
     maxGroups: 16,
     contextSummaryChars: 8_000,
     perFileEnumeration: false,
+    routeMinFiles: 0,
+    routeMaxFiles: 100_000,
   },
   archive: {
     maxArchiveBytes: 8 * 1024 * 1024,
@@ -398,6 +419,7 @@ export const DEFAULT_LIMITS: Limits = {
       enabled: false,
       topFraction: 0.3,
       maxHunks: 20,
+      allowNoIssue: false,
     },
   },
 };
@@ -443,6 +465,8 @@ const GROUP_KEYS = [
   "maxGroups",
   "contextSummaryChars",
   "perFileEnumeration",
+  "routeMinFiles",
+  "routeMaxFiles",
 ] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
 const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun"] as const;
@@ -464,7 +488,7 @@ const NOT_REACHED_TOPK_KEYS = [
   "maxChars",
   "maxHunksPerRequest",
 ] as const;
-const NOT_REACHED_RECHECK_KEYS = ["enabled", "topFraction", "maxHunks"] as const;
+const NOT_REACHED_RECHECK_KEYS = ["enabled", "topFraction", "maxHunks", "allowNoIssue"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
@@ -738,7 +762,26 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       "limits.group.perFileEnumeration",
       DEFAULT_LIMITS.group.perFileEnumeration,
     ),
+    routeMinFiles: intOr(
+      groupObj.routeMinFiles,
+      "limits.group.routeMinFiles",
+      0,
+      100_000,
+      DEFAULT_LIMITS.group.routeMinFiles,
+    ),
+    routeMaxFiles: intOr(
+      groupObj.routeMaxFiles,
+      "limits.group.routeMaxFiles",
+      0,
+      100_000,
+      DEFAULT_LIMITS.group.routeMaxFiles,
+    ),
   };
+  if (group.routeMinFiles > group.routeMaxFiles) {
+    throw new Error(
+      `limits.group.routeMinFiles 不能大于 routeMaxFiles（${String(group.routeMinFiles)} > ${String(group.routeMaxFiles)}）。`,
+    );
+  }
 
   const archiveObj = optionalObject(limits.archive, "limits.archive", warnings);
   assertKnownKeys(archiveObj, ARCHIVE_KEYS, "limits.archive", warnings);
@@ -895,6 +938,11 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         1,
         200,
         DEFAULT_LIMITS.coverage.notReachedRecheck.maxHunks,
+      ),
+      allowNoIssue: boolOr(
+        recheckObj.allowNoIssue,
+        "limits.coverage.notReachedRecheck.allowNoIssue",
+        DEFAULT_LIMITS.coverage.notReachedRecheck.allowNoIssue,
       ),
     },
   };

@@ -44,7 +44,8 @@ import {
   type RepoSnapshotSideRecord,
 } from "./repo-side.js";
 import { mergeShardFindings } from "./findings-merge.js";
-import { mergeCoverageLedgers } from "./coverage-ledger.js";
+import { buildCoverageLedger, mergeCoverageLedgers } from "./coverage-ledger.js";
+import { groupRouteAllows } from "../shared/config-limits.js";
 import { mergeCoverageRepairAudits } from "./coverage-repair.js";
 import { mergeNotReachedTopKAudits } from "./not-reached-topk.js";
 import { mergeNotReachedRecheckAudits } from "./not-reached-recheck.js";
@@ -349,9 +350,15 @@ async function prepareReview(input: ReviewRunInput): Promise<PrepareReviewOutcom
   // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 由 planShards 显式抛错
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
   // M-02/M-03：group.enabled 时优先使用文件级分组；否则沿用字符分片。
+  // M-10：再按变更文件数路由；只有落在 [routeMinFiles, routeMaxFiles] 才分组。
   // 单组仍走单遍路径（零漂移），只有多组才进入分片执行。
-  const shards = runtime.limits.group.enabled
-    ? await planReviewGroups(input, diff, runtime.limits.group)
+  const routeFileCount = buildCoverageLedger(diff).files.length;
+  const groupLimits = {
+    ...runtime.limits.group,
+    enabled: groupRouteAllows(runtime.limits.group, routeFileCount),
+  };
+  const shards = groupLimits.enabled
+    ? await planReviewGroups(input, diff, groupLimits)
     : planReviewShards(diff, runtime.limits.split);
   if (shards === null) {
     const maxChars = runtime.limits.boundary.maxDiffChars;
@@ -560,6 +567,7 @@ async function planReviewGroups(
     chars: entry.chars,
     otherFilesSummary: entry.otherFilesSummary,
     truncated: entry.truncated,
+    groupActive: true,
   }));
 }
 

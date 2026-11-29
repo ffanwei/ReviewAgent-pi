@@ -522,6 +522,12 @@ export interface NotReachedRecheckAudit {
   readonly candidates: number;
   readonly addedCandidates: number;
   readonly targets: readonly CoverageHunkRef[];
+  /** M-08：被接受（有 evidence 且命中目标）的 no-issue 回执数 */
+  readonly noIssueClaims: number;
+  /** M-08：无 evidence / 非目标 / 非法而被拒绝的 no-issue 回执数 */
+  readonly noIssueRejected: number;
+  /** M-08：实际被标成 no-issue 的目标 hunk */
+  readonly noIssueTargets: readonly CoverageHunkRef[];
 }
 
 /** 六阶段循环一次完整运行的结果（审计投影的输入） */

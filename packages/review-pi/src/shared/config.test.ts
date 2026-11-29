@@ -15,6 +15,7 @@ import {
   DEFAULT_MODEL_ID,
   OFFICIAL_REVIEWER_BASE_URL,
   configSnapshot,
+  groupRouteAllows,
   isOfficialReviewerBaseUrl,
   loadConfig,
   modelIdForGateway,
@@ -707,6 +708,8 @@ describe("loadConfig：limits.group（M-02 文件级分组）", () => {
       maxGroups: 16,
       contextSummaryChars: 8_000,
       perFileEnumeration: false,
+      routeMinFiles: 0,
+      routeMaxFiles: 100_000,
     });
     expect(warnings.join("\n")).not.toContain("limits.group");
   });
@@ -715,7 +718,7 @@ describe("loadConfig：limits.group（M-02 文件级分组）", () => {
     const { config } = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"group":{"enabled":true,"keyMode":"diff-order","maxFilesPerGroup":8,"maxGroupChars":60000,"maxGroups":20,"contextSummaryChars":4000,"perFileEnumeration":true}}`,
+          `,"limits":{"group":{"enabled":true,"keyMode":"diff-order","maxFilesPerGroup":8,"maxGroupChars":60000,"maxGroups":20,"contextSummaryChars":4000,"perFileEnumeration":true,"routeMinFiles":6,"routeMaxFiles":10}}`,
         ),
       ),
     });
@@ -727,13 +730,40 @@ describe("loadConfig：limits.group（M-02 文件级分组）", () => {
       maxGroups: 20,
       contextSummaryChars: 4_000,
       perFileEnumeration: true,
+      routeMinFiles: 6,
+      routeMaxFiles: 10,
     });
     expect(config.overridden).toContain("limits.group.enabled");
     expect(config.overridden).toContain("limits.group.keyMode");
   });
 
-  test("非法 keyMode / 越界数值 fail fast", () => {
+  test("M-10 路由：只有文件数落在 [min,max] 才启用分组", () => {
+    const limits = {
+      ...DEFAULT_LIMITS.group,
+      enabled: true,
+      routeMinFiles: 6,
+      routeMaxFiles: 10,
+    };
+    expect(groupRouteAllows(limits, 5)).toBe(false);
+    expect(groupRouteAllows(limits, 6)).toBe(true);
+    expect(groupRouteAllows(limits, 10)).toBe(true);
+    expect(groupRouteAllows(limits, 11)).toBe(false);
+    expect(groupRouteAllows({ ...limits, enabled: false }, 8)).toBe(false);
+  });
+
+  test("routeMinFiles > routeMaxFiles fail fast", () => {
     expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(
+            `,"limits":{"group":{"enabled":true,"routeMinFiles":10,"routeMaxFiles":6}}`,
+          ),
+        ),
+      }),
+    ).toThrow(/routeMinFiles/);
+  });
+
+  test("非法 keyMode / 越界数值 fail fast", () => {    expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"group":{"keyMode":"repo"}}`)) }),
     ).toThrow(/limits\.group\.keyMode/);
     expect(() =>
@@ -1398,6 +1428,7 @@ describe("loadConfig：limits.coverage.notReachedRecheck（M-07）", () => {
       enabled: false,
       topFraction: 0.3,
       maxHunks: 20,
+      allowNoIssue: false,
     });
     expect(DEFAULT_LIMITS.coverage.notReachedRecheck.enabled).toBe(false);
   });
@@ -1406,7 +1437,7 @@ describe("loadConfig：limits.coverage.notReachedRecheck（M-07）", () => {
     const config = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"coverage":{"notReachedRecheck":{"enabled":true,"topFraction":0.5,"maxHunks":12}}}`,
+          `,"limits":{"coverage":{"notReachedRecheck":{"enabled":true,"topFraction":0.5,"maxHunks":12,"allowNoIssue":true}}}`,
         ),
       ),
     }).config;
@@ -1414,6 +1445,7 @@ describe("loadConfig：limits.coverage.notReachedRecheck（M-07）", () => {
       enabled: true,
       topFraction: 0.5,
       maxHunks: 12,
+      allowNoIssue: true,
     });
     expect(config.overridden).toContain("limits.coverage.notReachedRecheck");
   });

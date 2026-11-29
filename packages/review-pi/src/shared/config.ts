@@ -26,7 +26,7 @@ import { DEFAULT_LIMITS, parseLimits, type Limits } from "./config-limits.js";
 import { DEFAULT_EXCLUDE_GLOBS } from "./scan-defaults.js";
 
 export { ConfigError, CONFIG_FILE_NAME, modelIdForGateway } from "./config-schema.js";
-export { DEFAULT_LIMITS } from "./config-limits.js";
+export { DEFAULT_LIMITS, groupRouteAllows } from "./config-limits.js";
 export type {
   ArchiveLimits,
   BoundaryLimits,
@@ -615,6 +615,8 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
         config.limits.coverage.notReachedRecheck.topFraction;
       values["limits.coverage.notReachedRecheck.maxHunks"] =
         config.limits.coverage.notReachedRecheck.maxHunks;
+      values["limits.coverage.notReachedRecheck.allowNoIssue"] =
+        config.limits.coverage.notReachedRecheck.allowNoIssue;
       continue;
     }
     for (const [key, value] of Object.entries(entries)) {

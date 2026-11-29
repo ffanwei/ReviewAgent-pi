@@ -15,6 +15,11 @@ export interface HunkReviewClaim {
   readonly hunk: number;
   readonly status: "candidate" | "no-issue";
   readonly reason: string;
+  /**
+   * M-08：no-issue 的正面证据。M-04 不要求；M-08 在 loop 里只接受非空 evidence
+   * 且目标 hunk 命中的回执。
+   */
+  readonly evidence?: readonly string[];
 }
 
 export interface CandidatesParseResult {
@@ -93,18 +98,29 @@ function parseHunkReviews(raw: unknown): readonly HunkReviewClaim[] {
   const claims: HunkReviewClaim[] = [];
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const record = entry as { file?: unknown; hunk?: unknown; hunkIndex?: unknown; status?: unknown; reason?: unknown };
+    const record = entry as { file?: unknown; hunk?: unknown; hunkIndex?: unknown; status?: unknown; reason?: unknown; evidence?: unknown };
     const file = typeof record.file === "string" ? record.file.trim().replace(/\\/g, "/") : "";
     const hunk = Number(record.hunk ?? record.hunkIndex);
     const status = record.status;
     const reason = typeof record.reason === "string" ? record.reason.trim() : "";
+    const evidence = Array.isArray(record.evidence)
+      ? record.evidence
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .map((item) => item.trim())
+      : [];
     if (file.length === 0 || !Number.isInteger(hunk) || hunk < 1) continue;
     if (status !== "candidate" && status !== "no-issue") continue;
     if (status === "no-issue" && reason.length === 0) continue;
     const key = `${file}\u0000${String(hunk)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    claims.push({ file, hunk, status, reason });
+    claims.push({
+      file,
+      hunk,
+      status,
+      reason,
+      ...(evidence.length > 0 ? { evidence } : {}),
+    });
   }
   return claims;
 }

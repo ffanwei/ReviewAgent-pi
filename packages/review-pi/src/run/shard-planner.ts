@@ -42,6 +42,11 @@ export interface Shard {
   readonly otherFilesSummary: string;
   /** 本片内被截取的文件块（ADR-0070）；空数组 = 零截取 */
   readonly truncated: readonly ShardTruncationRecord[];
+  /**
+   * M-10：本片来自文件级分组（而非字符分片）。只影响 Phase 5 是否追加
+   * 逐文件枚举清单；字符分片 / 单遍路径恒为 false。
+   */
+  readonly groupActive?: boolean;
 }
 
 export interface ShardPlan {

@@ -527,6 +527,7 @@ export function buildPass(
         initialDiff: descriptor.diff,
         runDir: context.runsDir,
         auditDir: context.auditRoot,
+        groupActive: false,
         // 单遍：run 级审计值进本遍审计
         boundary: context.boundary,
         ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
@@ -571,6 +572,7 @@ export function buildPass(
       // 全局边界 / 预过滤 / 配置只在聚合审计记一次：片内审计不带这三项
       boundary: { degraded: false },
       shard: label,
+      groupActive: descriptor.shard.groupActive === true,
       emit: withShardLabel(context.emit, label),
     },
     label,

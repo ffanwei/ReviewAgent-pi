@@ -2,7 +2,7 @@
 
 > 分支：`exp-multifile-recall`（从 `exp-flow` @ `09870c7` 切出）
 > 状态：active
-> 更新：2026-11-25
+> 更新：2026-11-27
 > 设计依据：[`size-summary-2026-11-22.md`](../../../bench/aacr-bench-v2/ocr/full/size-summary-2026-11-22.md) + 本次按文件数复算
 > 约定：每个任务一个目录 `issues/<task-id>/`，内含 `ticket.md`（详情票）与 `discussion.md`（讨论归档）；本文件只做索引、状态与验收证据。
 
@@ -127,6 +127,9 @@ M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
 | M-05 | 多文件评测与回归门禁 | 只看全量会掩盖分档退化 | P1 | BLOCKED | 固定多文件子集 + 成对 run + bootstrap CI + 回归阈值 | 2026-11-24 子集冻结：34 条 / 333 GT（6–10 13 + 11–20 17 + 21+ 4）；基线 P 43.5 / R 20.7 / B 28.1；Stage 2 已用该子集成对跑 group-only/off，并补 3 轮 off 重评；2026-11-26 **仍阻塞**：M-04 三形态与 M-06 Stage 1 均 No-Go，暂无默认开候选；34 条子集/runner/模板保留，等新形态后再写死 judge 轮数与 −1pp/−2pp 阈值 | [票](issues/M-05-multifile-eval/ticket.md) · [讨论](issues/M-05-multifile-eval/discussion.md) |
 | M-06 | not-reached 覆盖诊断 | 11–20 62.4% 漏检在 not-reached hunk；候选级修复碰不到 | P1 | DROPPED | Stage 0 可分离性；top 30% 覆盖 >50% not-reached GT 才进 Stage 1；Stage 1 smoke 选中覆盖 ≥45%、P 回退 ≤2pp、B 不低于 off | Stage 0 **通过**：M-01 91 条按实例 top30 LOO GT recall **61.0%**、precision 27.6%、AUC 0.744；`logChanged` 单特征 57.4%。Stage 1 10 条 smoke：B 27.0 vs off 28.2（−1.1pp）、R +0.9pp、P −9.8pp；选中 hunk GT 覆盖 38.9%（低于 45%）、选中 GT 检出率 10.7%；NR findings 10 条命中 3 条；topK 228k 非缓存 token、墙钟 +59%。**No-Go，不跑 34/91；按 DROPPED 收口**，能力保留默认 off | [票](issues/M-06-not-reached-coverage/ticket.md) · [讨论](issues/M-06-not-reached-coverage/discussion.md) |
 | M-07 | Phase 5 内联 not-reached 复核 | M-06 one-shot 无上下文/工具；选中 GT 检出率 10.7% | P1 | DROPPED | 同会话 + 工具 + candidate-only；10 smoke 选中 GT 覆盖 ≥45%、P 回退 ≤2pp、B 不低于 off | Stage 1（top30）：B +2.3pp、P −1.8pp，但目标覆盖 37.7% <45%。Stage 2（top50）10 条 smoke：B +6.2pp、P −1.4pp、目标覆盖 54.1%、11–20 +2.1pp，**门禁全过**。Stage 3 34 条筛选：**B 27.3 vs off 28.1（−0.8pp）、P −4.7pp、R +0.3pp**；目标覆盖 67.0% 但检出率仅 **9.4%**；11–20 −1.3pp、6–10 −2.4pp；非缓存 +20%。**smoke 未复现，No-Go，按 DROPPED 收口**；不跑 off/91/默认 | [票](issues/M-07-inline-not-reached-recheck/ticket.md) · [讨论](issues/M-07-inline-not-reached-recheck/discussion.md) |
+| M-08 | Phase 5 内联 not-reached 补漏（candidate + no-issue） | 2×2 空格：repair 的 no-issue 只看 hunk，M-07 只收 candidate | P1 | DROPPED | 同会话 + 工具 + candidate/no-issue；no-issue 必须带 evidence；10 smoke：目标覆盖 ≥45%、no-issue 埋 GT ≤10%、P 回退 ≤2pp、B 不低于 off、非缓存 ≤+35% | Stage 1 10 条 smoke：B **32.5 vs off 28.2（+4.3pp）**、P +0.3pp、R +4.5pp；目标覆盖 55.1%、检出率 15.8%、新增 7 候选；但 no-issue 接受 142/158（89.9%），含 GT 的 no-issue hunk 13.4%、埋 GT 36.2%，两条安全门 FAIL；非缓存 +14.4%。**No-Go，按 DROPPED 收口**；不跑 34/91 | [票](issues/M-08-inline-not-reached-repair/ticket.md) · [讨论](issues/M-08-inline-not-reached-repair/discussion.md) |
+| M-09 | no-issue 独立证伪 | M-08 自证 no-issue 埋 25/69 GT；写账本前需要独立证伪 | P1 | DROPPED | Stage 0 零 review 回放 M-08 的 142 条 no-issue：catch rate ≥50% 且 false alarm ≤15% 才进 Stage 1 | Stage 0：142 条 no-issue（19 条含 GT）；safe 38 / unsafe 6 / insufficient 86 / error 12。严格 unsafe 3/19（15.8%）、误判 3/123（2.4%），但 3 条“抓到”均非 GT 标的；宽口径 16/19 但误判 71.5%。**hunk-only 证伪器无法区分，No-Go，DROPPED**；不做 Stage 1 / 工具版 | [票](issues/M-09-no-issue-verifier/ticket.md) · [讨论](issues/M-09-no-issue-verifier/discussion.md) |
+| M-10 | 一次 91 条：6–10 路由 + repair | 只有一次 91 机会，要均衡 B 最大；6–10 是唯一高转化档 | P1 | DROPPED | 91 条；6–10 semantic group + perfile；11–20/1–5/21+ baseline；repair on；B ≥29.5、P ≥36、6–10 B ≥35、11–20/1–5 ±1pp | 91/91 + judge round 1：**B 28.2 vs 同日 M-01 30.2（−2.0pp）**，P −6.9pp、R 0；6–10 B 31.9（+1.9pp，covered 24→34）但 11–20 −3.4pp、21+ covered 11→6，净覆盖 0；repair 411 请求 / 24 accepted / 隔离贡献 +13 covered GT（repair-off 预估 B26.6）；四条门禁 FAIL。**No-Go，DROPPED** | [票](issues/M-10-route6-10-repair-91/ticket.md) · [讨论](issues/M-10-route6-10-repair-91/discussion.md) |
 
 ## 当前焦点
 
@@ -142,6 +145,9 @@ M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
 - [x] **M-06 Stage 0 not-reached 可分离性诊断**：M-01 91 条按实例 top30 LOO GT recall 61.0%、precision 27.6%；11–20 55.5%、21+ 58.3%；**通过**。
 - [x] **M-06 Stage 1 top-K not-reached 二遍**：10 条 smoke B 27.0（−1.1pp vs off），选中 GT 覆盖 38.9%、检出率 10.7%，P −9.8pp；**No-Go，M-06 DROPPED**。
 - [x] **M-07 Stage 3 34 条筛选**：B −0.8pp、P −4.7pp；目标覆盖 67% 但检出率 9.4%；**smoke 未复现，M-07 DROPPED**。
+- [x] **M-08 Stage 1**：Phase 5 同会话 + 工具 + candidate/no-issue 的 10 条 smoke；B +4.3pp，但 no-issue 埋 GT 36.2%、含 GT 的 no-issue hunk 13.4%，两条安全门 FAIL；**No-Go，M-08 DROPPED**。
+- [x] **M-09 Stage 0**：回放 M-08 的 142 条 no-issue，hunk-only 证伪器严格 unsafe 3/19、误判 3/123，但抓到的都不是 GT 标的；宽口径误判 71.5%。**No-Go，M-09 DROPPED**。
+- [x] **M-10 Stage 1**：91 条完成；B 28.2 vs 同日 M-01 30.2（−2.0pp）；6–10 +1.9pp 被 11–20 −3.4pp / 21+ 抵消；repair 净覆盖 0；**No-Go，DROPPED**。
 - [ ] **M-05 Stage 2 正式口径（BLOCKED）**：M-06 未通过，暂不启动 34 条 3 轮 + 91 成对。
 - [x] **precision 产品化**：±2 行去重收益不稳定（−0.2/+0.6），不单独产品化；只作为 M-04 smoke 的观测指标。
 
@@ -187,3 +193,10 @@ M-01 当前默认基线（2026-11-23，run `m01-default-c5-20261123`）：
 - 2026-11-26：M-07 Stage 1 10 条 smoke：B 30.4 vs off 28.2（+2.3pp）、R +2.7pp、P −1.8pp；目标 GT 覆盖 37.7%（<45%）、检出率 11.5%；新增 4 条命中 3 条。质量门禁通过、机制门禁失败，不跑 34/91；Stage 2（top50%）待决。
 - 2026-11-27：M-07 Stage 2 top50% 10 条 smoke：目标覆盖 54.1%、B 34.4 vs off 28.2（+6.2pp）、P −1.4pp、11–20 +2.1pp；新增 6 条命中 4 条；非缓存 +10.9%。**smoke 门禁全过**，下一步 34 条成对 3 轮 judge。
 - 2026-11-27：M-07 Stage 3 34 条筛选：B 27.3 vs off 28.1（−0.8pp）、P −4.7pp、R +0.3pp；目标覆盖 67.0% 但检出率 9.4%；新增 18 条命中 13 条；非缓存 +20%。**10 条 smoke 的 +6.2pp 未复现，No-Go；M-07 按 DROPPED 收口**，不跑 off/91/默认。
+- 2026-11-27：新开 M-08，补 M-07（candidate-only）与 repair（结束后 one-shot + no-issue）之间的空格：Phase 5 同会话 + 工具 + candidate/no-issue，`allowNoIssue` 默认 off。预注册门禁含“no-issue 埋 GT ≤10%”；先 10 条 smoke，未过不跑 34。
+- 2026-11-27：M-08 Stage 1 10 条 smoke：B **32.5 vs off 28.2（+4.3pp）**、P +0.3pp、R +4.5pp；目标覆盖 55.1%、检出率 15.8%、新增 7 候选；但 no-issue 接受 142/158（89.9%），含 GT 的 no-issue hunk 13.4%、埋 GT 36.2%，两条安全门 FAIL；非缓存 +14.4%。**No-Go，M-08 按 DROPPED 收口**，不跑 34/91。
+- 2026-11-27：新开 M-09，先做 Stage 0 零 review 成本诊断：回放 M-08 的 142 条 no-issue，用 hunk-only 独立证伪器测 catch rate / false alarm；catch ≥50% 且 false alarm ≤15% 才进 Stage 1。
+- 2026-11-27：M-09 Stage 0 完成：142 条 no-issue（19 条含 GT）；safe 38 / unsafe 6 / insufficient 86 / error 12。严格 unsafe 3/19（15.8%）、误判 3/123（2.4%），但 3 条“抓到”均非 GT 标的；宽口径 16/19 但误判 71.5%。**hunk-only 证伪器无法区分，No-Go；M-09 DROPPED**，不做 Stage 1 / 工具版。
+- 2026-11-27：新开 M-10，一次 91 条：只对 6–10 文件 semantic group + perfile，11–20/1–5/21+ baseline，repair on；预期 B 30.5–31.5、P 36–38、R 24–26。实现 `limits.group.routeMinFiles/routeMaxFiles` 与每片 `groupActive`；先 1 条 sanity，再 91 条 c=5。
+- 2026-11-29：M-10 Stage 1 完成（91/91，judge round 1）：B 28.2 vs 同日 M-01 30.2（−2.0pp），P −6.9pp、R 0；6–10 B 31.9（covered 24→34）但 11–20 covered 37→32、21+ 11→6，净覆盖 0；repair 411 请求 / 24 accepted / 隔离贡献 +13 covered GT；非缓存 7.64M（+65%）。四条门禁 FAIL。**No-Go，M-10 DROPPED**。
+- 2026-11-29：M-10 新增量形态：+67 findings 只 +4 命中、+0 covered GT；6–10 内 +54 findings / +10 GT；P1 +5/+4、P2 +31/+5、P3 +18/+2；置信度无可用阈值（0.5–0.7 +33 只 +5，≥0.85 +18 只 +5）；类型上只有可靠性正转化（+29/+9），可测试性 +13 只 +1。

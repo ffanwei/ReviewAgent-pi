@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import type { NotReachedRecheckLimits } from "../shared/config-limits.js";
 import { buildCoverageLedger } from "./coverage-ledger.js";
 import {
+  acceptNoIssueClaims,
   mergeNotReachedRecheckAudits,
   selectNotReachedRecheckTargets,
 } from "./not-reached-recheck.js";
@@ -30,6 +31,7 @@ const LIMITS: NotReachedRecheckLimits = {
   enabled: true,
   topFraction: 0.5,
   maxHunks: 20,
+  allowNoIssue: false,
 };
 
 describe("selectNotReachedRecheckTargets", () => {
@@ -90,6 +92,9 @@ describe("mergeNotReachedRecheckAudits", () => {
           { file: "src/a.ts", hunkIndex: 1 },
           { file: "src/a.ts", hunkIndex: 2 },
         ],
+        noIssueClaims: 1,
+        noIssueRejected: 0,
+        noIssueTargets: [{ file: "src/a.ts", hunkIndex: 1 }],
       },
       {
         enabled: true,
@@ -98,6 +103,9 @@ describe("mergeNotReachedRecheckAudits", () => {
         candidates: 0,
         addedCandidates: 0,
         targets: [{ file: "src/A.ts", hunkIndex: 1 }],
+        noIssueClaims: 1,
+        noIssueRejected: 2,
+        noIssueTargets: [{ file: "src/A.ts", hunkIndex: 1 }],
       },
     ]);
     expect(merged).toMatchObject({
@@ -106,7 +114,89 @@ describe("mergeNotReachedRecheckAudits", () => {
       targetedHunks: 3,
       candidates: 1,
       addedCandidates: 1,
+      noIssueClaims: 2,
+      noIssueRejected: 2,
     });
     expect(merged.targets).toHaveLength(2);
+    expect(merged.noIssueTargets).toHaveLength(1);
+  });
+});
+
+describe("acceptNoIssueClaims（M-08）", () => {
+  const targets = [
+    { file: "src/a.ts", hunkIndex: 1 },
+    { file: "src/a.ts", hunkIndex: 2 },
+  ];
+
+  test("M-07 语义：allowNoIssue=false 时所有 no-issue 都被拒绝", () => {
+    const result = acceptNoIssueClaims({
+      claims: [
+        {
+          file: "src/a.ts",
+          hunk: 1,
+          status: "no-issue",
+          reason: "纯格式化",
+          evidence: ["仅缩进变化"],
+        },
+      ],
+      targets,
+      allowNoIssue: false,
+    });
+    expect(result.accepted).toHaveLength(0);
+    expect(result.rejected).toBe(1);
+    expect(result.targets).toHaveLength(0);
+  });
+
+  test("只接受有 evidence 且命中目标 hunk 的 no-issue", () => {
+    const result = acceptNoIssueClaims({
+      claims: [
+        {
+          file: "src/a.ts",
+          hunk: 1,
+          status: "no-issue",
+          reason: "纯格式化",
+          evidence: ["仅缩进变化"],
+        },
+        { file: "src/a.ts", hunk: 2, status: "no-issue", reason: "无证据" },
+        {
+          file: "src/a.ts",
+          hunk: 3,
+          status: "no-issue",
+          reason: "非目标",
+          evidence: ["x"],
+        },
+        {
+          file: "src/a.ts",
+          hunk: 1,
+          status: "no-issue",
+          reason: "重复",
+          evidence: ["y"],
+        },
+      ],
+      targets,
+      allowNoIssue: true,
+    });
+    expect(result.accepted).toHaveLength(1);
+    expect(result.accepted[0]).toMatchObject({ hunk: 1, reason: "纯格式化" });
+    expect(result.rejected).toBe(3);
+    expect(result.targets).toEqual([{ file: "src/a.ts", hunkIndex: 1 }]);
+  });
+
+  test("文件路径大小写与反斜杠归一后仍命中目标", () => {
+    const result = acceptNoIssueClaims({
+      claims: [
+        {
+          file: "SRC\\A.TS",
+          hunk: 2,
+          status: "no-issue",
+          reason: "等价重构",
+          evidence: ["第 10-11 行行为不变"],
+        },
+      ],
+      targets,
+      allowNoIssue: true,
+    });
+    expect(result.accepted).toHaveLength(1);
+    expect(result.rejected).toBe(0);
   });
 });

@@ -29,6 +29,7 @@ import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { addUsage, piUsageToLlmUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { classifyCacheBreaks } from "./cache-break.js";
+import { acceptNoIssueClaims } from "../run/not-reached-recheck.js";
 import {
   MAX_TOOL_CALLS,
   TOOL_BUDGET_EXHAUSTED_SUMMARY,
@@ -140,10 +141,12 @@ export interface AgentReviewLoopInputs {
    */
   readonly phaseBrief?: (index: number) => string | undefined;
   /**
-   * M-07：Phase 5 后同会话 not-reached 定向复核。返回空数组 = 本轮不复核。
+   * M-07 / M-08：Phase 5 后同会话 not-reached 定向复核。返回空数组 = 本轮不复核。
    * 只在 run 层启用 `limits.coverage.notReachedRecheck.enabled` 时传入。
+   * `allowNoIssue=true` 时同时接受带 evidence 的 no-issue 回执（M-08）。
    */
   readonly notReachedRecheck?: {
+    readonly allowNoIssue: boolean;
     readonly targets: (
       candidates: readonly unknown[],
       findings: readonly Finding[],
@@ -253,6 +256,9 @@ export async function runAgentReviewLoop(
   let notReachedRecheckCandidates = 0;
   let notReachedRecheckAdded = 0;
   const notReachedRecheckTargets: { file: string; hunkIndex: number }[] = [];
+  // M-08：not-reached 复核回复里的 hunkReviews 单独收集，结束后按 evidence +
+  // 目标命中过滤；不要混进 M-04 的 collectedHunkReviews。
+  const notReachedRecheckClaims: HunkReviewClaim[] = [];
   let emittedIds: ReadonlySet<string> = new Set();
   let emittedContentKeys: ReadonlySet<string> = new Set();
   let emittedRootKeys: ReadonlySet<string> = new Set();
@@ -504,6 +510,11 @@ export async function runAgentReviewLoop(
     );
   }
 
+  const recheckNoIssue = acceptNoIssueClaims({
+    claims: notReachedRecheckClaims,
+    targets: notReachedRecheckTargets,
+    allowNoIssue: inputs.notReachedRecheck?.allowNoIssue === true,
+  });
   const audit: RunAudit = {
     requests,
     toolCallLog,
@@ -545,6 +556,9 @@ export async function runAgentReviewLoop(
             candidates: notReachedRecheckCandidates,
             addedCandidates: notReachedRecheckAdded,
             targets: notReachedRecheckTargets,
+            noIssueClaims: recheckNoIssue.accepted.length,
+            noIssueRejected: recheckNoIssue.rejected,
+            noIssueTargets: recheckNoIssue.targets,
           },
         }
       : {}),
@@ -559,7 +573,7 @@ export async function runAgentReviewLoop(
   };
   return {
     findings,
-    hunkReviews: collectedHunkReviews,
+    hunkReviews: [...collectedHunkReviews, ...recheckNoIssue.accepted],
     usage,
     rounds: round,
     toolCalls: executedToolCalls + skillToolCalls,
@@ -1032,7 +1046,13 @@ export async function runAgentReviewLoop(
     parseCompactSupport(replyText);
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
-      collectedHunkReviews.push(...parsed.hunkReviews);
+      if (phase5SweepState === "requested" && phase5SweepMode === "not-reached") {
+        // M-07 / M-08：复核回复的 hunkReviews 单独过滤，避免未带 evidence 的
+        // no-issue 直接进入账本；candidate 仍走原有候选合并。
+        notReachedRecheckClaims.push(...parsed.hunkReviews);
+      } else {
+        collectedHunkReviews.push(...parsed.hunkReviews);
+      }
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
       candidateNormalizations.push(...normalized.records);
       if (phase5SweepState === "requested") {
@@ -1221,7 +1241,9 @@ ${raw}`,
    * Phase 5 内联 not-reached 定向复核（`limits.coverage.notReachedRecheck`）。
    *
    * 在主候选解析后、Phase 6 前列出仍未形成候选的 hunk；模型保留当前会话
-   * 上下文，并可调用工具查看周围代码。只接受新增 candidate，不接受 no-issue。
+   * 上下文，并可调用工具查看周围代码。
+   * - 默认（M-07）：只接受新增 candidate，不接受 no-issue；
+   * - `allowNoIssue=true`（M-08）：同时接受带 evidence 的 no-issue。
    */
   function notReachedRecheckMessage(
     targets: readonly NotReachedRecheckTarget[],
@@ -1244,6 +1266,23 @@ ${raw}`,
           `- ${target.file}: hunk ${String(target.hunkIndex)}, 新侧 ${rangeLabel(target.new)}，旧侧 ${rangeLabel(target.old)}`,
       )
       .join("\n");
+    if (inputs.notReachedRecheck?.allowNoIssue === true) {
+      const content = [
+        "Phase 5 not-reached 定向补漏。以下 hunk 在当前轮没有形成候选；请结合当前会话上下文和工具重新判断。",
+        "你可以调用 review_get_file / review_get_symbol / review_search_code 查看这些 hunk 周围的代码、符号和调用点；只根据真实代码判断。",
+        `未形成候选的 hunk：\n${list}`,
+        existing.length > 0 ? `已有候选（勿重复）：\n${existing}` : "已有候选：无",
+        [
+          "对每个目标 hunk 只能二选一：",
+          "- candidate：发现真实缺陷，字段同主检视；candidate.line 必须落在该 hunk 新侧行区间内；",
+          "- no-issue：确认 hunk 安全。必须先用工具核对 hunk 外的上下文，并给出至少一条 evidence，引用 hunk 或工具结果里的真实代码/行号；“没看出问题”“与改动无关”不算证据；",
+          "不确定就省略该 hunk 的回执，保持 not-reached；不要为了覆盖而编造；No Evidence, No Finding 仍然有效。",
+          "不要重复已有候选；no-issue 只针对上面列出的目标 hunk。",
+        ].join("\n"),
+        '只回一个 JSON 对象：{"candidates":[...],"hunkReviews":[{"file":"…","hunk":1,"status":"no-issue","reason":"为什么安全","evidence":["引用的真实代码或行号"]}]}；没有新增候选就 candidates: []，没有 no-issue 就 hunkReviews: []。',
+      ].join("\n\n");
+      return { role: "user", content, timestamp: Date.now() };
+    }
     const content = [
       "Phase 5 not-reached 定向复核。以下 hunk 在当前轮没有形成候选；请结合当前会话上下文和工具重新判断。",
       "你可以调用 review_get_file / review_get_symbol / review_search_code 查看这些 hunk 周围的代码、符号和调用点；只根据真实代码判断。",
