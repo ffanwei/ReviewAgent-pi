@@ -1,0 +1,202 @@
+# VUL4J 聚合评测
+
+- 生成时间：2026-11-29T04:26:52.363Z
+- 模型：(run.json)
+- 规则 Skill：未加载
+- issue 上下文：未传入（盲测，推荐）
+- 行号容差：±5
+- severity 阈值：P0–P3（全部）
+- confidence 阈值：≥ 0.00
+- 场景：`.cache/datasets/vul4j-diffs/` 的规范修复提交 diff（base → fixed）；真值行号按 fixed 侧计。
+
+## 汇总
+
+| 指标 | 值 |
+|---|---|
+| 案例数 | 20 |
+| 真值位置数 | 103 |
+| 位置级召回（micro） | 38.8%（40/103） |
+| 位置级召回（macro） | 54.1% |
+| 案例级召回 | 100.0% |
+| P0/P1 位置召回 | 29.1%（30/103） |
+| 精准度（排除测试文件） | 100.0%（42/42） |
+| 精准度（全部 findings） | 100.0% |
+| 未判定 findings（非测试） | 0 |
+| 测试文件 findings（不计入精准度） | 0 |
+
+> 精准度口径：只有「文件 + 行号容差」命中真值位置才算命中；VUL4J 的 truth 明确排除测试文件，因此测试文件上的 findings 单独计数；其余未判定 findings 不等于误报（数据集未标注同 diff 的其他缺陷）。
+
+## severity 阈值扫描
+
+> 只保留 severity 达到阈值（P0 最高）的 findings 后重新计算；P3 等于全部已知 findings。
+
+| 阈值 | 位置召回（micro） | 精准度（非测试） | findings | 非测试 | 测试文件 | 未判定 | 案例召回 |
+|---|---|---|---|---|---|---|---|
+| P0–P3（全部） | 38.8%（40/103） | 100.0% | 42 | 42 | 0 | 0 | 100.0% |
+| P0–P0 | 12.6%（13/103） | 100.0% | 11 | 11 | 0 | 0 | 55.0% |
+| P0–P1 | 29.1%（30/103） | 100.0% | 27 | 27 | 0 | 0 | 95.0% |
+| P0–P2 | 37.9%（39/103） | 100.0% | 41 | 41 | 0 | 0 | 100.0% |
+| P0–P3 | 38.8%（40/103） | 100.0% | 42 | 42 | 0 | 0 | 100.0% |
+
+## confidence 阈值扫描
+
+> 只保留 `confidence ≥ 阈值` 的 findings 后重新计算（severity 保持主口径）；0 = 不过滤。
+
+| 阈值 | 位置召回（micro） | 精准度（非测试） | findings | 非测试 | 测试文件 | 未判定 | 案例召回 |
+|---|---|---|---|---|---|---|---|
+| ≥ 0.00 | 38.8%（40/103） | 100.0% | 42 | 42 | 0 | 0 | 100.0% |
+| ≥ 0.30 | 38.8%（40/103） | 100.0% | 42 | 42 | 0 | 0 | 100.0% |
+| ≥ 0.50 | 38.8%（40/103） | 100.0% | 42 | 42 | 0 | 0 | 100.0% |
+| ≥ 0.70 | 26.2%（27/103） | 100.0% | 27 | 27 | 0 | 0 | 90.0% |
+| ≥ 0.80 | 15.5%（16/103） | 100.0% | 16 | 16 | 0 | 0 | 70.0% |
+
+## 分案例
+
+| 案例 | CWE | 位置召回 | 精准度（非测试） | findings | 测试文件 | 未判定 | severity |
+|---|---|---|---|---|---|---|---|
+| VUL4J-15 | CWE-611 | 50.0%（2/4） | 100.0% | 3 | 0 | 0 | P1:1 P2:2 |
+| VUL4J-16 | CWE-264 | 20.0%（1/5） | 100.0% | 1 | 0 | 0 | P0:1 |
+| VUL4J-21 | CWE-254 | 66.7%（4/6） | 100.0% | 2 | 0 | 0 | P0:1 P2:1 |
+| VUL4J-25 | CWE-79 | 33.3%（1/3） | 100.0% | 4 | 0 | 0 | P1:3 P2:1 |
+| VUL4J-29 | CWE-264 | 28.6%（2/7） | 100.0% | 2 | 0 | 0 | P0:1 P1:1 |
+| VUL4J-30 | CWE-20 | 100.0%（1/1） | 100.0% | 1 | 0 | 0 | P2:1 |
+| VUL4J-33 | CWE-77 | 66.7%（2/3） | 100.0% | 2 | 0 | 0 | P0:1 P2:1 |
+| VUL4J-39 | CWE-200 | 33.3%（1/3） | 100.0% | 1 | 0 | 0 | P1:1 |
+| VUL4J-40 | CWE-287 | 100.0%（1/1） | 100.0% | 2 | 0 | 0 | P1:1 P2:1 |
+| VUL4J-42 | CWE-78 | 16.1%（5/31） | 100.0% | 5 | 0 | 0 | P0:1 P1:3 P2:1 |
+| VUL4J-44 | CWE-310 | 100.0%（2/2） | 100.0% | 2 | 0 | 0 | P1:1 P2:1 |
+| VUL4J-53 | CWE-835 | 100.0%（1/1） | 100.0% | 1 | 0 | 0 | P0:1 |
+| VUL4J-56 | CWE-918 | 50.0%（2/4） | 100.0% | 3 | 0 | 0 | P0:1 P1:1 P2:1 |
+| VUL4J-57 | CWE-532 | 50.0%（1/2） | 100.0% | 1 | 0 | 0 | P0:1 |
+| VUL4J-58 | CWE-863 | 44.4%（4/9） | 100.0% | 2 | 0 | 0 | P0:1 P2:1 |
+| VUL4J-67 | CWE-770 | 50.0%（1/2） | 100.0% | 1 | 0 | 0 | P0:1 |
+| VUL4J-72 | CWE-345 | 33.3%（1/3） | 100.0% | 2 | 0 | 0 | P1:1 P2:1 |
+| VUL4J-74 | CWE-332 | 33.3%（1/3） | 100.0% | 1 | 0 | 0 | P1:1 |
+| VUL4J-75 | CWE-19 | 50.0%（3/6） | 100.0% | 2 | 0 | 0 | P0:1 P1:1 |
+| VUL4J-78 | CWE-502 | 57.1%（4/7） | 100.0% | 4 | 0 | 0 | P1:1 P2:2 P3:1 |
+
+## 未命中的真值位置
+
+### VUL4J-15
+
+- `rt/rs/extensions/providers/src/main/java/org/apache/cxf/jaxrs/provider/atom/AbstractAtomProvider.java:33-33`（SECURITY）
+- `rt/rs/extensions/providers/src/main/java/org/apache/cxf/jaxrs/provider/atom/AbstractAtomProvider.java:42-42`（SECURITY）
+
+### VUL4J-16
+
+- `rt/rs/security/sso/saml/src/main/java/org/apache/cxf/rs/security/saml/sso/SAMLSSOResponseValidator.java:95-95`（SECURITY）
+- `rt/rs/security/sso/saml/src/main/java/org/apache/cxf/rs/security/saml/sso/SAMLSSOResponseValidator.java:117-117`（SECURITY）
+- `rt/rs/security/sso/saml/src/main/java/org/apache/cxf/rs/security/saml/sso/SAMLSSOResponseValidator.java:126-126`（SECURITY）
+- `rt/rs/security/sso/saml/src/main/java/org/apache/cxf/rs/security/saml/sso/SAMLSSOResponseValidator.java:129-129`（SECURITY）
+
+### VUL4J-21
+
+- `src/main/java/org/apache/xml/security/stax/ext/InputProcessorChain.java:75-75`（SECURITY）
+- `src/main/java/org/apache/xml/security/stax/ext/InputProcessorChain.java:83-83`（SECURITY）
+
+### VUL4J-25
+
+- `src/main/java/org/apache/sling/xss/impl/XSSAPIImpl.java:21-23`（SECURITY）
+- `src/main/java/org/apache/sling/xss/impl/XSSAPIImpl.java:35-35`（SECURITY）
+
+### VUL4J-29
+
+- `core/src/main/java/org/apache/struts2/interceptor/CookieInterceptor.java:36-36`（SECURITY）
+- `core/src/main/java/org/apache/struts2/interceptor/CookieInterceptor.java:256-259`（SECURITY）
+- `core/src/main/java/org/apache/struts2/interceptor/CookieInterceptor.java:262-262`（SECURITY）
+- `core/src/main/java/org/apache/struts2/interceptor/CookieInterceptor.java:296-296`（SECURITY）
+- `core/src/main/java/org/apache/struts2/interceptor/CookieInterceptor.java:312-312`（SECURITY）
+
+### VUL4J-33
+
+- `core/src/main/java/com/opensymphony/xwork2/ognl/OgnlUtil.java:290-290`（SECURITY）
+
+### VUL4J-39
+
+- `server/src/main/java/org/cloudfoundry/identity/uaa/authentication/UaaAuthenticationDetails.java:15-15`（SECURITY）
+- `server/src/main/java/org/cloudfoundry/identity/uaa/authentication/UaaAuthenticationDetails.java:20-22`（SECURITY）
+
+### VUL4J-42
+
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:142-142`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:170-170`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:177-178`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:206-206`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:256-256`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:407-407`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:500-500`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:651-651`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:672-672`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:687-687`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/Commandline.java:698-698`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:20-20`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:32-48`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:52-52`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:57-57`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:59-59`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:79-79`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:129-129`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:135-139`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:144-151`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/BourneShell.java:157-157`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/Shell.java:51-51`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/Shell.java:71-71`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/Shell.java:132-132`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/Shell.java:147-149`（SECURITY）
+- `src/main/java/org/codehaus/plexus/util/cli/shell/Shell.java:281-281`（SECURITY）
+
+### VUL4J-56
+
+- `src/main/java/hudson/tasks/junit/SuiteResult.java:36-36`（SECURITY）
+- `src/main/java/hudson/tasks/junit/SuiteResult.java:180-180`（SECURITY）
+
+### VUL4J-57
+
+- `src/main/java/org/jenkinsci/plugins/workflow/support/steps/build/BuildTriggerStepExecution.java:44-46`（SECURITY）
+
+### VUL4J-58
+
+- `src/main/java/hudson/scm/SubversionRepositoryStatus.java:11-11`（SECURITY）
+- `src/main/java/hudson/scm/SubversionRepositoryStatus.java:40-40`（SECURITY）
+- `src/main/java/hudson/scm/SubversionRepositoryStatus.java:52-52`（SECURITY）
+- `src/main/java/hudson/scm/SubversionRepositoryStatus.java:63-66`（SECURITY）
+- `src/main/java/hudson/scm/SubversionStatus.java:27-27`（SECURITY）
+
+### VUL4J-67
+
+- `src/main/java/org/springframework/data/mapping/PropertyPath.java:39-39`（RESOURCE）
+
+### VUL4J-72
+
+- `oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/JwtIssuerValidator.java:40-40`（SECURITY）
+- `oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/JwtIssuerValidator.java:51-51`（SECURITY）
+
+### VUL4J-74
+
+- `core/src/main/java/org/springframework/security/core/token/SecureRandomFactoryBean.java:2-2`（SECURITY）
+- `core/src/main/java/org/springframework/security/core/token/SecureRandomFactoryBean.java:40-40`（SECURITY）
+
+### VUL4J-75
+
+- `spring-security-oauth2/src/main/java/org/springframework/security/oauth2/provider/endpoint/SpelView.java:26-26`（OTHER）
+- `spring-security-oauth2/src/main/java/org/springframework/security/oauth2/provider/endpoint/SpelView.java:38-38`（OTHER）
+- `spring-security-oauth2/src/main/java/org/springframework/security/oauth2/provider/endpoint/SpelView.java:43-44`（OTHER）
+
+### VUL4J-78
+
+- `xstream/src/java/com/thoughtworks/xstream/XStream.java:341-341`（SECURITY）
+- `xstream/src/java/com/thoughtworks/xstream/XStream.java:699-699`（SECURITY）
+- `xstream/src/java/com/thoughtworks/xstream/XStream.java:2513-2513`（SECURITY）
+
+## 未命中真值位置的非测试 findings
+
+## 测试文件 findings（VUL4J truth 排除，不计入精准度）
+
+(无)
+
+## 复现
+
+```bash
+node scripts/eval/vul4j-eval.mjs --cases VUL4J-15,VUL4J-16,VUL4J-21,VUL4J-25,VUL4J-29,VUL4J-30,VUL4J-33,VUL4J-39,VUL4J-40,VUL4J-42,VUL4J-44,VUL4J-53,VUL4J-56,VUL4J-57,VUL4J-58,VUL4J-67,VUL4J-72,VUL4J-74,VUL4J-75,VUL4J-78 --tolerance 5
+```
+
