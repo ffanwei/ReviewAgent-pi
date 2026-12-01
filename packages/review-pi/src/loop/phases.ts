@@ -7,6 +7,7 @@
 // 阶段语义（六阶段骨架，每个单元恰好各执行一次）：
 // 1. Change Understanding → 2. Risk Classification → 3. Context Decision
 // → 4. Context Retrieval → 5. Deep Reasoning → 6. Evidence Verification
+import type { PromptMode } from "../shared/config-limits.js";
 import { PLAIN_TIPS_CLAUSE } from "./tips-style.js";
 
 export const PHASE_INSTRUCTIONS: readonly string[] = [
@@ -55,6 +56,31 @@ export const PHASE_INSTRUCTIONS: readonly string[] = [
 使用候选清单里的原 id（不要重新编号）；每条候选恰好一条裁决。
 "complete" 为 true 表示评审完成、无需下一轮；false 表示需要再评审一轮。`,
 ] as const;
+
+const DEFAULT_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、由本次变更引入或加重、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
+const RECALL_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；search_code 的命中只能作为上下文，不能单独发起候选。";
+const DEFAULT_PHASE6_VERDICT =
+  "若候选不是本次变更引入或加重、位置不在本遍 diff 的变更 hunk 内、或只有 search_code 上下文而没有 diff 证据，判 pass=false。";
+const RECALL_PHASE6_VERDICT =
+  "若候选位置不在本遍 diff 的变更 hunk 内、或只有 search_code 上下文而没有 diff 证据，判 pass=false。";
+
+/**
+ * C-13 recall 模式：只替换 MR Phase 5 的范围句与 Phase 6 的来源判定，
+ * 其余阶段与默认模式逐字节一致。默认模式始终使用 `PHASE_INSTRUCTIONS`。
+ */
+export const RECALL_PHASE_INSTRUCTIONS: readonly string[] = PHASE_INSTRUCTIONS.map(
+  (instruction, index) => {
+    if (index === 4) {
+      return instruction.replace(DEFAULT_PHASE5_SCOPE, RECALL_PHASE5_SCOPE);
+    }
+    if (index === 5) {
+      return instruction.replace(DEFAULT_PHASE6_VERDICT, RECALL_PHASE6_VERDICT);
+    }
+    return instruction;
+  },
+);
 
 /**
  * 全仓扫描（repo 模式）的六阶段指令。
@@ -137,6 +163,7 @@ export function buildStageInstruction(
   skipTestFiles: boolean,
   compression: "off" | "compact",
   reviewMode: "diff" | "repo" = "diff",
+  promptMode: PromptMode = "default",
 ): string {
   if (reviewMode === "repo") {
     const instruction = SCAN_PHASE_INSTRUCTIONS[index];
@@ -153,7 +180,7 @@ export function buildStageInstruction(
       return COMPACT_CONTEXT_DECISION;
     }
   }
-  return buildPhaseInstruction(index, skipTestFiles);
+  return buildPhaseInstruction(index, skipTestFiles, promptMode);
 }
 
 /** 候选生成阶段（Phase 5 / 0-based 4）：测试文件提示的挂载点 */
@@ -176,8 +203,13 @@ export function buildTestFilePhaseNote(skipTestFiles: boolean): string {
  * 单个阶段的完整指令（`PHASE_INSTRUCTIONS[index]` + 配置驱动的附加段）。
  * Phase 5 按 `skipTestFiles` 附加测试文件提示；其余阶段逐字节等于原指令。
  */
-export function buildPhaseInstruction(index: number, skipTestFiles: boolean): string {
-  const instruction = PHASE_INSTRUCTIONS[index];
+export function buildPhaseInstruction(
+  index: number,
+  skipTestFiles: boolean,
+  promptMode: PromptMode = "default",
+): string {
+  const source = promptMode === "recall" ? RECALL_PHASE_INSTRUCTIONS : PHASE_INSTRUCTIONS;
+  const instruction = source[index];
   if (instruction === undefined) {
     throw new Error(`missing phase instruction at index ${index}`);
   }

@@ -19,6 +19,7 @@ import type {
 } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
+import type { PromptMode } from "../shared/config-limits.js";
 import type { CoverageRepairAudit, GenericReviewSuppressionRecord } from "../contracts/run.js";
 import { PLAIN_TIPS_CLAUSE } from "../loop/tips-style.js";
 import { splitDiffIntoFileBlocks } from "./mr-input.js";
@@ -63,6 +64,8 @@ export interface CoverageRepairInput {
   /** 主检视已产出的 findings（用于提示词里的“勿重复”清单与候选门去重） */
   readonly findings: readonly Finding[];
   readonly limits: CoverageRepairLimits;
+  /** C-13 recall 模式：放宽补漏提示词的类型 / 来源限制；缺省 default。 */
+  readonly promptMode?: PromptMode;
   /** 思维链控制（类别开关 + 模型前缀映射；ADR-0131）；缺省用内置缺省 */
   readonly thinking?: ThinkingLimits;
   readonly llm: CoverageRepairLlm;
@@ -117,7 +120,7 @@ export interface CoverageRepairPlan {
 const REPAIR_MAX_TOKENS = 4_096;
 const EXISTING_FINDINGS_LIMIT = 20;
 
-const REPAIR_SYSTEM_PROMPT = [
+export const REPAIR_SYSTEM_PROMPT = [
   "你负责对代码检视后仍未覆盖的 diff hunk 做定向补漏。",
   "只根据给出的 hunk 正文判断，不读仓库、不调用工具、不推测未给出的文件。",
   "目标：宁可多报一个可验证的真实缺陷，也不要把有行为变化的 hunk 轻率判成 no-issue。",
@@ -142,6 +145,24 @@ const REPAIR_SYSTEM_PROMPT = [
   `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}。`,
   "硬性约束：绝不编造文件、行号、代码摘录或符号；只输出 JSON。",
 ].join("\n");
+
+export const RECALL_REPAIR_SYSTEM_PROMPT = REPAIR_SYSTEM_PROMPT
+  .replace(
+    "2) 确认 hunk 确实安全：输出 no-issue，并给出非空中文 reason + evidence。\nno-issue 的硬条件",
+    "2) 确认 hunk 确实安全：输出 no-issue，并给出非空中文 reason + evidence。\n允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；每条仍须有 hunk 证据与具体失败场景。\nno-issue 的硬条件",
+  )
+  .replace(
+    "- hunk 是纯格式 / 注释 / 重命名 / 等价重构，或你能正面证明所有新增路径都安全；",
+    "- 你能正面证明该 hunk 没有任何可报告的问题（包括风格、文档、测试类）；",
+  )
+  .replace(
+    "优先检查：空值 / 边界 / 错误处理 / 资源释放 / 并发 / 权限 / 输入校验 / 类型转换 / 兼容性 / 数据一致性。",
+    "优先检查：空值 / 边界 / 错误处理 / 资源释放 / 并发 / 权限 / 输入校验 / 类型转换 / 兼容性 / 数据一致性；也检查测试、文档、命名、格式类问题。",
+  )
+  .replace(
+    '"reason":"纯格式化，行为不变","evidence":["仅调整缩进，无 token 变化"]',
+    '"reason":"仅新增常量并只被同文件引用，无副作用","evidence":["+const LIMIT = 10;"]',
+  );
 
 /** 从 diff 提取每个文件内的 hunk 正文；hunk 序号与账本一致（1-based，含多块累计） */
 export function extractDiffHunks(diff: string): ReadonlyMap<string, readonly CoverageRepairHunk[]> {
@@ -443,13 +464,15 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   );
   const llm: CoverageRepairLlm =
     thinking === undefined ? input.llm : { ...input.llm, wireExtras: thinking };
+  const systemPrompt =
+    input.promptMode === "recall" ? RECALL_REPAIR_SYSTEM_PROMPT : REPAIR_SYSTEM_PROMPT;
 
   for (const unit of plan.units) {
     hunksSent += unit.hunks.length;
     const outcome = await invokeStructured({
       llm,
       purpose: "coverage-repair",
-      system: REPAIR_SYSTEM_PROMPT,
+      system: systemPrompt,
       user: buildCoverageRepairUserMessage(unit, input.findings),
       responseFormat: "json_object",
       maxTokens: input.llm.maxTokens ?? REPAIR_MAX_TOKENS,
@@ -511,6 +534,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
       ? await verifyRepairCandidates({
           candidates: pending,
           llm,
+          ...(input.promptMode !== undefined ? { promptMode: input.promptMode } : {}),
           ...(input.llm.maxTokens !== undefined ? { maxTokens: input.llm.maxTokens } : {}),
         })
       : undefined;

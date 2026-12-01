@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Finding } from "../contracts/finding.js";
-import { excerptAroundLine, parseFindingVerdict, verifyFinding } from "./independent-verifier.js";
+import { excerptAroundLine, parseFindingVerdict, RECALL_VERIFIER_SYSTEM_PROMPT, verifyFinding } from "./independent-verifier.js";
 
 const FINDING: Finding = {
   id: "F001",
@@ -94,4 +94,18 @@ test("verifyFinding：请求失败 fail-open", async () => {
   });
   expect(result.status).toBe("uncertain");
   expect(result.requestFailed).toBe(true);
+});
+
+test("verifyFinding：promptMode=recall 使用放宽证伪提示", async () => {
+  let system = "";
+  await verifyFinding(
+    { finding: FINDING, excerpt: "1: x", promptMode: "recall" },
+    LLM,
+    async (input) => {
+      system = input.system;
+      return { ok: true, text: '{"pass":true,"reason":"ok"}' };
+    },
+  );
+  expect(system).toBe(RECALL_VERIFIER_SYSTEM_PROMPT);
+  expect(system).toContain("Do not reject solely because the issue is stylistic");
 });

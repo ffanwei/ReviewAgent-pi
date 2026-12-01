@@ -2,6 +2,7 @@
 //
 // 内容可演进（ADR-0038 退役了对外部真源的逐字节对照）。仍须满足的装配性质：
 // 非空、首尾无游离空白、点名六阶段（提示词与阶段机不能各说各话）。
+import type { PromptMode } from "../shared/config-limits.js";
 import { PLAIN_TIPS_SECTION } from "./tips-style.js";
 
 export const SYSTEM_PROMPT = `你是一名资深软件工程师，在受控的检视框架中担任代码评审（code reviewer）。
@@ -85,6 +86,24 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 
 ## 回复纪律
 当阶段消息要求 JSON 回复时，只回一个 JSON 对象，不附带任何其他文本。`;
+
+const DEFAULT_SCOPE_SENTENCE =
+  "只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+const RECALL_SCOPE_SENTENCE =
+  "只报**本次 diff 新增/修改行能直接支撑**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；每条意见仍须有 diff 证据与具体失败场景。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/**
+ * C-13 recall 模式：只替换 MR 系统提示中的范围句，其余字节与默认模式一致。
+ * 默认模式永远返回 `SYSTEM_PROMPT`，不受 recall 文案改动影响。
+ */
+export const RECALL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+  DEFAULT_SCOPE_SENTENCE,
+  RECALL_SCOPE_SENTENCE,
+);
+
+export function systemPromptFor(mode: PromptMode = "default"): string {
+  return mode === "recall" ? RECALL_SYSTEM_PROMPT : SYSTEM_PROMPT;
+}
 
 // 全仓扫描（repo 模式）的系统提示。与 `SYSTEM_PROMPT` 共享 Finding schema，
 // 但语义是「已有仓库」而不是「MR 变更」。两者独立维护：改动本常量不得改变

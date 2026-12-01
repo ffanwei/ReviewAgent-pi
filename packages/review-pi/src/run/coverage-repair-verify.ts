@@ -10,6 +10,7 @@
 //   避免验证器故障直接吞掉 recall；
 // - 回包可解析但某候选没有裁决时，按 reject 处理并留痕。
 
+import type { PromptMode } from "../shared/config-limits.js";
 import type { LlmUsage } from "../contracts/llm.js";
 import type { StructuredResponseFormat } from "../contracts/structured.js";
 import type { VerificationVerdict } from "../shared/parse.js";
@@ -54,6 +55,16 @@ const VERIFIER_SYSTEM_PROMPT = [
   "每个候选必须且只能有一条 verdict；不要遗漏候选，不要编造 id。",
 ].join("\n");
 
+export const RECALL_VERIFIER_SYSTEM_PROMPT = VERIFIER_SYSTEM_PROMPT
+  .replace(
+    "你只判断候选是否被给出的 hunk 证据支持；不评价风格，不因为候选的 confidence / severity 高就接受。",
+    "你只判断候选是否被给出的 hunk 证据支持；不因为候选的 confidence / severity 高就接受，也不因为问题类型（风格、文档、测试、既有问题）而拒绝。",
+  )
+  .replace(
+    "- 候选把正常行为/风格偏好当成缺陷；",
+    "- 候选把正常行为当成缺陷（但风格、文档、测试、既有问题不因类型本身被拒）；",
+  );
+
 /**
  * 验证器回执的强约束 schema。供应商支持时优先用它；不支持时 one-shot 层会
  * 自动降级到 `json_object`，再把解析失败交给 Structured 层有界重发。
@@ -91,7 +102,11 @@ export async function verifyRepairCandidates(input: {
   readonly candidates: readonly PendingRepairCandidate[];
   readonly llm: CoverageRepairLlm;
   readonly maxTokens?: number;
+  /** C-13 recall 模式：放宽补漏证伪器的类型判定；缺省 default。 */
+  readonly promptMode?: PromptMode;
 }): Promise<RepairVerificationResult> {
+  const systemPrompt =
+    input.promptMode === "recall" ? RECALL_VERIFIER_SYSTEM_PROMPT : VERIFIER_SYSTEM_PROMPT;
   const groups = new Map<CoverageRepairUnit, PendingRepairCandidate[]>();
   for (const pending of input.candidates) {
     const group = groups.get(pending.unit) ?? [];
@@ -111,7 +126,7 @@ export async function verifyRepairCandidates(input: {
     const outcome = await invokeStructured({
       llm: input.llm,
       purpose: "finding-verification",
-      system: VERIFIER_SYSTEM_PROMPT,
+      system: systemPrompt,
       user: buildVerifierUserMessage(unit, group),
       responseFormat: VERIFIER_RESPONSE_FORMAT,
       maxTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,

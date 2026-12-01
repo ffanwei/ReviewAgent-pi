@@ -4,6 +4,7 @@ import {
   PHASE_COUNT,
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
+  RECALL_PHASE_INSTRUCTIONS,
   SCAN_PHASE_INSTRUCTIONS,
   SCAN_PHASE_ORDER,
   buildPhaseInstruction,
@@ -104,4 +105,30 @@ test("repo 模式：scan 六阶段与命名序一一对应，且不带 MR 变更
     // compact / 测试文件提示都不应把 MR 指令混进 repo 模式。
     expect(buildStageInstruction(index, true, "compact", "repo")).toBe(instruction);
   });
+});
+
+test("C-13 promptMode：default 不变，recall 只改 Phase 5/6 的范围句", () => {
+  expect(RECALL_PHASE_INSTRUCTIONS).toHaveLength(PHASE_INSTRUCTIONS.length);
+  for (let index = 0; index < PHASE_COUNT; index += 1) {
+    const original = PHASE_INSTRUCTIONS[index] ?? "";
+    const recall = RECALL_PHASE_INSTRUCTIONS[index] ?? "";
+    if (index === 4 || index === 5) {
+      expect(recall).not.toBe(original);
+    } else {
+      expect(recall).toBe(original);
+    }
+  }
+  expect(buildPhaseInstruction(4, false, "default")).toBe(buildPhaseInstruction(4, false));
+  expect(buildPhaseInstruction(4, false, "recall")).toContain("允许报告任何类型");
+  expect(buildPhaseInstruction(5, false, "recall")).not.toContain("不是本次变更引入或加重");
+  expect(buildStageInstruction(4, false, "off", "diff", "recall")).toBe(
+    buildPhaseInstruction(4, false, "recall"),
+  );
+  expect(buildStageInstruction(4, false, "off", "diff", "default")).toBe(
+    buildPhaseInstruction(4, false, "default"),
+  );
+  // repo 模式不使用 MR recall 文案。
+  expect(buildStageInstruction(4, false, "off", "repo", "recall")).toBe(
+    SCAN_PHASE_INSTRUCTIONS[4],
+  );
 });

@@ -5,6 +5,7 @@
 // - 一次调用 + 至多一次解析重试（重试由 one-shot 层负责）；uncertain 不再追问；
 // - 请求失败 / 超时 / 回包不可解析 → uncertain（调用方 fail-open，保留候选）；
 // - 回包明确 pass=false 才是 reject；保护性主题由调用方决定是否 fail-open。
+import type { PromptMode } from "../shared/config-limits.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
 import { completeOneShot, extractJsonObject, type OneShotPurpose } from "../provider/one-shot-llm.js";
@@ -26,6 +27,8 @@ export interface VerifyFindingInput {
   readonly finding: Finding;
   /** 行号附近的文件片段（带行号）；null = 不可核对，直接 uncertain */
   readonly excerpt: string | null;
+  /** C-13 recall 模式：放宽证伪器的类型 / 来源判定；缺省 default。 */
+  readonly promptMode?: PromptMode;
 }
 
 export interface FindingVerificationResult {
@@ -64,6 +67,16 @@ const VERIFIER_SYSTEM_PROMPT = [
   'Reply with one JSON object only: {"pass":true|false,"reason":"short evidence-based reason"}',
 ].join("\n");
 
+export const RECALL_VERIFIER_SYSTEM_PROMPT = VERIFIER_SYSTEM_PROMPT
+  .replace(
+    "Return pass=false when the excerpt contradicts the finding, the referenced code is absent, or the described behavior is normal / already handled.",
+    "Return pass=false when the excerpt contradicts the finding, the referenced code is absent, or the described defect is already handled in the excerpt. Do not reject solely because the issue is stylistic, documentation-related, test-related, or pre-existing.",
+  )
+  .replace(
+    "Do not evaluate style preferences. Do not reward confidence or severity.",
+    "Do not reward confidence or severity.",
+  );
+
 /** 提取行号附近片段，带行号；最多 8,000 字符，避免把整文件塞进 prompt */
 export function excerptAroundLine(
   fileText: string,
@@ -93,6 +106,8 @@ export async function verifyFinding(
   if (input.excerpt === null) {
     return { status: "uncertain", reason: "excerpt unavailable (fail-open)", usage: ZERO_USAGE, requestFailed: false };
   }
+  const systemPrompt =
+    input.promptMode === "recall" ? RECALL_VERIFIER_SYSTEM_PROMPT : VERIFIER_SYSTEM_PROMPT;
   const user = [
     `File: ${input.finding.file}`,
     `Line: ${String(input.finding.line)}`,
@@ -122,8 +137,8 @@ export async function verifyFinding(
     let completion: VerifierCompletion;
     try {
       completion = complete !== undefined
-        ? await complete({ system: VERIFIER_SYSTEM_PROMPT, user: attempt === 1 ? user : retryUser, maxTokens: VERIFY_MAX_TOKENS })
-        : await defaultComplete(llm, attempt === 1 ? user : retryUser);
+        ? await complete({ system: systemPrompt, user: attempt === 1 ? user : retryUser, maxTokens: VERIFY_MAX_TOKENS })
+        : await defaultComplete(llm, attempt === 1 ? user : retryUser, systemPrompt);
     } catch {
       return { status: "uncertain", reason: "verifier request failed (fail-open)", usage, requestFailed: true };
     }
@@ -156,12 +171,16 @@ export async function verifyFinding(
   return { status: "reject", reason: parsed.reason, usage, requestFailed: false };
 }
 
-async function defaultComplete(llm: IndependentVerifierLlm, user: string): Promise<VerifierCompletion> {
+async function defaultComplete(
+  llm: IndependentVerifierLlm,
+  user: string,
+  system: string,
+): Promise<VerifierCompletion> {
   const result = await completeOneShot({
     baseUrl: llm.baseUrl,
     apiKey: llm.apiKey,
     modelId: llm.modelId,
-    system: VERIFIER_SYSTEM_PROMPT,
+    system,
     user,
     timeoutMs: llm.timeoutMs,
     ...(llm.retry !== undefined ? { retry: llm.retry } : {}),

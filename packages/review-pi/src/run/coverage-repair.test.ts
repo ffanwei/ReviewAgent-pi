@@ -9,9 +9,11 @@ import {
   extractDiffHunks,
   parseCoverageRepairReply,
   planCoverageRepairUnits,
+  RECALL_REPAIR_SYSTEM_PROMPT,
+  REPAIR_SYSTEM_PROMPT,
   repairCoverageGaps,
 } from "./coverage-repair.js";
-import { parseVerifierReply } from "./coverage-repair-verify.js";
+import { parseVerifierReply, RECALL_VERIFIER_SYSTEM_PROMPT } from "./coverage-repair-verify.js";
 
 const NO_WAIT: RetryPolicy = {
   maxAttempts: 1,
@@ -689,4 +691,15 @@ describe("repairCoverageGaps", () => {
     expect(result.ledger).toEqual(ledger);
     expect(result.audit.enabled).toBe(false);
   });
+});
+
+test("C-13 promptMode：recall 补漏提示放开类型，默认提示不变", () => {
+  expect(RECALL_REPAIR_SYSTEM_PROMPT).not.toBe(REPAIR_SYSTEM_PROMPT);
+  expect(REPAIR_SYSTEM_PROMPT).toContain("hunk 是纯格式 / 注释 / 重命名 / 等价重构");
+  expect(REPAIR_SYSTEM_PROMPT).not.toContain("允许报告任何类型");
+  expect(RECALL_REPAIR_SYSTEM_PROMPT).toContain("允许报告任何类型");
+  expect(RECALL_REPAIR_SYSTEM_PROMPT).not.toContain(
+    "hunk 是纯格式 / 注释 / 重命名 / 等价重构",
+  );
+  expect(RECALL_VERIFIER_SYSTEM_PROMPT).toContain("不因为问题类型");
 });

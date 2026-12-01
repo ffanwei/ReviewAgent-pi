@@ -583,6 +583,11 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
     "codeintel.excludeGlobs": config.codeintel.excludeGlobs,
   };
   for (const [group, entries] of Object.entries(config.limits)) {
+    if (typeof entries === "string") {
+      // 标量 limits 键（如 limits.promptMode）直接作为叶子，不能按对象展开。
+      values[`limits.${group}`] = entries;
+      continue;
+    }
     if (group === "coverage") {
       values["limits.coverage.repair.enabled"] = config.limits.coverage.repair.enabled;
       values["limits.coverage.repair.maxRequests"] = config.limits.coverage.repair.maxRequests;
@@ -870,6 +875,9 @@ ${excludeGlobLines}
   // 资源与行为护栏：轮次、超时、重试、并发、过滤阈值、MR 边界、分片、解压与截断。
   // 全部可调；取值超出允许范围会在装载期 fail fast。
   "limits": {
+    // 提示词模式（C-13）：default = 现有产品提示词，逐字节不变；
+    // recall = 放宽 MR 的「引入/加重」与类型禁令，召回优先（precision 会下降）。
+    "promptMode": "default",
     // 检视轮次（ADR-0046）：一轮 = 六阶段完整一遍（约 6 次模型请求）。
     // 最后一轮强制 complete：模型说「还要再审」也不再开新轮，本轮产出即最终结果；
     // 轮次上限是成本线，不是失败（不产生截断）。范围 1–20。

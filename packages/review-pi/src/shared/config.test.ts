@@ -1501,3 +1501,21 @@ describe("loadConfig：limits.thinking（ADR-0131）", () => {
     ).toThrow(/limits\.thinking\.off\.glm/);
   });
 });
+
+describe("limits.promptMode（C-13）", () => {
+  test("缺省 default；显式 recall 生效；非法值拒绝", () => {
+    expect(loadConfig({ configPath: writeConfig(minimalConfig()) }).config.limits.promptMode).toBe(
+      "default",
+    );
+    expect(
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"promptMode":"recall"}`)),
+      }).config.limits.promptMode,
+    ).toBe("recall");
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"promptMode":"aggressive"}`)),
+      }),
+    ).toThrow(/limits\.promptMode/);
+  });
+});

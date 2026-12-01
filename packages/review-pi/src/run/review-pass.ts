@@ -54,7 +54,7 @@ import {
   closeCoverage,
   truncatedRangesFromShardRecords,
 } from "./coverage-ledger.js";
-import { SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT } from "../loop/system-prompt.js";
+import { SCAN_SYSTEM_PROMPT, systemPromptFor } from "../loop/system-prompt.js";
 import { repairFilePaths } from "../finding/path-repair.js";
 import { repairCoverageGaps } from "./coverage-repair.js";
 import { createDetachedUsageScope, summarizeUsage, type UsageScope } from "../observability/usage-ledger.js";
@@ -315,7 +315,10 @@ async function executeReviewPass(
 ): Promise<ReviewPassResult> {
   // Zone A 按输入语义二选一：MR 缺省仍是 SYSTEM_PROMPT（逐字节不变）；
   // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
-  const systemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  const systemPrompt =
+    input.reviewMode === "repo"
+      ? SCAN_SYSTEM_PROMPT
+      : systemPromptFor(input.runtime.limits.promptMode);
   // Skill 包识别（确定性）：只在本次 diff 命中 skill 根时追加清单；
   // 未命中 = undefined，初始消息、阶段消息与位置门都与全代码路径逐字节一致。
   const skillReview = detectSkillReview(input.diff, input.repoPath);
@@ -500,6 +503,7 @@ async function executeReviewPass(
           ledger: mainCoverage,
           findings: outcomeFindings,
           limits: repairLimits,
+          promptMode: input.runtime.limits.promptMode,
           thinking: input.runtime.limits.thinking,
           genericReview: input.runtime.limits.genericReview,
           ...(scope !== undefined ? { scope } : {}),

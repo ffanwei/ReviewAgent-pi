@@ -1205,6 +1205,7 @@ ${raw}`,
       runtime.limits.testFiles.skip,
       runtime.limits.loop.stageCompression,
       inputs.reviewMode,
+      runtime.limits.promptMode,
     );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]

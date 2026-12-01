@@ -252,6 +252,13 @@ export type ThinkingCategory = (typeof THINKING_CATEGORIES)[number];
 export type ThinkingMode = "on" | "off";
 
 /**
+ * 提示词模式（C-12/C-13）：
+ * - `default`：现有产品提示词，逐字节不变；
+ * - `recall`：放宽 MR 的类型 / 来源禁令，召回优先；仅通过显式配置启用。
+ */
+export type PromptMode = "default" | "recall";
+
+/**
  * 按调用类别控制思维链（ADR-0131）。
  *
  * - `categories[cat] = "off"` 时，该类别命中 `off` 映射的模型前缀会携带
@@ -352,6 +359,7 @@ export interface GenericReviewLimits {
 }
 
 export interface Limits {
+  readonly promptMode: PromptMode;
   readonly loop: LoopLimits;
   readonly timeouts: TimeoutLimits;
   readonly retry: RetryLimits;
@@ -374,6 +382,7 @@ export interface Limits {
 }
 
 export const DEFAULT_LIMITS: Limits = {
+  promptMode: "default",
   loop: { maxRounds: 3, phase5Sweep: false, stageCompression: "off" },
   timeouts: {
     skillPassMs: 1_200_000,
@@ -483,7 +492,7 @@ export const DEFAULT_LIMITS: Limits = {
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
+const LIMITS_KEYS = ["promptMode", "loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -568,6 +577,16 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   }
   const limits = asObject(raw, "limits", warnings);
   assertKnownKeys(limits, LIMITS_KEYS, "limits", warnings);
+
+  const promptMode = limits.promptMode;
+  if (
+    promptMode !== undefined &&
+    promptMode !== "default" &&
+    promptMode !== "recall"
+  ) {
+    throw new Error('limits.promptMode must be "default" or "recall"');
+  }
+  const resolvedPromptMode: PromptMode = promptMode ?? DEFAULT_LIMITS.promptMode;
 
   const loopObj = optionalObject(limits.loop, "limits.loop", warnings);
   assertKnownKeys(loopObj, LOOP_KEYS, "limits.loop", warnings);
@@ -1067,7 +1086,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+  return { promptMode: resolvedPromptMode, loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
 }
 
 /** 历史意见失效检查配置：statuses 枚举校验（INVALIDATED 恒非法）+ 裁决开关 */

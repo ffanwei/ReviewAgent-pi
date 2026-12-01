@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { PHASE_ORDER } from "../loop/phases.js";
-import { SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT } from "./system-prompt.js";
+import { RECALL_SYSTEM_PROMPT, SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "./system-prompt.js";
 
 // Zone A 系统提示：不再对 DSH 审计真源逐字节对照（ADR-0038）。
 //
@@ -53,4 +53,15 @@ test("SCAN_SYSTEM_PROMPT：既有仓库语义，不复用 MR 的变更措辞", (
   ]) {
     expect(SCAN_SYSTEM_PROMPT).toContain(field);
   }
+});
+
+test("C-13 promptMode：default 逐字节不变，recall 只替换范围句", () => {
+  expect(systemPromptFor()).toBe(SYSTEM_PROMPT);
+  expect(systemPromptFor("default")).toBe(SYSTEM_PROMPT);
+  expect(RECALL_SYSTEM_PROMPT).not.toBe(SYSTEM_PROMPT);
+  expect(SYSTEM_PROMPT).toContain("由本次变更引入或加重");
+  expect(SYSTEM_PROMPT).toContain("不要报测试缺失");
+  expect(RECALL_SYSTEM_PROMPT).toContain("允许报告任何类型");
+  expect(RECALL_SYSTEM_PROMPT).not.toContain("由本次变更引入或加重");
+  expect(systemPromptFor("recall")).toBe(RECALL_SYSTEM_PROMPT);
 });
