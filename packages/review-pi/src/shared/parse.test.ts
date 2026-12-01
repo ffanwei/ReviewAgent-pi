@@ -24,6 +24,34 @@ test("parseCandidatesReply 提取 candidates 数组", () => {
   expect(out.note).toBeUndefined();
 });
 
+test("parseCandidatesReply 检测重复键折叠：原文 4 个 id、解析 1 条 → duplicate-key", () => {
+  const collapsed =
+    '{"candidates":[{"id":"F001","title":"a","id":"F002","title":"b","id":"F003","title":"c","id":"F004","title":"d"}]}';
+  const out = parseCandidatesReply(collapsed);
+  expect(out.candidates).toEqual([]);
+  expect(out.failure).toBe("duplicate-key");
+  expect(out.note).toContain("4 个 id");
+  expect(out.note).toContain("1 条");
+});
+
+test("parseCandidatesReply 只统计最后一个 candidates 块，示例块不误判", () => {
+  const text =
+    '示例：{"candidates":[{"id":"EXAMPLE"}]}。结果：{"candidates":[{"id":"F001"},{"id":"F002"}]}';
+  const out = parseCandidatesReply(text);
+  expect(out.candidates).toEqual([{ id: "F001" }, { id: "F002" }]);
+  expect(out.failure).toBeUndefined();
+});
+
+test("parseCandidatesReply 不把 evidence 字符串里的 \\\"id\\\": 计入重复键", () => {
+  const out = parseCandidatesReply(
+    '{"candidates":[{"id":"F001","evidence":["原文包含 \\\"id\\\": 字段的说明"]}]}',
+  );
+  expect(out.candidates).toEqual([
+    { id: "F001", evidence: ['原文包含 "id": 字段的说明'] },
+  ]);
+  expect(out.failure).toBeUndefined();
+});
+
 test("parseCandidatesReply 容错：非 JSON / 缺 candidates 数组 → 空结果 + 留痕", () => {
   const notJson = parseCandidatesReply("garbage");
   expect(notJson.candidates).toEqual([]);
@@ -55,6 +83,26 @@ test("parseVerificationReply 的 complete 仅在严格 false 时请求下一轮�
   expect(parseVerificationReply('{"verdicts":[],"complete":"true"}').complete).toBe(true);
   expect(parseVerificationReply('{"verdicts":[],"complete":"false"}').complete).toBe(true);
   expect(parseVerificationReply('{"verdicts":[],"complete":null}').complete).toBe(true);
+});
+
+test("parseVerificationReply 检测重复键折叠：原文 3 个 id、解析 1 条 → duplicate-key", () => {
+  const collapsed =
+    '{"verdicts":[{"id":"F001","pass":true,"id":"F002","pass":false,"id":"F003","pass":true}],"complete":true}';
+  const out = parseVerificationReply(collapsed);
+  expect(out.verdicts.size).toBe(0);
+  expect(out.complete).toBe(false);
+  expect(out.failure).toBe("duplicate-key");
+  expect(out.note).toContain("3 个 id");
+  expect(out.note).toContain("1 条");
+});
+
+test("parseVerificationReply 只统计最后一个 verdicts 块，示例块不误判", () => {
+  const text =
+    '示例：{"verdicts":[{"id":"F001","pass":true},{"id":"F002","pass":true}]}。' +
+    '结果：{"verdicts":[{"id":"F001","pass":true}],"complete":true}';
+  const out = parseVerificationReply(text);
+  expect(out.verdicts.size).toBe(1);
+  expect(out.failure).toBeUndefined();
 });
 
 test("parseVerificationReply 跳过畸形 verdict 条目并留痕", () => {

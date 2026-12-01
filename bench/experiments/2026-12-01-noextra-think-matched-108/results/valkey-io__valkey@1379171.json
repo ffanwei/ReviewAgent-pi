@@ -1,0 +1,85 @@
+{
+  "instance_id": "valkey-io__valkey@1379171",
+  "repo": "valkey-io/valkey",
+  "base_commit": "b5c7743971df5476acbdbbbd3b378496e885e1e4",
+  "head_commit": "1379171021c18b009fa02c42088e82caf0e33203",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 282.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "src/valkey-benchmark.c",
+      "line": 833,
+      "summary": "用全局 config.rdma 判断写调度，TCP/UNIX 连接会被当成 RDMA 而卡住",
+      "failure_scenario": "新增分支用全局开关 config.rdma 决定“直接同步调用 writeHandler”，但并非所有客户端都是 RDMA 连接：集群模式下每个节点客户端仍用 TCP（createClient 里只有非集群客户端才把 rdma 设为 config.rdma），指定 -s 时走 UNIX socket。这些客户端不会再注册 AE_WRITABLE，而 writeHandler 遇到只写出一部分数据时只累加 c->written 就返回、等着下一次可写事件续写，于是剩余请求永远不会发出，压测既跑不完也不报错。resetClient 里同样的判断带来同样后果。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "RELIABILITY-IO-001"
+    },
+    {
+      "file": "src/valkey-cli.c",
+      "line": 2836,
+      "summary": "--rdma 没和 --tls 互斥，会在 RDMA 的事件 fd 上做 TLS 握手",
+      "failure_scenario": "解析 `--rdma` 时只调用 valkeyInitiateRdma() 并把 config.rdma 置 1，没有检查用户是否同时传了 `--tls`。连接建立后 cliConnect 仍会照常执行 TLS 握手：cliSecureConnection 最终调用 valkeyInitiateTLS，而它会对 c->fd 做 SSL_set_fd。RDMA 连接把 c->fd 设成 ibverbs completion channel 的文件描述符，不是 socket，握手只会卡住或报一个看不懂的错误。valkey-benchmark.c 的 `--rdma` 分支有同样的缺口。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "ROBUSTNESS-002"
+    },
+    {
+      "file": "src/Makefile",
+      "line": 344,
+      "summary": "FINAL_LIBS 里 $(RDMA_LIBS) 被追加了两次",
+      "failure_scenario": "第 343 行原本已经执行 `FINAL_LIBS += $(RDMA_LIBS)`，新增的第 344 行又写了一次 `$(RDMA_LIBS)`，导致所有链接行里 `-lrdmacm -libverbs` 出现两遍。链接一般仍能成功，但这样会让后来维护的人以为两处缺一不可，改动时容易漏掉其中一处。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.82,
+      "rule": "MAINTAINABILITY-BUILD-001"
+    },
+    {
+      "file": "src/cli_common.c",
+      "line": 435,
+      "summary": "启用 rdma 但未编译 USE_RDMA 时 options 未初始化，连接目标为空",
+      "failure_scenario": "valkeyConnectWrapper 新增 rdma 参数；当 rdma 为真但编译时未定义 USE_RDMA 时，if 分支内部为空，VALKEY_OPTIONS_SET_RDMA 未被调用，options 保持 {0}，既没有设置 RDMA 也没有设置 TCP 地址/端口，后续用该 options 建连会使用空地址或无效配置，导致连接失败或行为异常（应当回退到 TCP 或明确报错）。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "条件分支中受 #ifdef 保护的代码在宏未定义时为空，且无 else 兜底，使 rdma 为真路径未设置任何连接选项"
+    },
+    {
+      "file": "src/valkey-benchmark.c",
+      "line": 1832,
+      "summary": "集群模式取节点 CONFIG 时 rdma 参数硬编码 0，与主连接 RDMA 配置不一致",
+      "failure_scenario": "Hunk 16 中集群分支对每个节点调用 getServerConfig 时第四个参数固定传 0，而 Hunk 17 非集群分支传的是 config.rdma。当用户以 --rdma 走集群模式时，节点配置获取会按非 RDMA 方式连接，可能取不到 CONFIG 或连接失败，导致 cluster 相关配置缺失、benchmark 行为与预期不符。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "同一功能在不同分支的调用参数应保持一致，集群分支应使用 config.rdma 而非硬编码 0"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\valkey-io__valkey\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\valkey-io__valkey@1379171.diff\n  caseId              valkey-io__valkey@1379171\n  --issue             (未传)\n  --taskId            valkey-io__valkey@1379171\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 20 / not-reached 15（no-signal=12 budget=3）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 22/34 / 新候选 2 / no-issue 20 / 预算跳过 3 / 验证拒绝 2\n✓ 完成 · 耗时 280.7s · 模型调用 27 次 · token 输入 43,656（未命中） · 输出 37,085 · 缓存命中 1,143,552（96.3%） · 工具 45 次（主会话 45 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0197\n[time] 阶段耗时 | 总墙钟 281.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.3%)\n[time] 阶段 | 六阶段审计 251.0s (89.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 29.9s (10.6%)\n[time] 审计明细 | P1 29.4s (11.7%) | P2 5.6s (2.2%) | P3 7.7s (3.1%) | P4 149.7s (59.6%) | P5 50.5s (20.1%) | P6 8.1s (3.2%)\n[usage] 任务总计 | 模型调用 38 次（Agent 27 + 一次性 11） | token 输入 56,526（未命中） | 输出 40,737 | 缓存命中 1,147,904（95.3%） | $0.0225\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 6,853 / 输出 3,317 / 缓存 4,352） | 独立证伪 3 次（输入 6,017 / 输出 335 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\valkey-io__valkey@1379171\\audit\\20261201_063551_977.json",
+  "token_usage": {
+    "input_tokens": 56526,
+    "output_tokens": 40737,
+    "cache_read_input_tokens": 1147904
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 43656,
+      "output_tokens": 37085,
+      "cache_read_input_tokens": 1143552
+    },
+    "coverage_repair": {
+      "input_tokens": 12870,
+      "output_tokens": 3652,
+      "cache_read_input_tokens": 4352
+    }
+  }
+}

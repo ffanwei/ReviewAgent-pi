@@ -1,0 +1,55 @@
+{
+  "instance_id": "comfyanonymous__ComfyUI@b55c224",
+  "repo": "comfyanonymous/ComfyUI",
+  "base_commit": "832e3f5ca3c357e527fdf811502357bd2798425e",
+  "head_commit": "b55c2247654476fbc744e572ba7a834fd9378745",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 131.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "comfy/clip_model.py",
+      "line": 108,
+      "summary": "DirectML 分支的 causal_mask 没有填充，拿到的是未初始化内存",
+      "failure_scenario": "在 DirectML 模式下，代码只用 torch.empty 申请内存并调用 triu_(1) 把左下三角置零，但右上三角从未写入任何值，保留的是堆上残留数据。这个 mask 随后被加到注意力分数上做 softmax，于是 CLIP 文本编码器的注意力权重会由随机值决定。如果残留数据恰好是 0，则等于完全取消了因果掩码；如果是很大的正数或 NaN，输出会直接跑飞或整段变 NaN。实际表现是 --directml 用户在同样的提示词下得到随机、每台机器不一样的文本编码结果。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.78,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "comfy/clip_model.py",
+      "line": 110,
+      "summary": "把掩码填充值从 -finfo.max 改成 -inf，对所有后端生效且去掉了有限下界保护",
+      "failure_scenario": "非 DirectML 分支的填充值由 -torch.finfo(x.dtype).max 换成 float(\"-inf\")，这条路径在 CUDA/CPU/MPS 上都走，是本 MR 顺带引入的全局数值变更，与 DirectML 兼容性无关。同函数第 105 行对 padding mask 仍然用 -finfo.max 建立有限下界，两处掩码的数值语义因此不一致。一旦某一行（某个 token 对所有 key 都被掩掉）在因果掩码与 padding mask 叠加后全部变成 -inf，softmax 的分母为 0，会得到 NaN 而不是原先那种「权重全 0 / 均匀」的可控结果；同时 -inf 还会被当作 attn_bias 传给 xformers、sage、SDPA 等不同注意力实现，这些实现对待 -inf 的健壮性并不一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "RELIABILITY-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\comfyanonymous__ComfyUI\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\comfyanonymous__ComfyUI@b55c224.diff\n  caseId              comfyanonymous__ComfyUI@b55c224\n  --issue             (未传)\n  --taskId            comfyanonymous__ComfyUI@b55c224\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 1 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 1/2 / 新候选 0 / no-issue 1 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 129.1s · 模型调用 19 次 · token 输入 18,082（未命中） · 输出 17,103 · 缓存命中 332,288（94.8%） · 工具 21 次（主会话 21 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0083\n[time] 阶段耗时 | 总墙钟 129.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.5%)\n[time] 阶段 | 六阶段审计 123.9s (95.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 5.3s (4.1%)\n[time] 审计明细 | P1 23.9s (19.3%) | P2 5.4s (4.4%) | P3 5.8s (4.7%) | P4 65.9s (53.2%) | P5 18.1s (14.7%) | P6 4.7s (3.8%)\n[usage] 任务总计 | 模型调用 22 次（Agent 19 + 一次性 3） | token 输入 20,687（未命中） | 输出 17,575 | 缓存命中 332,288（94.1%） | $0.0087\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 1,682 / 输出 399 / 缓存 0） | 独立证伪 1 次（输入 923 / 输出 73 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\comfyanonymous__ComfyUI@b55c224\\audit\\20261201_051556_855.json",
+  "token_usage": {
+    "input_tokens": 20687,
+    "output_tokens": 17575,
+    "cache_read_input_tokens": 332288
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18082,
+      "output_tokens": 17103,
+      "cache_read_input_tokens": 332288
+    },
+    "coverage_repair": {
+      "input_tokens": 2605,
+      "output_tokens": 472,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

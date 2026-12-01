@@ -1,0 +1,145 @@
+{
+  "instance_id": "comfyanonymous__ComfyUI@4dcd698",
+  "repo": "comfyanonymous/ComfyUI",
+  "base_commit": "c7b25784b141a298d8ee5f0d830a29da6e8a3d54",
+  "head_commit": "4dcd698e489da69294ee01de0350a9a02e3e4b41",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 288.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 11,
+  "review_output": [
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 403,
+      "summary": "选任意普通 LoRA 继续训练时，`int()` 解析文件名失败直接崩溃",
+      "failure_scenario": "existing_steps 是从 LoRA 文件名里反向解析出来的：先按 \"_steps_\" 切分，再取最后一段转 int。但 existing_lora 的下拉候选来自 folder_paths.get_filename_list(\"loras\")，也就是 models/loras 下所有 LoRA，绝大多数文件名里没有 \"_steps_\"。用户随便选一个自己以前下载的 LoRA（如 myLora.safetensors），就会执行 int(\"myLora.safetensors\") 并抛 ValueError，训练节点直接失败。只有本节点自己保存出来的 \"xxx_10_steps_20250225_203716_lora.safetensors\" 才能通过。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 346,
+      "summary": "lora_dtype 默认值写成 \"bf32\"，走默认值时训练开始时就会报错",
+      "failure_scenario": "lora_dtype 的可选项只有 \"bf16\" 和 \"fp32\"，默认值却写成 \"bf32\"（应是 bf16 的笔误）。这个字符串随后交给 node_helpers.string_to_torch_dtype，而该函数只认 fp32/fp16/bf16，其余输入都会隐式返回 None。拿到 None 后代码会执行 train_adapter.to(None) 和 lora_sd[param].to(None)，torch 的 to() 不接受 None，会抛 TypeError，训练节点在搭好模型后立刻失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 51,
+      "summary": "loss 计算异常被吞掉后继续用未赋值的 loss，真实错误变成 UnboundLocalError",
+      "failure_scenario": "try 里只写了 loss = self.loss_fn(...)，except RuntimeError 里只是打一条日志，之后无条件执行 loss.backward()。只要 loss_fn 抛了 RuntimeError（无论是代码想提示的 inference 模式，还是别的 RuntimeError），loss 这个名字根本没被赋值，backward 处会抛 UnboundLocalError，把原始错误信息完全覆盖掉，用户看到的是一条与训练无关的报错。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "ERROR-HANDLING-001"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 382,
+      "summary": "训练集只在开始前随机抽一批，之后每个 step 都用同一批图",
+      "failure_scenario": "indices = torch.randperm(num_images)[:batch_size] 和 batch_tensor = image[indices] 都在训练循环外面算一次，然后 encoded 被循环里每一步的 ss.sample(... {\"samples\": encoded.clone()}) 反复使用。结果是 steps 个 step 全在同一小批图上做梯度更新，batch_size 只是决定“只用几张图”，没有起到“每步换一批数据”的作用，训练容易过拟合这几张图，数据集多大都没意义。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "comfy/weight_adapter/lora.py",
+      "line": 35,
+      "summary": "继续训练 LoCon（带 lora_mid）的 LoRA 时，把张量当成通道数，构造 Conv 直接报错",
+      "failure_scenario": "mid 不是 None 时（即已有 LoRA 含 lora_mid 权重，locon 格式），代码用 layer(mid, rank, bias=False) 构造卷积/线性层。mid 是一个权重张量，而 Conv1d/Conv2d/Conv3d/Linear 的第一个位置参数必须是整数通道数，torch 在构造 weight 时会拿张量参与 shape 计算，抛 TypeError。也就是说“加载已有 locon LoRA 继续训练”这条路（to_train 走到 LoraDiff）根本走不通。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-004"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 638,
+      "summary": "loss 曲线归一化时除以 (max-min)，loss 不变或只训练 1 步就崩溃",
+      "failure_scenario": "LossGraphNode 用 (l - min_loss) / (max_loss - min_loss) 做归一化。steps 的最小值是 1，此时 loss 只有一个值，max_loss == min_loss，列表推导里直接抛 ZeroDivisionError；训练中 loss 恰好全程不变（例如学习率极小、更新没生效、或者 batch 只有同一张图）也会触发同样的崩溃。loss 为空时 min()/max() 还会先抛 ValueError。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-005"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 599,
+      "summary": "SaveLoRA 用相对路径 \"models/loras/\" 写文件，不走 folder_paths，容易写错位置或报错",
+      "failure_scenario": "保存时路径被硬编码成 \"models/loras/{prefix}_{date}_lora.safetensors\"，是相对当前工作目录的路径，既没通过 folder_paths.get_folder_paths(\"loras\") 取真实 LoRA 目录（用户配置了 extra_model_paths 或多 LoRA 目录时不生效），也没有 os.makedirs 保证目录存在。而同一个节点集的加载侧用的是 folder_paths.get_full_path_or_raise(\"loras\", ...)。结果可能是：文件写到 ComfyUI 根目录下的 models/loras（若不是工作目录则根本不存在，save_file 抛 FileNotFoundError），或写到了用户 LoRA 下拉列表里看不到的地方。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "RESOURCE-001"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 111,
+      "summary": "resize_method 选 \"Pad\" 时实际做的是拉伸，和 \"Stretch\" 分支一模一样",
+      "failure_scenario": "resize_method 提供 None/Stretch/Crop/Pad 四个选项，但 Pad 分支调用的和 Stretch 完全相同，都是 img.resize((w, h), LANCZOS)。用户选 Pad 以为会保持长宽比并补边，实际得到的是被压扁/拉长的图，训练数据在无提示的情况下变形。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-006"
+    },
+    {
+      "file": "comfy_extras/nodes_train.py",
+      "line": 163,
+      "summary": "LoadImageSetNode 参数名与输入项不一致且没注册，一旦启用就会 TypeError",
+      "failure_scenario": "LoadImageSetNode 的输入项叫 images，但 FUNCTION 指向的 load_images 形参叫 input_files。ComfyUI 是按名称把输入作为关键字参数传给 FUNCTION 的，名字对不上就会抛 unexpected keyword argument。同时这个类没有出现在 NODE_CLASS_MAPPINGS 里，等于一个写好了却用不上、启用就报错的死代码。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "MAINTAINABILITY-001"
+    },
+    {
+      "file": "comfy/weight_adapter/lora.py",
+      "line": 18,
+      "summary": "继续训练已有的 DoRA / reshape 型 LoRA 时，dora_scale 与 reshape 被静默丢弃",
+      "failure_scenario": "LoraDiff.__init__ 把 weights 解包成了 mat1, mat2, alpha, mid, dora_scale, reshape，但后面既没有用到 dora_scale 也没有用到 reshape：__call__ 只是 w + scale * diff.reshape(w.shape)。也就是说在已有 LoRA 上继续训练（to_train）时，DoRA 的权重分解和 reshape_weight 的重排信息全部丢失：训练时的等效权重与原始 LoRA 不一致，导出的 lora_sd 里也不会出现 xxx.dora_scale / xxx.reshape_weight，重新加载时形状或语义可能与原文件不同。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-007"
+    },
+    {
+      "file": "tests-unit/folder_paths_test/misc_test.py",
+      "line": 37,
+      "summary": "测试篡改全局输入目录且不还原，污染后续测试",
+      "failure_scenario": "mock_folder_structure fixture 在 module 作用域内调用 set_input_directory(temp_dir) 修改了 folder_paths 的全局输入目录，但 yield 结束后没有恢复原值；TemporaryDirectory 退出时目录被删除，而全局输入目录仍指向已删除路径，后续依赖该全局状态的测试会读到失效目录。另外该 fixture 是 module 级、其余两个测试又各自 set_input_directory，测试间全局状态相互耦合，执行顺序不同结果可能不同。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.6,
+      "rule": "测试 fixture 修改全局状态后应恢复原值，避免测试间相互污染"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\comfyanonymous__ComfyUI\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\comfyanonymous__ComfyUI@4dcd698.diff\n  caseId              comfyanonymous__ComfyUI@4dcd698\n  --issue             (未传)\n  --taskId            comfyanonymous__ComfyUI@4dcd698\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 7 / not-reached 10（no-signal=1 budget=9）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 8/9 / 新候选 1 / no-issue 7 / 预算跳过 9 / 验证拒绝 1\n✓ 完成 · 耗时 286.5s · 模型调用 24 次 · token 输入 46,664（未命中） · 输出 41,102 · 缓存命中 1,054,208（95.8%） · 工具 37 次（主会话 37 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0210\n[time] 阶段耗时 | 总墙钟 287.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.2%)\n[time] 阶段 | 六阶段审计 267.9s (93.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 19.1s (6.6%)\n[time] 审计明细 | P1 11.9s (4.4%) | P2 3.4s (1.3%) | P3 15.4s (5.8%) | P4 195.2s (72.9%) | P5 33.1s (12.4%) | P6 8.8s (3.3%)\n[usage] 任务总计 | 模型调用 34 次（Agent 24 + 一次性 10） | token 输入 55,603（未命中） | 输出 42,986 | 缓存命中 1,055,616（95.0%） | $0.0228\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 6,822 / 输出 1,718 / 缓存 1,024） | 独立证伪 2 次（输入 2,117 / 输出 166 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\comfyanonymous__ComfyUI@4dcd698\\audit\\20261201_051807_897.json",
+  "token_usage": {
+    "input_tokens": 55603,
+    "output_tokens": 42986,
+    "cache_read_input_tokens": 1055616
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 46664,
+      "output_tokens": 41102,
+      "cache_read_input_tokens": 1054208
+    },
+    "coverage_repair": {
+      "input_tokens": 8939,
+      "output_tokens": 1884,
+      "cache_read_input_tokens": 1408
+    }
+  }
+}

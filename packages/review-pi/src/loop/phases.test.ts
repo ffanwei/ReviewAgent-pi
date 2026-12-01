@@ -4,6 +4,8 @@ import {
   PHASE_COUNT,
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
+  SCAN_PHASE_INSTRUCTIONS,
+  SCAN_PHASE_ORDER,
   buildPhaseInstruction,
   buildStageInstruction,
 } from "./phases.js";
@@ -29,6 +31,30 @@ test("每条指令以 `Phase N of 6 - <name>.` 起头", () => {
 test("每条指令都要求以单个 JSON 对象回复（ADR-0090 中文措辞）", () => {
   for (const instruction of PHASE_INSTRUCTIONS) {
     expect(instruction).toContain("只回一个 JSON 对象：");
+  }
+});
+
+test("Phase 5（MR / repo）都要求 tips 用简单直白的中文（ADR-0127）", () => {
+  for (const instruction of [
+    PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+    SCAN_PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+  ]) {
+    expect(instruction).toContain("用简单直白的中文");
+    expect(instruction).toContain("先一句话说清");
+    expect(instruction).toContain("不堆术语");
+    expect(instruction).toContain("关键证据不能省");
+    expect(instruction).toContain("可复核的最小失败路径");
+  }
+});
+
+test("Phase 5 示例演示两条候选的数组边界", () => {
+  for (const instruction of [
+    PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+    SCAN_PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+  ]) {
+    expect(instruction).toContain("两条候选");
+    expect(instruction).toContain('},{"id":"F002"');
+    expect(instruction).toContain("每个对象只出现一次 id");
   }
 });
 
@@ -63,4 +89,19 @@ test("compact：Phase 1 合并风险分级、Phase 3 允许空 neededContext，�
       expect(compact).toBe(buildPhaseInstruction(index, false));
     }
   }
+});
+
+test("repo 模式：scan 六阶段与命名序一一对应，且不带 MR 变更语义", () => {
+  expect(SCAN_PHASE_INSTRUCTIONS).toHaveLength(6);
+  expect(SCAN_PHASE_ORDER).toHaveLength(6);
+  SCAN_PHASE_INSTRUCTIONS.forEach((instruction, index) => {
+    expect(instruction.startsWith(`Phase ${index + 1} of 6 - ${SCAN_PHASE_ORDER[index]}.`)).toBe(
+      true,
+    );
+    expect(instruction).toContain("只回一个 JSON 对象：");
+    expect(instruction).not.toContain("本次 diff");
+    expect(instruction).not.toContain("本次变更引入");
+    // compact / 测试文件提示都不应把 MR 指令混进 repo 模式。
+    expect(buildStageInstruction(index, true, "compact", "repo")).toBe(instruction);
+  });
 });

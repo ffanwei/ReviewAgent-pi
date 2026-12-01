@@ -1,0 +1,65 @@
+{
+  "instance_id": "libsdl-org__SDL@1526727",
+  "repo": "libsdl-org/SDL",
+  "base_commit": "71303b41bf89c4bb68dbe1bed12fd2ee1dc0dd41",
+  "head_commit": "15267271865f73c996719238425f1604fc2fa205",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 135.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "src/joystick/hidapi/SDL_hidapi_8bitdo.c",
+      "line": 259,
+      "summary": "白名单新增的 0x04 对所有 8BitDo 设备生效，可能把不同布局的报文当成状态报文解析",
+      "failure_scenario": "HandleStatePacket 的入口检查被放宽为接受 report id 0x04，但这个检查没有按产品区分。原本就支持的 Ultimate2 Wireless（0x6012）如果发出 0x04 报文，也会被当作 0x03 的布局解析，从固定的 data[1]、data[8]、data[14] 等偏移读出按键、摇杆和电量，把错误的状态上报给游戏。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "PROTOCOL-001"
+    },
+    {
+      "file": "src/joystick/hidapi/SDL_hidapi_8bitdo.c",
+      "line": 151,
+      "summary": "新设备被标为支持传感器和电量，但没有校验报文长度，短报文会读到未清零的栈内存",
+      "failure_scenario": "新分支探测成功后直接把 sensors_supported/powerstate_supported 置为 true，可 HandleStatePacket 里没有任何最小长度判断就读取 data[14]（电量）和 data[15..26]（IMU），而这些偏移来自 Ultimate2 的 34 字节报告。UpdateDevice 的 data 是未清零的栈缓冲，size 只在函数末尾的 memcpy 里用到。只要新设备的 0x04 报文短于 27 字节，用户就会看到电量乱跳、陀螺仪和加速度是随机值。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "BUFFER-001"
+    },
+    {
+      "file": "src/joystick/hidapi/SDL_hidapi_8bitdo.c",
+      "line": 150,
+      "summary": "只用 size > 0 判定支持振动和传感器，探测失败时功能静默消失且没有回退",
+      "failure_scenario": "feature report 0x06 只要返回任意正长度，就把振动、电量、传感器三个能力位全部置 true；仓库里 PS5 的同类探测会校验返回长度（例如 size == 48）。如果 backend 返回的是被截断的短包或回显，GetJoystickCapabilities 会宣称支持 RUMBLE，之后每次 SDL_RumbleJoystick 都发 0x05 包却没有效果。反过来探测失败（例如蓝牙变体不支持读该 feature report）时只打一条 debug 日志，用户的振动、电量和体感全部消失，也没有任何回退。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "ERRORHANDLING-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\libsdl-org__SDL\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\libsdl-org__SDL@1526727.diff\n  caseId              libsdl-org__SDL@1526727\n  --issue             (未传)\n  --taskId            libsdl-org__SDL@1526727\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 2 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 2/3 / 新候选 0 / no-issue 2 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 133.8s · 模型调用 14 次 · token 输入 19,996（未命中） · 输出 16,996 · 缓存命中 247,808（92.5%） · 工具 16 次（主会话 16 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0083\n[time] 阶段耗时 | 总墙钟 134.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 125.6s (93.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 8.3s (6.2%)\n[time] 审计明细 | P1 2.7s (2.2%) | P2 2.3s (1.9%) | P3 5.0s (4.0%) | P4 83.0s (66.2%) | P5 27.2s (21.7%) | P6 5.2s (4.2%)\n[usage] 任务总计 | 模型调用 18 次（Agent 14 + 一次性 4） | token 输入 24,207（未命中） | 输出 17,812 | 缓存命中 247,808（91.1%） | $0.0091\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 3,039 / 输出 735 / 缓存 0） | 独立证伪 1 次（输入 1,172 / 输出 81 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\libsdl-org__SDL@1526727\\audit\\20261201_052726_947.json",
+  "token_usage": {
+    "input_tokens": 24207,
+    "output_tokens": 17812,
+    "cache_read_input_tokens": 247808
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 19996,
+      "output_tokens": 16996,
+      "cache_read_input_tokens": 247808
+    },
+    "coverage_repair": {
+      "input_tokens": 4211,
+      "output_tokens": 816,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

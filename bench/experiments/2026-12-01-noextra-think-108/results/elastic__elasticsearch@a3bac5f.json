@@ -1,0 +1,65 @@
+{
+  "instance_id": "elastic__elasticsearch@a3bac5f",
+  "repo": "elastic/elasticsearch",
+  "base_commit": "4ac8d55ff7c5612413e4a45e14a2b39f3e85f3a9",
+  "head_commit": "a3bac5f2d4020183019a47d8d64c08123f7ec25d",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 122.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "x-pack/qa/repository-old-versions-compatibility/src/javaRestTest/java/org/elasticsearch/oldrepos/TestSnapshotCases.java",
+      "line": 20,
+      "summary": "ES_VERSION_6 常量被写成 \"5\"，所有 v6 用例实际加载的是 v5 快照",
+      "failure_scenario": "TestSnapshotCases 里 ES_VERSION_6 的值是 \"5\"，ES_VERSION_6_STANDARD_TOKEN_FILTER 的值是 \"5_custom_analyzer\"，明显是从 v5 的两个常量复制后忘记改值。copySnapshotFromResources 用 \"snapshot_v\" + version + \".zip\" 拼资源文件名，所以 RestoreFromVersion6IT、MountFromVersion6IT 现在加载的是 snapshot_v5.zip，新增的 RestoreFromVersion6CustomAnalyzerIT、MountFromVersion6CustomAnalyzerIT 加载的是 snapshot_v5_custom_analyzer.zip。结果是 v6 兼容性测试全部变成 v5 用例的重复，v6 快照不再被覆盖，而新加的 snapshot_v6_custom_analyzer.zip 永远不会被读取；这些用例仍然会通过，问题不会被发现。",
+      "severity": "P1",
+      "category": "可测试性",
+      "confidence": 0.93,
+      "rule": "TEST-001"
+    },
+    {
+      "file": "x-pack/qa/repository-old-versions-compatibility/src/javaRestTest/java/org/elasticsearch/oldrepos/archiveindex/ArchiveIndexTestCase.java",
+      "line": 61,
+      "summary": "recover 统一改成 PERMISSIVE，普通用例的废弃警告不再让测试失败",
+      "failure_scenario": "recover 现在无条件把请求的 WarningsHandler 设成 PERMISSIVE。改动前测试客户端是 strict 模式（ESRestTestCase 里 setStrictDeprecationMode(true)，对应 RestClient 默认的 WarningsHandler.STRICT），响应带任何警告都会抛 WarningFailureException 让测试失败。改成 PERMISSIVE 后，是否检查警告完全由传入的 consumer 决定，而 RestoreFromVersion5IT、RestoreFromVersion6IT 这些用例走的是 `o -> {}` 空 consumer，警告被直接丢掉。后果是：以后如果这些老快照的恢复流程新增了废弃警告或异常警告，测试不会失败，只会静默通过。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.72,
+      "rule": "TEST-002"
+    },
+    {
+      "file": "x-pack/qa/repository-old-versions-compatibility/src/javaRestTest/java/org/elasticsearch/oldrepos/archiveindex/RestoreFromVersion5CustomAnalyzerIT.java",
+      "line": 48,
+      "summary": "用 warnings.size()==1 和 getFirst() 断言警告，多一条警告或顺序变化就会挂",
+      "failure_scenario": "新用例断言警告列表恰好只有 1 条，并且取 getFirst() 比对具体文案。恢复/挂载老版本索引时，服务端完全可能同时给出其他废弃警告（例如索引或映射相关提示），只要多出一条，assertEquals(1, warnings.size()) 就失败；即使只关心 standard token filter 这条，断言方式和警告顺序也绑死了。这个模板还被复制到了 RestoreFromVersion6CustomAnalyzerIT、MountFromVersion5/6CustomAnalyzerIT 四个文件里，一旦要调文案或放宽条件就得改四处。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.55,
+      "rule": "TEST-003"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\elastic__elasticsearch\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\elastic__elasticsearch@a3bac5f.diff\n  caseId              elastic__elasticsearch@a3bac5f\n  --issue             (未传)\n  --taskId            elastic__elasticsearch@a3bac5f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 8 / not-reached 14（no-signal=2 budget=12）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 8/10 / 新候选 0 / no-issue 8 / 预算跳过 12 / 验证拒绝 2\n✓ 完成 · 耗时 114.7s · 模型调用 9 次 · token 输入 18,664（未命中） · 输出 13,011 · 缓存命中 157,568（89.4%） · 工具 10 次（主会话 10 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0067\n[time] 阶段耗时 | 总墙钟 115.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.6%)\n[time] 阶段 | 六阶段审计 97.0s (84.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 17.8s (15.4%)\n[time] 审计明细 | P1 4.8s (4.9%) | P2 4.0s (4.2%) | P3 8.3s (8.5%) | P4 45.6s (47.0%) | P5 28.5s (29.4%) | P6 5.8s (6.0%)\n[usage] 任务总计 | 模型调用 19 次（Agent 9 + 一次性 10） | token 输入 30,928（未命中） | 输出 14,804 | 缓存命中 157,568（83.6%） | $0.0089\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 9,439 / 输出 1,665 / 缓存 0） | 独立证伪 2 次（输入 2,825 / 输出 128 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\elastic__elasticsearch@a3bac5f\\audit\\20261201_054728_521.json",
+  "token_usage": {
+    "input_tokens": 30928,
+    "output_tokens": 14804,
+    "cache_read_input_tokens": 157568
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18664,
+      "output_tokens": 13011,
+      "cache_read_input_tokens": 157568
+    },
+    "coverage_repair": {
+      "input_tokens": 12264,
+      "output_tokens": 1793,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

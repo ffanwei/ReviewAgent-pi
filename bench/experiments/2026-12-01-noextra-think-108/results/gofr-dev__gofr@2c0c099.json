@@ -1,0 +1,105 @@
+{
+  "instance_id": "gofr-dev__gofr@2c0c099",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "c2ab1eb3308afa4f29842f0a982751bf65c059d0",
+  "head_commit": "2c0c0997cad66a1ee1e47f95db6a830394157c00",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 174.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 7,
+  "review_output": [
+    {
+      "file": "examples/using-cron-jobs/main_test.go",
+      "line": 4,
+      "summary": "同一 import 块里重复导入 testutil，这个包会编译失败",
+      "failure_scenario": "本文件在第 4 行新增了 gofr.dev/pkg/gofr/testutil，但第 9 行原有的同一行导入没有被删掉，Go 编译器会直接报 testutil redeclared in this block。结果是 examples/using-cron-jobs 这个包（包括 Test_UserPurgeCron）完全无法编译，CI 上该包的测试会直接失败。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.95,
+      "rule": "BUILD-001"
+    },
+    {
+      "file": "examples/http-server/main_test.go",
+      "line": 70,
+      "summary": "后两个接口测试拿到新端口，但该端口上没有服务在监听",
+      "failure_scenario": "同文件里只有 TestIntegration_SimpleAPIServer 执行了 go main()（第 27 行），服务绑定在它那次 NewServerConfigs 分配的端口上。现在 TestIntegration_SimpleAPIServer_Errors（第 70 行）和 TestIntegration_SimpleAPIServer_Health（第 126 行）又各自调用了一次 NewServerConfigs，t.Setenv 把 HTTP_PORT 改成了另一个空闲端口，但没有任何代码在这个新端口上启动服务，请求会直接被拒绝。更糟的是第 103-109 行先 c.Do 再直接 io.ReadAll(resp.Body)，没有检查 err，resp 为 nil 时会触发空指针 panic，整个测试进程崩溃。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.82,
+      "rule": "TEST-002"
+    },
+    {
+      "file": "examples/http-server/main_test.go",
+      "line": 43,
+      "summary": "服务不再监听 9000，/trace 用例依赖的自调用会失败",
+      "failure_scenario": "examples/http-server/main.go 里把另一个服务写死成 http://localhost:9000，/trace 处理函数会向它发请求。原来测试没改 HTTP_PORT，服务就监听 configs/.env 里的 9000，自调用能成功，用例期望返回空数据且 200。现在 t.Setenv 把 HTTP_PORT 改成了随机端口，服务不再监听 9000，自调用被拒绝，/trace 返回 500 错误体，data.Data 变成 nil，第 59 行 assert.Equal(\"\", nil) 和第 63 行 200 断言都会失败。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "TEST-003"
+    },
+    {
+      "file": "examples/http-server/main_test.go",
+      "line": 157,
+      "summary": "把 metrics 端口当成 Redis 端口传给 redis.NewClient",
+      "failure_scenario": "这行把 REDIS_PORT 的值写成了 configs.MetricsPort，看起来是从 HTTP_PORT/METRICS_PORT 的替换里复制错了变量。redis.NewClient 会按这个端口去 Ping（超时 5 秒），所以测试会往 metrics 端口发起 Redis 连接，日志里出现连不上 Redis 的报错。当前用例靠 redismock 覆盖了底层 client 才没失败，一旦有人去掉这层 mock，测试就会连到错误的端口。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.8,
+      "rule": "CONFIG-001"
+    },
+    {
+      "file": "pkg/gofr/context_test.go",
+      "line": 98,
+      "summary": "改成 go app.Run() 后立刻 Dial，服务可能还没起监听导致偶发失败",
+      "failure_scenario": "这里删掉了 httptest.NewServer（它创建后立刻就在监听），改为 go app.Run() 后马上用 configs.HTTPPort 去 Dial。app.Run() 是另起的 goroutine，绑定端口需要时间，WebSocket 连接有可能在监听就绪前发出，被 connection refused，测试随机失败。同目录的 websocket_test.go 在 go app.Run() 之后特意 sleep 了 100ms，这里没有任何等待。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "TEST-004"
+    },
+    {
+      "file": "pkg/gofr/datasource/file/sftp/go.mod",
+      "line": 1,
+      "summary": "删掉 sftp 子模块的 go.mod 后，根模块缺少 github.com/pkg/sftp 依赖，构建失败",
+      "failure_scenario": "删除这个 go.mod 后，pkg/gofr/datasource/file/sftp 下的源码（file.go、fs.go、interface.go 等 5 个文件都 import github.com/pkg/sftp）就从独立模块并入了根模块 gofr.dev。但根模块的 go.mod 和 go.sum 里都没有 github.com/pkg/sftp，go build ./... / go test ./... 会报 no required module provides package github.com/pkg/sftp。这意味着仓库根目录的构建被破坏，不只是这个子包的问题。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "BUILD-002"
+    },
+    {
+      "file": "pkg/gofr/testutil/port.go",
+      "line": 34,
+      "summary": "三次独立调用 GetFreePort 可能返回相同端口，导致测试配置冲突",
+      "failure_scenario": "NewServerConfigs 依次调用 GetFreePort(t) 三次来分配 http、metrics、grpc 端口。GetFreePort 的实现是监听 :0 拿到端口后立即关闭，因此三次调用互不知情，操作系统可能把刚释放的同一端口再次分配出去，出现 HTTPPort == MetricsPort == GRPCPort 的情况。这样写进环境变量的多个服务会争抢同一端口，服务启动会因端口占用失败，测试报出与业务无关的 bind 错误且难以复现。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "同一测试内分配多个端口时需保证端口互不相同，避免监听冲突"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\gofr-dev__gofr@2c0c099.diff\n  caseId              gofr-dev__gofr@2c0c099\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@2c0c099\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 已过滤 1 个文件 / 5788 字符（lockfile=1），明细见审计 mrFilter\nreview-pi: 覆盖账本 candidate 6 / no-issue 8 / not-reached 71（no-signal=5 budget=66），hunk 外候选 1\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 9/14 / 新候选 1 / no-issue 8 / 预算跳过 66 / 验证拒绝 3\n✓ 完成 · 耗时 173.1s · 模型调用 21 次 · token 输入 35,710（未命中） · 输出 22,581 · 缓存命中 731,008（95.3%） · 工具 34 次（主会话 34 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0134\n[time] 阶段耗时 | 总墙钟 174.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.6%)\n[time] 阶段 | 六阶段审计 149.9s (86.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 23.3s (13.4%)\n[time] 审计明细 | P1 11.0s (7.3%) | P2 4.1s (2.7%) | P3 8.9s (5.9%) | P4 70.4s (47.0%) | P5 49.5s (33.1%) | P6 5.8s (3.9%)\n[usage] 任务总计 | 模型调用 32 次（Agent 21 + 一次性 11） | token 输入 47,404（未命中） | 输出 25,307 | 缓存命中 731,520（93.9%） | $0.0158\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 7,661 / 输出 2,479 / 缓存 512） | 独立证伪 3 次（输入 4,033 / 输出 247 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\gofr-dev__gofr@2c0c099\\audit\\20261201_051712_831.json",
+  "token_usage": {
+    "input_tokens": 47404,
+    "output_tokens": 25307,
+    "cache_read_input_tokens": 731520
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 35710,
+      "output_tokens": 22581,
+      "cache_read_input_tokens": 731008
+    },
+    "coverage_repair": {
+      "input_tokens": 11694,
+      "output_tokens": 2726,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

@@ -47,7 +47,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { calculateCost } from "@earendil-works/pi-ai";
 
 import type { Finding } from "../contracts/finding.js";
-import type { LlmUsage } from "../contracts/llm.js";
 import type { RunProgressSink } from "../contracts/progress.js";
 import { runDirPath } from "../run/run-record.js";
 import { LifecycleCollector } from "../export/lifecycle.js";
@@ -67,11 +66,13 @@ import {
 import { formatSmokeDiagnostics, runSmokeProbes } from "../provider/gateway-probe.js";
 import { reviewModelOf } from "../provider/pi-client.js";
 import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
-import { llmUsageToPiUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
+import { llmUsageToPiUsage } from "../provider/usage-map.js";
 import { measureDiffScale } from "../run/mr-boundary-guard.js";
 import { listChangedFilePaths } from "../run/mr-input.js";
 import { runReviewOutcome, type ReviewRunOutcome } from "../run/review-run.js";
 import { runExportCommand } from "./export-command.js";
+import { runRepoSpikeCommand } from "./repo-spike-command.js";
 import {
   ConfigError,
   configSnapshot,
@@ -80,13 +81,20 @@ import {
   modelIdForGateway,
   type ResolvedConfig,
 } from "../shared/config.js";
+import { writeThinkingOffMapping } from "../shared/config-write.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
-import { setOneShotUsageSink, setOneShotLifecycleSink } from "../provider/one-shot-llm.js";
+import { setOneShotLifecycleSink } from "../provider/one-shot-llm.js";
 import { reviewRuntimeOf } from "../shared/review-runtime.js";
 import { resolveTasksRoot, taskDirPath } from "../shared/tasks-dir.js";
 import { REVIEW_PI_VERSION } from "../shared/version.js";
 import { mrJsonToUnifiedDiff } from "../analysis/mr-json.js";
-import { parseCliArgs, USAGE_TEXT, type ReviewCliArgs, type SmokeCliArgs } from "./args.js";
+import {
+  parseCliArgs,
+  USAGE_TEXT,
+  type RepoSpikeCliArgs,
+  type ReviewCliArgs,
+  type SmokeCliArgs,
+} from "./args.js";
 import { formatReviewArgs } from "./args-echo.js";
 import { runConfigCommand } from "./config-command.js";
 import { runVersionCommand } from "./version-command.js";
@@ -112,14 +120,16 @@ import {
 } from "./progress-render.js";
 import { buildStageBreakdown, type StageClock } from "./stage-clock.js";
 import {
-  createOneShotUsageCollector,
-  type OneShotPurposeKey,
-  type OneShotUsageCollector,
-} from "./task-usage.js";
+  createUsageScope,
+  partitionUsage,
+  type UsageLedger,
+  type UsageSource,
+} from "../observability/usage-ledger.js";
 
 /**
- * 本次 review 的运行日志（stderr 镜像 + 未捕获异常堆栈）。
- * 只有 review 命令会打开；config / smoke / export 与打开失败的路径恒为 null。
+ * 本次运行的运行日志（stderr 镜像 + 未捕获异常堆栈）。
+ * review / repo-review / repo-spike 会打开；config / smoke / export 与
+ * 打开失败的路径恒为 null。
  */
 let activeRunLog: RunLog | null = null;
 
@@ -141,12 +151,10 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     skillSpans: [],
     skillStartedAt: undefined,
   };
-  // 整任务 LLM 账本（ADR-0066）：Agent 内 usage 由 runReview 返回；Agent 之后的
-  // 一次性调用（tips / 总结 / 候选修复）走 one-shot 层的进程级 sink 采集。
+  // 整任务 LLM 账本（ADR-0066）：Agent / Skill / 一次性调用 / 覆盖补漏全部
+  // 由 runReview 内统一写入 UsageLedger；收尾只做只读投影。
   // 只进收尾日志，不改审计 / run.json / stdout。
-  const usageCollector = createOneShotUsageCollector();
-  let agentUsage: LlmUsage = ZERO_USAGE;
-  let agentCalls = 0;
+  let taskUsageLedger: UsageLedger | undefined;
   // 缺值的规则包旗标（B 档：按未传处理，但不静默）：先喊一声再往下走，保证即使
   // 后面因别的错误早退，用户也能看到「规则包根本没装载」这个原因。
   for (const flag of args.emptyRuleSkillFlags ?? []) {
@@ -288,12 +296,15 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
   // 运行时档（ADR-0045）：`model.presentation` 优先 + oneShotMs；重试次数
   // 来自 limits.retry 的 oneShot 路径（ADR-0051）。业务关闭时这一档也用于
   // 收尾的 tips 语义生成（ADR-0065）。
+  const reportModelId = gatewayPresentationModelId(config, modelId);
+  const reportThinking = thinkingExtrasFor("summary", reportModelId, config.limits.thinking);
   const reportRuntime = {
     apiKey: endpoint.apiKey,
     baseUrl: endpoint.baseUrl,
-    modelId: gatewayPresentationModelId(config, modelId),
+    modelId: reportModelId,
     timeoutMs: config.limits.timeouts.oneShotMs,
     retry: retryPolicyFor(config.limits.retry, "oneShot"),
+    ...(reportThinking !== undefined ? { wireExtras: reportThinking } : {}),
   };
   // 事件通道的 flush/close 与业务生命周期分开（业务关闭时仍要跑）。
   const deliveryEvents: DeliveryEventsPort | undefined =
@@ -366,8 +377,6 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
   let postPassTimeline: ReturnType<typeof createRequestTimelineWriter> | null = null;
 
   try {
-    setOneShotUsageSink(usageCollector.sink);
-    // 生命周期全文留痕（ADR-0073）：one-shot 三目的全文进会话时间线
     setOneShotLifecycleSink((event) => lifecycleCollector.recordOneShot(event));
     // 输入形态（ADR-0029）：JSON 在装载期补文件头转成统一 diff，之后与 --mr-diff 同一条路径
     const mrText = await readFile(mrPath, "utf8");
@@ -486,7 +495,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       const delivered = await deliverSkip({
         identity: { caseId: args.caseId, taskId: args.taskId },
         skip: outcome.skip,
-        ...(changedFiles[0] !== undefined ? { firstFile: changedFiles[0] } : {}),
+        ...(changedFiles.length > 0 ? { files: changedFiles } : {}),
         // ADR-0100：无文件可检视的总结与零意见同模板——变更规模取过滤前
         // diff（变更文件全集口径），预算 / 资源为 0。
         ...(outcome.skip.reason === "no-reviewable-files"
@@ -508,6 +517,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       return 0;
     }
     const reviewed = outcome.result;
+    taskUsageLedger = reviewed.usageLedger;
     // 请求时间线（ADR-0076）：pass 已写过单片 / 分片文件；收尾的报文与总结
     // 属于同一次 run，续写顶层文件（追加模式，保留 pass 已写的行）。
     const { record, runId, transcriptPaths } = reviewed;
@@ -533,11 +543,12 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
             auditPath: resolve(runDirPath(runsRoot), shard.auditFile),
           }));
     lifecycleRun = { runId, transcriptPaths, artifacts: lifecycleArtifacts };
-    agentUsage = record.baseline.usage;
-    agentCalls = reviewed.modelCalls;
     stageClock.auditMs = (stageClock.auditEndedAt ?? Date.now()) - startedAt;
+    // 收尾一次性调用（总结）继续写同一本任务账：scope 与 pass 分开，便于定位。
+    const taskUsageScope = createUsageScope(reviewed.usageLedger, "task");
     const delivery = await deliverReviewRun({
       run: reviewed,
+      usageScope: taskUsageScope,
       identity: { caseId: args.caseId, taskId: args.taskId, cwd: process.cwd() },
       paths: { tasksRoot, runsRoot },
       repoPath,
@@ -636,18 +647,16 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         }
         // 整任务 LLM 账本（ADR-0066）：Agent 内 + 一次性调用，只走 stderr（因此
         // 自动进 review-pi.log）；不改审计 / run.json / stdout。
-        for (const line of buildTaskUsageLines({
-          usageCollector,
-          agentUsage,
-          agentCalls,
-          modelId,
-          baseUrl: endpoint.baseUrl,
-        })) {
-          process.stderr.write(`${line}\n`);
+        if (taskUsageLedger !== undefined) {
+          for (const line of buildTaskUsageLines({
+            ledger: taskUsageLedger,
+            baseUrl: endpoint.baseUrl,
+          })) {
+            process.stderr.write(`${line}\n`);
+          }
         }
       }
     } finally {
-      setOneShotUsageSink(null);
       setOneShotLifecycleSink(null);
       setRequestTimelineSink(null);
       postPassTimeline?.close();
@@ -656,7 +665,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
 }
 
 
-/** 执行一次 smoke 命令：双探针 → stdout 人话报告；通过 0 / 失败诊断 1 */
+/** 执行一次 smoke 命令：四探针 → stdout 人话报告；通过 0 / 失败诊断 1 */
 async function runSmokeCommand(args: SmokeCliArgs, config: ResolvedConfig): Promise<number> {
   const endpoint = resolveReviewerEndpoint(config);
   // smoke 的 `--model` 是探针目标（合法覆盖，ADR-0093 阶段 1 保留）；
@@ -664,17 +673,42 @@ async function runSmokeCommand(args: SmokeCliArgs, config: ResolvedConfig): Prom
   if (args.model === undefined) {
     requireExplicitModelDefault(config);
   }
+  const modelId = modelIdForGateway(args.model ?? config.model.default, config.reviewer.stripModelPrefix);
   const probes = await runSmokeProbes({
     baseUrl: endpoint.baseUrl,
     apiKey: endpoint.apiKey,
-    modelId: modelIdForGateway(args.model ?? config.model.default, config.reviewer.stripModelPrefix),
+    modelId,
     fetch: globalThis.fetch,
     healthTimeoutMs: config.limits.timeouts.probeHealthMs,
     modelTimeoutMs: config.limits.timeouts.probeModelMs,
     retry: retryPolicyFor(config.limits.retry, "smoke"),
+    thinkingOff: config.limits.thinking.off,
   });
-  await writeStdout(`${formatSmokeDiagnostics(probes)}\n`);
+  let text = formatSmokeDiagnostics(probes);
+  // 只有「实测推理消失」才回写；仅 HTTP 200 不算（Ark 会接受但不生效）。
+  const selected = probes.thinking.selected;
+  if (selected !== undefined && probes.thinking.thinkingObserved) {
+    text += `\n${writeThinkingConfigLine(config.path, modelId, selected.extras)}\n`;
+  }
+  await writeStdout(`${text}\n`);
   return probes.ok ? 0 : 1;
+}
+
+/** thinking-off 回写结果 → 一行 stdout（不含配置内容 / 密钥） */
+function writeThinkingConfigLine(
+  configPath: string,
+  modelId: string,
+  extras: Readonly<Record<string, unknown>>,
+): string {
+  try {
+    const result = writeThinkingOffMapping(configPath, modelId, extras);
+    return result.changed
+      ? `thinking-off config: wrote limits.thinking.off.${result.prefix} to ${configPath}`
+      : `thinking-off config: limits.thinking.off.${result.prefix} already up to date`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `thinking-off config: not written (${message})`;
+  }
 }
 
 /**
@@ -727,74 +761,83 @@ function startProgress(args: ReviewCliArgs, modelId: string): ProgressRenderer |
   return renderer;
 }
 
-/** 一次性调用分项的展示顺序（`other` 只在异常路径出现，压到最后） */
-const ONE_SHOT_PURPOSE_ORDER: readonly OneShotPurposeKey[] = [
-  "tips",
-  "summary",
-  "candidate-repair",
+/** 用量来源的展示顺序（Agent / Skill 是主会话，其余是一性调用分项） */
+const USAGE_SOURCE_ORDER: readonly UsageSource[] = [
+  "agent",
+  "skill",
   "reply-repair",
+  "candidate-repair",
   "coverage-repair",
   "finding-verification",
+  "history-verdict",
+  "tips",
+  "summary",
   "other",
 ];
 
-const ONE_SHOT_PURPOSE_LABEL: Readonly<Record<OneShotPurposeKey, string>> = {
-  tips: "中文 tips",
-  summary: "收尾总结",
-  "candidate-repair": "候选修复",
+const USAGE_SOURCE_LABEL: Readonly<Record<UsageSource, string>> = {
+  agent: "Agent",
+  skill: "规则 Skill",
   "reply-repair": "解析修复",
+  "candidate-repair": "候选修复",
   "coverage-repair": "覆盖补漏",
   "finding-verification": "独立证伪",
+  "history-verdict": "历史意见裁决",
+  tips: "中文 tips",
+  summary: "收尾总结",
   other: "其他",
 };
 
+const ONE_SHOT_SOURCES = USAGE_SOURCE_ORDER.filter(
+  (source) => source !== "agent" && source !== "skill",
+);
+
 /**
- * 整任务 LLM 账本（ADR-0066）：Agent 内 usage + 一次性调用样本。
+ * 整任务 LLM 账本（ADR-0066）：**只读投影**用量账本，不再手工相加
+ * `audit.usage + one-shot collector`。
  *
- * 成本必须按模型分桶：tips / 总结走 `model.presentation`（可能不是检视模型），
- * 候选修复与 Agent 内走检视模型；同一个总 token 套单一单价会算错。
+ * 口径：
+ * - Agent = `source ∈ {agent, skill}`（主会话 + 规则 Skill）；
+ * - 一次性 = 其余来源（解析修复 / 候选修复 / 覆盖补漏 / 总结 / …）；
+ * - 总计 = 账本全部条目，一条调用只加一次（reply-repair 不再双算）；
+ * - 成本按账本里的 `modelId` 分桶，避免 presentation 模型套检视模型单价。
  */
 function buildTaskUsageLines(input: {
-  readonly usageCollector: OneShotUsageCollector;
-  readonly agentUsage: LlmUsage;
-  readonly agentCalls: number;
-  readonly modelId: string;
+  readonly ledger: UsageLedger;
   readonly baseUrl: string;
 }): string[] {
-  const snapshot = input.usageCollector.snapshot();
-  const agentUsage = input.agentUsage;
-  const agentCost = calculateCost(
-    reviewModelOf(input.modelId, input.baseUrl),
-    llmUsageToPiUsage(agentUsage),
-  ).total;
-  let oneShotCost = 0;
-  for (const [model, bucket] of snapshot.total.byModel) {
-    oneShotCost += calculateCost(
+  const { agent, oneShot, total: all } = partitionUsage(input.ledger);
+  if (all.calls <= 0) {
+    return [];
+  }
+  let costUsd = 0;
+  for (const [model, bucket] of all.byModel) {
+    costUsd += calculateCost(
       reviewModelOf(model, input.baseUrl),
       llmUsageToPiUsage(bucket.usage),
     ).total;
   }
   const purposes: TaskUsagePurposeLine[] = [];
-  for (const key of ONE_SHOT_PURPOSE_ORDER) {
-    const aggregate = snapshot.byPurpose.get(key);
-    if (aggregate === undefined || aggregate.calls <= 0) {
+  for (const source of ONE_SHOT_SOURCES) {
+    const bucket = input.ledger.aggregate({ sources: [source] });
+    if (bucket.calls <= 0) {
       continue;
     }
     purposes.push({
-      label: ONE_SHOT_PURPOSE_LABEL[key],
-      calls: aggregate.calls,
-      usage: aggregate.usage,
-      usageMissingCalls: aggregate.usageMissingCalls,
+      label: USAGE_SOURCE_LABEL[source],
+      calls: bucket.calls,
+      usage: bucket.usage,
+      usageMissingCalls: bucket.missingUsageCalls,
     });
   }
   return taskUsageLines({
-    agentCalls: input.agentCalls,
-    agentUsage,
-    oneShotCalls: snapshot.total.calls,
-    oneShotUsage: snapshot.total.usage,
-    oneShotMissingUsageCalls: snapshot.total.usageMissingCalls,
+    agentCalls: agent.calls,
+    agentUsage: agent.usage,
+    oneShotCalls: oneShot.calls,
+    oneShotUsage: oneShot.usage,
+    oneShotMissingUsageCalls: oneShot.missingUsageCalls,
     purposes,
-    costUsd: agentCost + oneShotCost,
+    costUsd,
   });
 }
 
@@ -825,6 +868,32 @@ function exitGracefully(code: number): void {
   setTimeout(() => process.exit(code), GRACEFUL_EXIT_FALLBACK_MS).unref();
 }
 
+/**
+ * 全仓命令的运行日志（与 review 同布局：`<out>/runs/review-pi.log`）。
+ *
+ * 打开时机早于枚举 / 配置装载，确保开跑前的告警、进度、失败原因都进日志；
+ * dry-run 也写（它同样是“执行过程”，只是不触模型）。日志是旁路：打不开只
+ * 警告，检视照跑。
+ */
+function openRepoRunLog(args: RepoSpikeCliArgs): void {
+  try {
+    const outDir =
+      args.outDir !== undefined
+        ? resolve(args.outDir)
+        : taskDirPath(
+            resolveTasksRoot({
+              ...(args.tasksDir !== undefined ? { tasksDir: args.tasksDir } : {}),
+            }),
+            args.taskId,
+          );
+    activeRunLog = openRunLog(runDirPath(outDir), { taskId: args.taskId });
+  } catch (error) {
+    process.stderr.write(
+      `review-pi: 运行日志打开失败（${describeReportFailure(error)}），继续检视\n`,
+    );
+  }
+}
+
 function main(): void {
   const parsed = parseCliArgs(process.argv.slice(2));
   if (!parsed.ok) {
@@ -846,6 +915,19 @@ function main(): void {
   }
   if (parsed.command === "export") {
     runExportCommand(parsed.args).then((code) => exitGracefully(code)).catch(reportErrorAndExit);
+    return;
+  }
+  // 全仓命令：运行日志先于 dry-run / 配置装载打开，枚举、分组、组执行与
+  // 收尾的全部 stderr（进度 / 告警 / 失败原因）实时镜像到
+  // `<out>/runs/review-pi.log`。dry-run 同样留痕，便于复盘计划。
+  if (parsed.command === "repo-review" || parsed.command === "repo-spike") {
+    openRepoRunLog(parsed.args);
+  }
+  // repo-review / repo-spike 的 dry-run 是纯文件系统命令：不加载配置、不要求 API key。
+  if ((parsed.command === "repo-review" || parsed.command === "repo-spike") && parsed.args.dryRun) {
+    runRepoSpikeCommand(parsed.args)
+      .then((code) => exitGracefully(code))
+      .catch(reportErrorAndExit);
     return;
   }
 
@@ -883,6 +965,8 @@ function main(): void {
     command = Promise.resolve().then(() => runConfigCommand(parsed.args));
   } else if (parsed.command === "smoke") {
     command = runSmokeCommand(parsed.args, config);
+  } else if (parsed.command === "repo-spike" || parsed.command === "repo-review") {
+    command = runRepoSpikeCommand(parsed.args, config);
   } else {
     command = runReviewCommand(parsed.args, config);
   }

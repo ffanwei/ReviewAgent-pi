@@ -1,0 +1,55 @@
+{
+  "instance_id": "ClickHouse__ClickHouse@f9987c8",
+  "repo": "ClickHouse/ClickHouse",
+  "base_commit": "25f2e13a8fc3ed6e6215ee7481677e1b8523ac4c",
+  "head_commit": "f9987c89a4cfaa95269385f24323dc6f44cda6e9",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 400.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "src/Storages/MergeTree/KeyCondition.cpp",
+      "line": 2916,
+      "summary": "恒单调判定漏掉 isFunctionReallyMonotonic，可能把不连续的 key 区间当成连续区间做二分查找",
+      "failure_scenario": "新增的 is_always_monotonic_chain 只用 getMonotonicityForRange(...).is_always_monotonic 判断链条是否恒单调，本文件另外两处判定链条单调性的代码还会额外调用 isFunctionReallyMonotonic 做否决：当 date_time_overflow_behavior = 'ignore' 时，toDateTime 作用在 Date/Date32 上会溢出并破坏单调性。而 FunctionsConversion.h 的 ToDateTimeMonotonicity 对任何「用数字表示」的类型（含 Date/Date32）都无条件返回 is_always_monotonic = true，因此这类 cast 会被新逻辑接受。具体失败场景：主键是 Date 或 Date32 列 d，查询写成 WHERE d = <DateTime 常量>，常量与 key 类型不同会在 2269-2275 行插入一个 Date/Date32 → DateTime 的内部 cast 进链；同时用户把 date_time_overflow_behavior 设为 'ignore'，表里有 2106-02-07 之后的日期。此时 toDateTime(d) 对后半段日期回绕，命中条件的是两段不连续的 key 区间。matchesExactContinuousRange() 现在返回 true，MergeTreeDataSelectExecutor 改走二分查找（其前提是条件只对应一段连续 key 区间），只会定位到其中一段，另一段 mark 被跳过，查询少返回行；改动前只要存在单调链就返回 false，走通用排除搜索，不会漏数据。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "tests/queries/0_stateless/03518_key_condition_binary_search.sh",
+      "line": 31,
+      "summary": "测试仅用 grep -c 且无断言，无法验证优化是否真正生效",
+      "failure_scenario": "脚本对两次客户端输出分别执行 `grep -c \"binary search\"` 和 `grep -c \"generic exclusion search\"`，但只把计数打印到 stdout，没有与期望值比较、也没有失败退出。当优化未触发时 grep 输出 0，测试仍以退出码 0 通过；而 grep 无匹配本身返回 1，被管道最后一环吞掉，所以用例既不会在优化缺失时失败，也不会在计数异常时失败，等于没有实际校验。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.85,
+      "rule": "回归测试必须对期望行为做断言，失败时以非零退出码结束，否则测试恒过、失去防护意义"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ClickHouse__ClickHouse\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\ClickHouse__ClickHouse@f9987c8.diff\n  caseId              ClickHouse__ClickHouse@f9987c8\n  --issue             (未传)\n  --taskId            ClickHouse__ClickHouse@f9987c8\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 2 / not-reached 0\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 3/3 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 391.2s · 模型调用 24 次 · token 输入 36,138（未命中） · 输出 50,938 · 缓存命中 803,072（95.7%） · 工具 32 次（主会话 32 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0216\n[time] 阶段耗时 | 总墙钟 393.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 2.0s (0.5%)\n[time] 阶段 | 六阶段审计 384.2s (97.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 7.5s (1.9%)\n[time] 审计明细 | P1 26.9s (7.0%) | P2 2.0s (0.5%) | P3 6.0s (1.6%) | P4 325.7s (84.8%) | P5 18.9s (4.9%) | P6 4.6s (1.2%)\n[usage] 任务总计 | 模型调用 28 次（Agent 24 + 一次性 4） | token 输入 38,389（未命中） | 输出 51,654 | 缓存命中 804,736（95.4%） | $0.0221\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 1,000 / 输出 632 / 缓存 1,664） | 独立证伪 1 次（输入 1,251 / 输出 84 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\ClickHouse__ClickHouse@f9987c8\\audit\\20261201_063229_977.json",
+  "token_usage": {
+    "input_tokens": 38389,
+    "output_tokens": 51654,
+    "cache_read_input_tokens": 804736
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 36138,
+      "output_tokens": 50938,
+      "cache_read_input_tokens": 803072
+    },
+    "coverage_repair": {
+      "input_tokens": 2251,
+      "output_tokens": 716,
+      "cache_read_input_tokens": 1664
+    }
+  }
+}

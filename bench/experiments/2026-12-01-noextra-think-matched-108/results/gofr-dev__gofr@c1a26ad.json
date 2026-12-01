@@ -1,0 +1,65 @@
+{
+  "instance_id": "gofr-dev__gofr@c1a26ad",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "d0300073f685bb1154f7437f3172799d31bfddbe",
+  "head_commit": "c1a26ade6db7da96622c9bdca7674ef7094c122f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 142.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "pkg/gofr/http_server.go",
+      "line": 42,
+      "summary": "日志中间件被挪到 CORS 之后，跨域预检请求从此不再产生访问日志",
+      "failure_scenario": "改动把日志中间件从 Tracer 之后单独挪到 CORS、Metrics 之后注册，中间件链顺序由 Tracer→Logging→CORS→Metrics 变成 Tracer→CORS→Metrics→Logging。gorilla/mux 的 Use 注册顺序即执行顺序（先注册的在外层），而 CORS 收到 OPTIONS 请求时会直接 WriteHeader(200) 返回、不再调用内层，所以浏览器发出的跨域预检请求在改动前会打一条访问日志、改动后一条都没有。这类请求在排障（前端报跨域失败、网关统计调用量）时很常用，属于与本功能无关的行为回退。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "RELIABILITY-003"
+    },
+    {
+      "file": "pkg/gofr/http/middleware/logger.go",
+      "line": 103,
+      "summary": "探针路径用字面量写死在日志中间件里，与路由注册处重复，路径一变就静默失效",
+      "failure_scenario": "LoggingWithoutProbes 用字符串比较 r.URL.Path 是否为 /.well-known/health 或 /.well-known/alive，这两个路径同时硬编码在 pkg/gofr/factory.go 的路由注册里。两处没有任何共享常量关联：以后框架调整探针路径、或新增第三个探针端点（例如就绪检查）时，这里不会同步修改，LOG_DISABLE_PROBES 对新端点静默失效——用户以为已经关掉了探针日志，实际日志照旧刷屏，而且不会有任何报错提示。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.58,
+      "rule": "MAINTAINABILITY-002"
+    },
+    {
+      "file": "pkg/gofr/http/middleware/config.go",
+      "line": 17,
+      "summary": "导出的 GetConfigs 返回值类型被改掉，框架使用方升级后会编译不过",
+      "failure_scenario": "GetConfigs 是 middleware 包导出的函数，本次把返回类型从 map[string]string 改成新的 MiddlewareConfig 结构体。任何自行调用 middleware.GetConfigs(c) 并用 map 方式取值的外部代码，在升级框架版本后都会直接编译失败（不能对结构体做下标访问）。这类改动属于对外的破坏性变更，需要显式说明或提供平滑过渡。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "API-COMPAT-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\gofr-dev__gofr@c1a26ad.diff\n  caseId              gofr-dev__gofr@c1a26ad\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@c1a26ad\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 15 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 15/16 / 新候选 0 / no-issue 15 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 140.6s · 模型调用 14 次 · token 输入 14,483（未命中） · 输出 16,712 · 缓存命中 261,376（94.7%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0074\n[time] 阶段耗时 | 总墙钟 141.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.5%)\n[time] 阶段 | 六阶段审计 125.3s (88.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 15.4s (10.9%)\n[time] 审计明细 | P1 8.2s (6.6%) | P2 3.8s (3.0%) | P3 5.5s (4.4%) | P4 66.7s (53.3%) | P5 32.6s (26.0%) | P6 8.4s (6.7%)\n[usage] 任务总计 | 模型调用 20 次（Agent 14 + 一次性 6） | token 输入 16,505（未命中） | 输出 18,551 | 缓存命中 268,800（94.2%） | $0.0083\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 1,078 / 输出 1,790 / 缓存 7,424） | 独立证伪 1 次（输入 944 / 输出 49 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\gofr-dev__gofr@c1a26ad\\audit\\20261201_061832_953.json",
+  "token_usage": {
+    "input_tokens": 16505,
+    "output_tokens": 18551,
+    "cache_read_input_tokens": 268800
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 14483,
+      "output_tokens": 16712,
+      "cache_read_input_tokens": 261376
+    },
+    "coverage_repair": {
+      "input_tokens": 2022,
+      "output_tokens": 1839,
+      "cache_read_input_tokens": 7424
+    }
+  }
+}

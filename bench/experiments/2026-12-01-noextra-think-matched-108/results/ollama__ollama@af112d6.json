@@ -1,0 +1,75 @@
+{
+  "instance_id": "ollama__ollama@af112d6",
+  "repo": "ollama/ollama",
+  "base_commit": "2db96c18e72289928e45704a77f96f7bdfaee30f",
+  "head_commit": "af112d6365207a5a3f65136c7057d6bb98203c35",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 175.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "server/create.go",
+      "line": 58,
+      "summary": "请求没带 files 时 r.Files 变成空 map，导致「既无 from 也无 files」的错误提示失效",
+      "failure_scenario": "新代码无条件用 make 出来的 map 覆盖 r.Files，即使客户端根本没传 files，r.Files 也不再是 nil。下面第 97 行用的是 `else if r.Files != nil` 判断，所以原本应命中的 else 分支（返回 errNeitherFromOrFiles，提示 neither 'from' or 'files' was specified）现在永远走不到，这类请求会先进入 convertModelFromFiles，最终以 unknown type 结束，错误提示变成与真实原因无关的内容。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "BEHAVIOR-001"
+    },
+    {
+      "file": "server/create.go",
+      "line": 118,
+      "summary": "基础模型分支没有把 errFilePath 当 400 处理，同样的路径错误会返回 500",
+      "failure_scenario": "这次只把 errFilePath 加进了 adapter 分支的 badReq 列表，第 100 行基础模型分支的列表还是老的四项。同一个非法路径（safetensors 分支里的 errFilePath）走基础模型流程时不会被识别为客户端错误，只发出不带 status 的 gin.H，非流式请求在 waitForStream 里会按默认值返回 500。结果是：同样的坏输入，通过 adapter 提交返回 400，通过 files 提交返回 500。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "HTTP-STATUS-002"
+    },
+    {
+      "file": "server/create.go",
+      "line": 172,
+      "summary": "validRelative 只识别 '/'，Windows 反斜杠路径可绕过绝对路径与目录穿越检查",
+      "failure_scenario": "validRelative 用 strings.HasPrefix(path, \"/\") 和 HasPrefix(path, \"../\") 等只检测正斜杠。传入 \"C:\\\\Windows\\\\x\" 或 \"..\\\\..\\\\x\" 时这些前缀/包含检查都不命中，函数返回 nil 放行。若后续把该路径拼接落盘，在 Windows 上就可能写到 tmpDir 之外，路径校验失效。建议先用 filepath.ToSlash 归一化，或同时检查 '\\\\' 与盘符前缀。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.6,
+      "rule": "路径校验需覆盖平台相关分隔符，不能只按 '/' 判断"
+    },
+    {
+      "file": "server/create.go",
+      "line": 279,
+      "summary": "校验时用 O_CREATE 在 tmpDir 中创建空文件，失败时残留且污染后续处理",
+      "failure_scenario": "root.OpenFile(fp, os.O_CREATE|os.O_WRONLY, 0o644) 只是为验证路径包含关系，却真的在 tmpDir 下创建了文件。循环中若后续某一步（如 GetBlobsPath、写 blob）返回错误，已经创建的空文件不会被清理；即便成功，这些空文件也会先于真实写入留下占位。建议改用 root.OpenFile(fp, os.O_WRONLY) 或只做路径包含判断（root.OpenFile 不带 CREATE，或对父目录做 Open），避免产生副作用。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "校验逻辑不应产生持久副作用，尤其在校验失败或提前返回路径上"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ollama__ollama\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\ollama__ollama@af112d6.diff\n  caseId              ollama__ollama@af112d6\n  --issue             (未传)\n  --taskId            ollama__ollama@af112d6\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 1 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 3/5 / 新候选 2 / no-issue 1 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 173.6s · 模型调用 30 次 · token 输入 24,034（未命中） · 输出 17,646 · 缓存命中 870,144（97.3%） · 工具 35 次（主会话 35 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0107\n[time] 阶段耗时 | 总墙钟 174.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.6%)\n[time] 阶段 | 六阶段审计 157.0s (89.8%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 16.8s (9.6%)\n[time] 审计明细 | P1 84.3s (53.7%) | P2 2.2s (1.4%) | P3 6.2s (4.0%) | P4 28.7s (18.3%) | P5 31.7s (20.2%) | P6 3.8s (2.4%)\n[usage] 任务总计 | 模型调用 34 次（Agent 30 + 一次性 4） | token 输入 28,541（未命中） | 输出 19,616 | 缓存命中 875,264（96.8%） | $0.0119\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 1,292 / 输出 1,540 / 缓存 3,072） | 独立证伪 2 次（输入 3,215 / 输出 430 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\ollama__ollama@af112d6\\audit\\20261201_062415_259.json",
+  "token_usage": {
+    "input_tokens": 28541,
+    "output_tokens": 19616,
+    "cache_read_input_tokens": 875264
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 24034,
+      "output_tokens": 17646,
+      "cache_read_input_tokens": 870144
+    },
+    "coverage_repair": {
+      "input_tokens": 4507,
+      "output_tokens": 1970,
+      "cache_read_input_tokens": 5120
+    }
+  }
+}

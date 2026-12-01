@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
 import type { CoverageRepairLimits } from "../shared/config-limits.js";
+import { DEFAULT_LIMITS } from "../shared/config-limits.js";
 import type { RetryPolicy } from "../shared/llm-retry.js";
 import { buildCoverageLedger } from "./coverage-ledger.js";
 import {
@@ -10,6 +11,7 @@ import {
   planCoverageRepairUnits,
   repairCoverageGaps,
 } from "./coverage-repair.js";
+import { parseVerifierReply } from "./coverage-repair-verify.js";
 
 const NO_WAIT: RetryPolicy = {
   maxAttempts: 1,
@@ -256,9 +258,30 @@ describe("parseCoverageRepairReply", () => {
     expect(parseCoverageRepairReply("not json", unit!).invalid).toBe(1);
     expect(parseCoverageRepairReply('{"items":[]}', unit!).invalid).toBe(1);
   });
+
+  test("receipts 内重复 kind 键折叠 → 整批 invalid=1，不静默接受少掉的回执", () => {
+    const ledger = buildCoverageLedger(DIFF);
+    const plan = planCoverageRepairUnits({ diff: DIFF, ledger, limits: LIMITS });
+    const unit = plan.units[0];
+    expect(unit).toBeDefined();
+    const collapsed =
+      '{"receipts":[{"kind":"no-issue","hunk":1,"reason":"a","evidence":["x"],' +
+      '"kind":"no-issue","hunk":2,"reason":"b","evidence":["y"]}]}';
+    const parsed = parseCoverageRepairReply(collapsed, unit!);
+    expect(parsed.noIssue).toHaveLength(0);
+    expect(parsed.candidates).toHaveLength(0);
+    expect(parsed.invalid).toBe(1);
+  });
 });
 
 describe("repairCoverageGaps", () => {
+  test("parseVerifierReply 重复键折叠 → null（整批交给有界重发）", () => {
+    expect(
+      parseVerifierReply(
+        '{"verdicts":[{"id":"CR001","pass":true,"id":"CR002","pass":false}]}',
+      ),
+    ).toBeNull();
+  });
   test("no-issue + candidate 回填账本；候选走独立验证与候选门；审计计数", async () => {
     const ledger = buildCoverageLedger(DIFF_A);
     const bodies: string[] = [];
@@ -313,7 +336,55 @@ describe("repairCoverageGaps", () => {
     expect(body.response_format).toEqual({ type: "json_object" });
     expect(body.messages?.[0]?.content ?? "").not.toContain("sk-coverage-sentinel");
     expect(body.messages?.[1]?.content ?? "").toContain("### Hunk 1");
-    expect(JSON.parse(bodies[1] ?? "{}").messages?.[0]?.content ?? "").toContain("证伪");
+    const verifier = JSON.parse(bodies[1] ?? "{}") as {
+      response_format?: { type?: string; json_schema?: { name?: string } };
+      messages?: { content?: string }[];
+    };
+    expect(verifier.response_format?.type).toBe("json_schema");
+    expect(verifier.response_format?.json_schema?.name).toBe("coverage_repair_verdicts");
+    expect(verifier.messages?.[0]?.content ?? "").toContain("证伪");
+  });
+
+  test("通用建议类抑制：P3 可维护候选进全量真源，但不进呈现层", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    const fetch: FetchFunction = async (_url, init) => {
+      const body = String(init?.body ?? "");
+      if (isVerifierCall(body)) {
+        return completion(
+          JSON.stringify({ verdicts: [{ id: "CR001", pass: true, reason: "证据成立" }] }),
+        );
+      }
+      return completion(
+        JSON.stringify({
+          receipts: [
+            {
+              kind: "candidate",
+              hunk: 2,
+              candidate: { ...candidate(11), severity: "P3", category: "可维护" },
+            },
+          ],
+        }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      genericReview: DEFAULT_LIMITS.genericReview,
+      llm: llm(fetch),
+    });
+    expect(result.findings).toHaveLength(1);
+    expect(result.presentationFindings).toHaveLength(0);
+    expect(result.suppressedFindingKeys).toHaveLength(1);
+    expect(result.audit.acceptedFindings).toBe(1);
+    expect(result.genericReview).toMatchObject({
+      dropped: 1,
+      bySeverity: { P3: 1 },
+      byCategory: { 可维护: 1 },
+    });
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[1]?.status).toBe("candidate");
   });
 
   test("独立验证拒绝的候选不进 findings；hunk 保持未覆盖", async () => {
@@ -370,6 +441,154 @@ describe("repairCoverageGaps", () => {
       rejected: 0,
       unverified: 1,
     });
+  });
+
+  test("补漏回执不可解析 → 有界重发一次；成功后 requests=2、failedRequests=0", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let repairCalls = 0;
+    const fetch: FetchFunction = async () => {
+      repairCalls += 1;
+      if (repairCalls === 1) {
+        return completion("not json");
+      }
+      return completion(
+        JSON.stringify({
+          receipts: [
+            {
+              kind: "no-issue",
+              hunk: 1,
+              reason: "纯格式化，行为不变",
+              evidence: ["+const b = 2;"],
+            },
+          ],
+        }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(repairCalls).toBe(2);
+    expect(result.audit).toMatchObject({
+      requests: 2,
+      failedRequests: 0,
+      hunksCovered: 1,
+      noIssue: 1,
+      candidates: 0,
+      acceptedFindings: 0,
+    });
+  });
+
+  test("补漏回执重复键折叠 → 重发一次后接受完整回执", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let repairCalls = 0;
+    const fetch: FetchFunction = async () => {
+      repairCalls += 1;
+      if (repairCalls === 1) {
+        return completion(
+          '{"receipts":[{"kind":"no-issue","hunk":1,"reason":"a","evidence":["x"],' +
+            '"kind":"no-issue","hunk":2,"reason":"b","evidence":["y"]}]}',
+        );
+      }
+      return completion(
+        JSON.stringify({
+          receipts: [
+            {
+              kind: "no-issue",
+              hunk: 1,
+              reason: "纯格式化，行为不变",
+              evidence: ["+const b = 2;"],
+            },
+          ],
+        }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(repairCalls).toBe(2);
+    expect(result.audit).toMatchObject({
+      requests: 2,
+      failedRequests: 0,
+      hunksCovered: 1,
+      noIssue: 1,
+    });
+  });
+
+  test("验证器回执不可解析 → 重发一次后恢复，requests=2", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let verifierCalls = 0;
+    const fetch: FetchFunction = async (_url, init) => {
+      const body = String(init?.body ?? "");
+      if (isVerifierCall(body)) {
+        verifierCalls += 1;
+        return verifierCalls === 1
+          ? completion("not json")
+          : completion(
+              JSON.stringify({ verdicts: [{ id: "CR001", pass: true, reason: "证据成立" }] }),
+            );
+      }
+      return completion(
+        JSON.stringify({ receipts: [{ kind: "candidate", candidate: candidate(11) }] }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(verifierCalls).toBe(2);
+    expect(result.findings).toHaveLength(1);
+    expect(result.audit.verification).toMatchObject({
+      requests: 2,
+      failedRequests: 0,
+      accepted: 1,
+      rejected: 0,
+      unverified: 0,
+    });
+  });
+
+  test("验证器回执两次都不可解析 → fail-closed，候选被拒且不计 unverified", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let verifierCalls = 0;
+    const fetch: FetchFunction = async (_url, init) => {
+      const body = String(init?.body ?? "");
+      if (isVerifierCall(body)) {
+        verifierCalls += 1;
+        return completion("not json");
+      }
+      return completion(
+        JSON.stringify({ receipts: [{ kind: "candidate", candidate: candidate(11) }] }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(verifierCalls).toBe(2);
+    expect(result.findings).toHaveLength(0);
+    expect(result.audit.rejectedCandidates).toBe(1);
+    expect(result.audit.verification).toMatchObject({
+      requests: 2,
+      failedRequests: 1,
+      accepted: 0,
+      rejected: 1,
+      unverified: 0,
+    });
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[1]?.status).toBe("not-reached");
   });
 
   test("候选与已有意见重复 → 候选门拒绝，hunk 保持未覆盖", async () => {

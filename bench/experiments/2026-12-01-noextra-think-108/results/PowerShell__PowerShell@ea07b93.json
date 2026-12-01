@@ -1,0 +1,55 @@
+{
+  "instance_id": "PowerShell__PowerShell@ea07b93",
+  "repo": "PowerShell/PowerShell",
+  "base_commit": "ce76ae1def6d5b00fff0d855ec01575121268ef3",
+  "head_commit": "ea07b93a40f64274505e3a070c1fd91684ff2959",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 176.1,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "src/System.Management.Automation/engine/remoting/common/RunspaceConnectionInfo.cs",
+      "line": 2238,
+      "summary": "新增的 PATH 扫描只判断文件存在、不判断可执行，可能选中不可执行的 ssh 导致连接失败",
+      "failure_scenario": "无 Runspace 上下文时，新增分支用 File.Exists 判断每个 PATH 目录下是否同名文件，命中第一个就采用。在 Unix 上文件存在不代表可执行：只要 PATH 靠前的目录里有一个无权执行的 ssh 同名文件（权限被去掉、或所在挂载点带 noexec），这里就会选中它，后续 fork/exec 失败并抛出没有文件名的 Win32Exception（Permission denied），用户很难判断是哪个 ssh 出的问题。PowerShell 自己的应用查找对非 Windows 会额外校验可执行位（Platform.NonWindowsIsExecutable），此处行为与之不一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "RELIABILITY-PATH-001"
+    },
+    {
+      "file": "src/System.Management.Automation/engine/remoting/common/RunspaceConnectionInfo.cs",
+      "line": 2232,
+      "summary": "PATH 项被引号包裹或含未展开变量时会被静默跳过，ssh 明明在 PATH 上也会报找不到",
+      "failure_scenario": "新增分支用 Path.IsPathFullyQualified 过滤 PATH 项，判为不合格就直接 continue。Windows 上 PATH 里出现被引号包裹的目录（如 \"C:\\Program Files\\OpenSSH\"）或带未展开环境变量的目录（如 %USERPROFILE%\\bin）是现实存在的情况，这两类值都不是完全限定路径，会被跳过。结果是 ssh 实际在 PATH 上，查找仍然失败，最终在 2246 行抛出 CommandNotFoundException，错误信息只说找不到 ssh，用户完全不知道是这里把目录丢掉了。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "RELIABILITY-PATH-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\PowerShell__PowerShell\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\PowerShell__PowerShell@ea07b93.diff\n  caseId              PowerShell__PowerShell@ea07b93\n  --issue             (未传)\n  --taskId            PowerShell__PowerShell@ea07b93\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 0 / not-reached 0\nreview-pi: 覆盖补漏 请求 0（失败 0）/ 覆盖 hunk 0/0 / 新候选 0 / no-issue 0 / 预算跳过 0\n✓ 完成 · 耗时 174.1s · 模型调用 25 次 · token 输入 29,475（未命中） · 输出 21,994 · 缓存命中 627,200（95.5%） · 工具 31 次（主会话 31 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0120\n[time] 阶段耗时 | 总墙钟 175.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.4%)\n[time] 阶段 | 六阶段审计 174.0s (99.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 0.3s (0.1%)\n[time] 审计明细 | P1 2.4s (1.4%) | P2 2.7s (1.5%) | P3 104.4s (60.0%) | P4 36.3s (20.8%) | P5 23.2s (13.3%) | P6 5.0s (2.8%)\n[usage] 任务总计 | 模型调用 25 次（Agent 25 + 一次性 0） | token 输入 29,475（未命中） | 输出 21,994 | 缓存命中 627,200（95.5%） | $0.0120\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\PowerShell__PowerShell@ea07b93\\audit\\20261201_053058_840.json",
+  "token_usage": {
+    "input_tokens": 29475,
+    "output_tokens": 21994,
+    "cache_read_input_tokens": 627200
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 29475,
+      "output_tokens": 21994,
+      "cache_read_input_tokens": 627200
+    },
+    "coverage_repair": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

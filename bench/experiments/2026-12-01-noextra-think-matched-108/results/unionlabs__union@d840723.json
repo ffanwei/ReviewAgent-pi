@@ -1,0 +1,95 @@
+{
+  "instance_id": "unionlabs__union@d840723",
+  "repo": "unionlabs/union",
+  "base_commit": "efab2bedc6beb4e1bb01906cba9e0dabd3072f13",
+  "head_commit": "d840723278f1d4cecc02ac540385725a1c54ca84",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 219.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 6,
+  "review_output": [
+    {
+      "file": "voyager/modules/consensus/ethereum/src/main.rs",
+      "line": 167,
+      "summary": "以太坊时间戳本是秒，却被当作纳秒包进 Timestamp",
+      "failure_scenario": "`finality_update().data.finalized_header.execution.timestamp` 是执行层时间戳，单位是秒（lib/beacon-api-types/src/execution_payload_header.rs:29 的 `pub timestamp: u64`）。这里用 `Timestamp::from_nanos(...)` 包装，返回的 `Timestamp` 就比真实时间小 1e9 倍：`as_secs()` 会得到 0，`as_nanos()` 得到的是「秒数」。后果是所有依赖这个值的地方都算错时间——例如 `WaitForTimestamp` 在 lib/voyager-message/src/call.rs:238 用 `chain_timestamp >= timestamp` 比较目标时间（纳秒），对以太坊链永远不成立，只能每 1 秒 defer 重试，跨链更新会一直卡住。第 182 行的非 final 分支（`header.timestamp`）是同一个错误。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "CORRECTNESS-UNIT-001"
+    },
+    {
+      "file": "voyager/modules/consensus/movement/src/main.rs",
+      "line": 165,
+      "summary": "Aptos 的微秒时间戳被当作纳秒包装进 Timestamp",
+      "failure_scenario": "`block.inner().block_timestamp.0` 是 Aptos 的区块时间，单位是微秒（仓库里 hubble/src/indexer/aptos/block_handle.rs:36 要用 `block_timestamp * 1000` 才能得到纳秒）。这里却用 `Timestamp::from_nanos(...)` 包装，返回的 `Timestamp` 比真实时间小 1000 倍。后果与以太坊那处相同：任何把它当作纳秒来比较的地方（如 `WaitForTimestamp` 的 `chain_timestamp >= timestamp`）都会严重滞后，等待 Movement 链时间戳的调用要么长时间空转、要么在错误的时间点放行。`voyager/modules/state/movement/src/main.rs:148` 和 `voyager/modules/client/movement/src/main.rs:108`（consensus state 的 `timestamp` 取自 `timestamp_usecs`）是同一个错。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CORRECTNESS-UNIT-002"
+    },
+    {
+      "file": "voyager/plugins/client-update/ethereum/src/main.rs",
+      "line": 539,
+      "summary": "改用 from_secs 后 NANOS_PER_SECOND 成了未使用的导入",
+      "failure_scenario": "第 539 行把手工换算换成 `Timestamp::from_secs(...)` 之后，`use unionlabs::constants::metric::NANOS_PER_SECOND`（第 28 行）在本文件里已经没有任何使用点，编译会报 unused import 告警。如果 CI 里对告警做了 deny，会直接导致构建失败。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.6,
+      "rule": "MAINTAIN-001"
+    },
+    {
+      "file": "lib/voyager-core/src/lib.rs",
+      "line": 334,
+      "summary": "Timestamp::from_secs 乘以 10^9 可能溢出并回绕",
+      "failure_scenario": "from_secs 直接执行 secs * 1_000_000_000，没有做溢出检查。当 secs 超过 u64::MAX/1e9（约 1.8e10 秒，即约 584 年后）时，在 debug 构建下会 panic，在 release 构建下会静默回绕成一个很小的错误时间戳，进而导致超时、共识高度等时间比较逻辑出错。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "整数乘法未做溢出检查，可能导致 panic 或静默回绕"
+    },
+    {
+      "file": "lib/voyager-message/src/module.rs",
+      "line": 443,
+      "summary": "RPC 接口返回类型从 i64 改为 Timestamp 属破坏性变更",
+      "failure_scenario": "`query_latest_timestamp` 的返回类型由 `RpcResult<i64>` 改为 `RpcResult<Timestamp>`，通过 `#[method(name = \"queryLatestTimestamp\")]` 暴露为 RPC 方法。jsonrpsee 的方法签名与序列化格式随之变化，任何按旧的 i64 时间戳（如纳秒/秒整数）解析响应的调用方会反序列化失败或语义错乱；同时实现该 trait 的模块必须全部同步改签名，否则编译失败。",
+      "severity": "P1",
+      "category": "兼容性",
+      "confidence": 0.7,
+      "rule": "对外 RPC 接口返回类型变更需保持向后兼容或同步升级所有调用方与实现方"
+    },
+    {
+      "file": "lib/voyager-message/src/rpc.rs",
+      "line": 46,
+      "summary": "queryLatestTimestamp RPC 返回类型由 i64 改为 Timestamp，客户端/调用方及序列化兼容性被破坏",
+      "failure_scenario": "该 RPC 方法的返回类型从 RpcResult<i64> 改为 RpcResult<Timestamp>。这是对外暴露的 JSON-RPC 接口契约变化：已有调用方（其他 crate、外部客户端、跨进程调用）按 i64 解析返回值（例如直接当作秒数/毫秒数使用）将因类型不匹配而反序列化失败或拿到错误语义；若 Timestamp 的 serde 表示与裸 i64 不同（如对象或字符串），线上协议不兼容。需同步更新所有调用方并将该破坏性变更纳入版本/协议兼容处理。",
+      "severity": "P1",
+      "category": "兼容性",
+      "confidence": 0.7,
+      "rule": "公共 RPC 接口的返回类型变更属于破坏性变更，需保证所有调用方与序列化契约同步兼容"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\unionlabs__union\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\unionlabs__union@d840723.diff\n  caseId              unionlabs__union@d840723\n  --issue             (未传)\n  --taskId            unionlabs__union@d840723\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 6 / no-issue 6 / not-reached 24（no-signal=7 budget=17）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 9/16 / 新候选 3 / no-issue 6 / 预算跳过 17 / 验证拒绝 5\n✓ 完成 · 耗时 213.4s · 模型调用 21 次 · token 输入 22,051（未命中） · 输出 22,823 · 缓存命中 602,112（96.5%） · 工具 35 次（主会话 35 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0112\n[time] 阶段耗时 | 总墙钟 214.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.3s (0.6%)\n[time] 阶段 | 六阶段审计 172.3s (80.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 41.2s (19.2%)\n[time] 审计明细 | P1 59.7s (34.7%) | P2 2.7s (1.6%) | P3 5.7s (3.3%) | P4 67.0s (38.9%) | P5 26.4s (15.3%) | P6 10.6s (6.2%)\n[usage] 任务总计 | 模型调用 37 次（Agent 21 + 一次性 16） | token 输入 31,063（未命中） | 输出 26,713 | 缓存命中 609,408（95.1%） | $0.0135\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 452 / 输出 3,325 / 缓存 7,296） | 独立证伪 8 次（输入 8,560 / 输出 565 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\unionlabs__union@d840723\\audit\\20261201_061114_088.json",
+  "token_usage": {
+    "input_tokens": 31063,
+    "output_tokens": 26713,
+    "cache_read_input_tokens": 609408
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 22051,
+      "output_tokens": 22823,
+      "cache_read_input_tokens": 602112
+    },
+    "coverage_repair": {
+      "input_tokens": 9012,
+      "output_tokens": 3890,
+      "cache_read_input_tokens": 7296
+    }
+  }
+}

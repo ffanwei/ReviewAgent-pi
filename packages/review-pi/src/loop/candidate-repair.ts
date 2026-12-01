@@ -1,7 +1,10 @@
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
 import type { RetryPolicy } from "../shared/llm-retry.js";
-import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
+import { extractJsonObject } from "../provider/one-shot-llm.js";
+import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
+import type { UsageScope } from "../observability/usage-ledger.js";
+import { countCandidateIds } from "../shared/parse.js";
 
 /**
  * 有界一次性候选修复（P1 步骤 3）：只针对**确定性归一化后仍 schema 非法**的
@@ -23,6 +26,8 @@ export interface CandidateRepairLlm {
   readonly timeoutMs: number;
   readonly retry?: RetryPolicy;
   readonly fetch?: FetchFunction;
+  /** 用量账本作用域（由 run 层按 pass 注入；缺省不写账） */
+  readonly usageScope?: UsageScope;
 }
 
 export interface CandidateRepairRequest {
@@ -40,6 +45,7 @@ const REPAIR_SYSTEM_PROMPT = [
   "候选正文已是中文。不要翻译、不要改写实质内容。",
   "只回一个 JSON 对象，不附带任何其他文本：",
   '{"candidates":[{"id":"…","severity":"P0|P1|P2|P3","category":"可维护|安全|可靠性|可测试性|性能|可移植|可读性","file":"…","line":1,"title":"…","description":"…","evidence":["…"],"rule":"…","confidence":0.0,"tips":{"review":"…","suggestion":"…","subcategory":"…"}}]}',
+  "多条候选必须是多个独立对象；每个对象只出现一次 id，用 },{ 分隔。",
   "每条输入候选恰好返回一条，顺序不变。",
   "字段规则：",
   "- id: 原样保留输入 id，绝不修改。",
@@ -64,32 +70,40 @@ export function createCandidateRepair(llm: CandidateRepairLlm): CandidateRepairF
     if (request.candidates.length === 0) {
       return [];
     }
-    const completion = await completeOneShot({
-      baseUrl: llm.baseUrl,
-      apiKey: llm.apiKey,
-      modelId: llm.modelId,
+    const outcome = await invokeStructured({
+      llm,
+      purpose: "candidate-repair",
       system: REPAIR_SYSTEM_PROMPT,
       user: buildRepairUserMessage(request),
-      timeoutMs: llm.timeoutMs,
-      ...(llm.retry !== undefined ? { retry: llm.retry } : {}),
-      maxTokens: REPAIR_MAX_TOKENS,
       responseFormat: "json_object",
-      purpose: "candidate-repair",
-      ...(llm.fetch !== undefined ? { fetch: llm.fetch } : {}),
+      maxTokens: REPAIR_MAX_TOKENS,
+      call: {
+        parse: parseRepairCandidates,
+        maxRepairAttempts: 1,
+      },
     });
-    if (!completion.ok) {
+    if (!outcome.ok) {
       return [];
     }
-    const parsed = extractJsonObject(completion.text, { preferKey: "candidates" });
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return [];
-    }
-    const candidates = (parsed as { candidates?: unknown }).candidates;
-    if (!Array.isArray(candidates)) {
-      return [];
-    }
-    return candidates;
+    return outcome.value;
   };
+}
+
+/** 修复回执契约：candidates 数组 + 重复键检测；任一项不满足即整批放弃 */
+function parseRepairCandidates(text: string): StructuredParse<readonly unknown[]> {
+  const parsed = extractJsonObject(text, { preferKey: "candidates" });
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, failure: { kind: "not-json", note: "候选修复回执不是 JSON 对象" } };
+  }
+  const candidates = (parsed as { candidates?: unknown }).candidates;
+  if (!Array.isArray(candidates)) {
+    return { ok: false, failure: { kind: "missing-key", note: "候选修复回执没有 candidates 数组" } };
+  }
+  // 重复键会把多条修复结果折叠成一条；宁可整批放弃，也不静默错配。
+  if (countCandidateIds(text) > candidates.length) {
+    return { ok: false, failure: { kind: "duplicate-key", note: "候选修复回执含重复键" } };
+  }
+  return { ok: true, value: candidates };
 }
 
 function buildRepairUserMessage(request: CandidateRepairRequest): string {

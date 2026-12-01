@@ -1,0 +1,65 @@
+{
+  "instance_id": "google-gemini__gemini-cli@e7ed0a4",
+  "repo": "google-gemini/gemini-cli",
+  "base_commit": "7ffe8038efaa5bf263a2a933819bcd4badd37dc2",
+  "head_commit": "e7ed0a410ae510cda8b53ea20f3d758bd90a0f00",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 196.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "packages/core/src/tools/glob.test.ts",
+      "line": 228,
+      "summary": "越界用例改写了共享的 tempRootDir，afterEach 只删掉子目录，临时目录会残留",
+      "failure_scenario": "这个用例把共享的 `tempRootDir` 直接改成 `.../sub`，但 `afterEach` 是用 `tempRootDir` 做清理的，于是清理只删掉 `sub`，父级临时目录和里面的 fileA.txt、FileB.TXT 等测试文件就留在 /tmp 里了；同一个 describe 里 beforeEach 建好的 `globTool` 也共用这个 `mockConfig`，它的“根目录”在这次用例执行中被悄悄改成了 sub，后续一旦有人在这个用例里继续用 `globTool` 就会拿到和预期不同的根目录。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.62,
+      "rule": "TESTABILITY-ISOLATION-001"
+    },
+    {
+      "file": "packages/core/src/utils/fileUtils.ts",
+      "line": 39,
+      "summary": "路径包含判断改用 path.resolve，未校验的路径会被按当前工作目录解析",
+      "failure_scenario": "isWithinRoot 原本用 path.normalize 只做字符串规范（相对路径仍相对），改为 path.resolve 后会把相对路径（如 '../x' 或 'someRel'）按进程 process.cwd() 解析成绝对路径再比较。这使该函数的结果依赖进程启动目录：同一相对路径在不同 cwd 下可能被判为在根目录内或不在，导致文件访问白名单判断出现不一致/绕过风险；若调用方期望“相对路径按 rootDirectory 或原样处理”，行为也被悄悄改变。",
+      "severity": "P2",
+      "category": "安全",
+      "confidence": 0.6,
+      "rule": "路径规范化/校验工具应避免隐式依赖进程工作目录，或在使用前显式对相对路径做校验/拒绝"
+    },
+    {
+      "file": "packages/core/src/tools/grep.ts",
+      "line": 96,
+      "summary": "用前缀判断路径是否在根目录内，同名前缀的兄弟目录可绕过",
+      "failure_scenario": "改为 this.config.getTargetDir() 后仍沿用 startsWith 前缀比较。若目标目录为 /a/b，则 /a/b-secret 也满足 startsWith('/a/b')，导致能访问根目录之外的兄弟目录，路径限制失效。原代码已有此问题，但本次改动重写了该判断行，属于新增行区间内的缺陷，应改为比较 path.sep 边界或使用相对路径判断。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "路径包含判断应使用路径边界而非纯字符串前缀"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\google-gemini__gemini-cli\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\google-gemini__gemini-cli@e7ed0a4.diff\n  caseId              google-gemini__gemini-cli@e7ed0a4\n  --issue             (未传)\n  --taskId            google-gemini__gemini-cli@e7ed0a4\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 12 / not-reached 36（no-signal=6 budget=30）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 14/20 / 新候选 2 / no-issue 12 / 预算跳过 30 / 验证拒绝 3\n✓ 完成 · 耗时 192.9s · 模型调用 19 次 · token 输入 33,739（未命中） · 输出 24,670 · 缓存命中 563,328（94.3%） · 工具 26 次（主会话 26 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0132\n[time] 阶段耗时 | 总墙钟 194.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.8s (0.9%)\n[time] 阶段 | 六阶段审计 166.3s (85.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 26.8s (13.8%)\n[time] 审计明细 | P1 98.8s (59.6%) | P2 4.9s (2.9%) | P3 7.0s (4.2%) | P4 9.0s (5.4%) | P5 27.1s (16.3%) | P6 19.0s (11.5%)\n[usage] 任务总计 | 模型调用 30 次（Agent 19 + 一次性 11） | token 输入 45,067（未命中） | 输出 27,690 | 缓存命中 565,376（92.6%） | $0.0156\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 6,690 / 输出 2,706 / 缓存 2,048） | 独立证伪 3 次（输入 4,638 / 输出 314 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\google-gemini__gemini-cli@e7ed0a4\\audit\\20261201_051938_549.json",
+  "token_usage": {
+    "input_tokens": 45067,
+    "output_tokens": 27690,
+    "cache_read_input_tokens": 565376
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 33739,
+      "output_tokens": 24670,
+      "cache_read_input_tokens": 563328
+    },
+    "coverage_repair": {
+      "input_tokens": 11328,
+      "output_tokens": 3020,
+      "cache_read_input_tokens": 2048
+    }
+  }
+}

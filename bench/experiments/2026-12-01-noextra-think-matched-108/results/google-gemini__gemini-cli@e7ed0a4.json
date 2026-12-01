@@ -1,0 +1,55 @@
+{
+  "instance_id": "google-gemini__gemini-cli@e7ed0a4",
+  "repo": "google-gemini/gemini-cli",
+  "base_commit": "7ffe8038efaa5bf263a2a933819bcd4badd37dc2",
+  "head_commit": "e7ed0a410ae510cda8b53ea20f3d758bd90a0f00",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 166.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "packages/core/src/tools/glob.test.ts",
+      "line": 228,
+      "summary": "测试里直接改写共享的 tempRootDir，导致临时目录清理不干净且两个工具共用同一个根",
+      "failure_scenario": "这个用例原来新建一个更深的根目录 `deeperRootDir` 传给新的 GlobTool，现在改成把外部变量 `tempRootDir` 重新赋值为 `<tmp>/sub`。但 `mockConfig.getTargetDir` 是读 `tempRootDir` 的闭包，beforeEach 里已经用它构造了 `globTool`，所以改写后 beforeEach 创建的 `globTool` 和本用例的 `specificGlobTool` 根目录一起变成了 `<tmp>/sub`，原来「一个浅根、一个深根」的对照关系消失了。更直接的后果是 afterEach 用 `fs.rm(tempRootDir)` 清理，此时它指向 `<tmp>/sub`，只会删掉 sub 子目录，每次跑这条用例都会在系统临时目录里留下一个装着 fileA.txt、FileB.TXT、older.sortme 等文件的父目录。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.72,
+      "rule": "TESTABILITY-ISOLATION-001"
+    },
+    {
+      "file": "packages/core/src/utils/fileUtils.ts",
+      "line": 39,
+      "summary": "isWithinRoot 改用 resolve 后，相对路径会按进程 CWD 解析，越界校验可能误判",
+      "failure_scenario": "原实现用 path.normalize 只做纯字符串规范化，不依赖当前工作目录；改为 path.resolve 后，相对路径（以及部分 Windows 盘符相对形式）会被拼接到 process.cwd() 上再比较。调用方若传入相对路径的 rootDirectory 或 pathToCheck，判断结果会随进程启动目录变化：同一输入在不同 CWD 下可能被判定为“在根内”或“在根外”。安全校验因此可能被绕过（把本应拒绝的路径放行）或误拒合法路径。建议在比较前先把两条路径都解析为绝对路径并显式统一前缀，或在函数入口拒绝相对路径并返回明确错误，同时在文档中说明只接受绝对路径。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.65,
+      "rule": "安全边界校验必须基于确定、与运行环境无关的路径规范化结果"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\google-gemini__gemini-cli\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\google-gemini__gemini-cli@e7ed0a4.diff\n  caseId              google-gemini__gemini-cli@e7ed0a4\n  --issue             (未传)\n  --taskId            google-gemini__gemini-cli@e7ed0a4\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 11 / not-reached 38（no-signal=8 budget=30）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 12/20 / 新候选 1 / no-issue 11 / 预算跳过 30 / 验证拒绝 5\n✓ 完成 · 耗时 164.4s · 模型调用 19 次 · token 输入 20,265（未命中） · 输出 18,241 · 缓存命中 520,064（96.2%） · 工具 27 次（主会话 27 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0094\n[time] 阶段耗时 | 总墙钟 165.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.6%)\n[time] 阶段 | 六阶段审计 134.3s (81.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 30.3s (18.3%)\n[time] 审计明细 | P1 13.8s (10.3%) | P2 3.0s (2.2%) | P3 7.5s (5.6%) | P4 88.5s (66.0%) | P5 15.8s (11.7%) | P6 5.5s (4.1%)\n[usage] 任务总计 | 模型调用 30 次（Agent 19 + 一次性 11） | token 输入 25,514（未命中） | 输出 21,443 | 缓存命中 528,256（95.4%） | $0.0111\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 546 / 输出 2,851 / 缓存 8,192） | 独立证伪 3 次（输入 4,703 / 输出 351 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\google-gemini__gemini-cli@e7ed0a4\\audit\\20261201_062158_255.json",
+  "token_usage": {
+    "input_tokens": 25514,
+    "output_tokens": 21443,
+    "cache_read_input_tokens": 528256
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 20265,
+      "output_tokens": 18241,
+      "cache_read_input_tokens": 520064
+    },
+    "coverage_repair": {
+      "input_tokens": 5249,
+      "output_tokens": 3202,
+      "cache_read_input_tokens": 8192
+    }
+  }
+}

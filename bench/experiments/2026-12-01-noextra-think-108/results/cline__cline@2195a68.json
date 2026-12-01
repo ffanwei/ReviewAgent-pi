@@ -1,0 +1,75 @@
+{
+  "instance_id": "cline__cline@2195a68",
+  "repo": "cline/cline",
+  "base_commit": "398bc87a64800e021966868243be2f09be72e73c",
+  "head_commit": "2195a689b787a963bdacc35d348f4590c30a2692",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 66.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/services/auth/AuthService.ts",
+      "line": 33,
+      "summary": "登录用的 nonce 变成进程内永久固定值，泄漏后可以被反复重放",
+      "failure_scenario": "`_authNonce` 现在在 AuthService 创建时生成一次，`readonly` 且没有任何轮换或重置点，而它正是登录 URL 里 `state` 的取值。这个 state 会出现在浏览器地址栏、`createAuthRequest` 返回给 webview 的字符串以及扩展日志中（extension.ts 还会把整个回调 URI 打印出来）。一旦它泄漏，攻击者在本次扩展运行的任意时刻都能构造 `vscode://saoudrizwan.claude-dev/auth?idToken=...&state=<泄漏值>` 深链，走 state 匹配分支，不触发任何用户确认就把 token 写入登录状态。改动前每次登录都会重新生成 nonce、校验后立即调用 resetAuthNonce 作废，泄漏的 state 只能用一次，现在变成永久有效。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.82,
+      "rule": "SECURITY-CSRF-001"
+    },
+    {
+      "file": "src/extension.ts",
+      "line": 318,
+      "summary": "用户关掉确认弹窗也会继续写入 token，等于默认同意登录",
+      "failure_scenario": "`showWarningMessage` 不是模态框：用户点关闭按钮或按 Esc 时返回 undefined，而这里只有明确点 \"Cancel\" 才 return。所以在 state 不匹配这个本应最可疑的场景下，用户随手忽略一条通知就会继续执行 `handleAuthCallback(token, provider)`，把外部深链传来的 idToken 写进登录状态。攻击者可以构造 `vscode://saoudrizwan.claude-dev/auth?idToken=<自己的 token>` 把自己的账号塞给受害者（登录 CSRF），受害者之后的对话记录和用量都算到攻击者账号上。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.86,
+      "rule": "SECURITY-002"
+    },
+    {
+      "file": "src/core/controller/index.ts",
+      "line": 461,
+      "summary": "validateAuthState 不再清除 nonce，一次性校验被弱化为可重放",
+      "failure_scenario": "改动前校验通过后会调用 this.authService.resetAuthNonce() 清除 nonce，确保 state 只能使用一次（防重放/CSRF）。改动后将其简化为 `return state === this.authService.authNonce`，校验成功后 nonce 仍保留，同一个 state 可被无限次通过校验（例如攻击者重放回调请求即可再次通过 state 校验，配合后续 customToken 逻辑可能导致重复登录/越权）。此外当 state 为 null 且 authNonce 也为 null/undefined 时，`null === undefined` 为 false 但 `null === null` 为 true，若 authNonce 初始为 null 则会误判校验通过（原逻辑显式 `!state` 拦截了 null/空串）。建议恢复成功后清除 nonce，并保留对空 state 的显式拒绝。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.8,
+      "rule": "安全-认证/CSRF state 一次性校验"
+    },
+    {
+      "file": "src/services/auth/AuthService.ts",
+      "line": 184,
+      "summary": "createAuthRequest 不再重新生成 nonce，原先的重置方法也被删除，导致 state 长期固定",
+      "failure_scenario": "旧实现每次发起认证都会调用 crypto.randomBytes(32) 生成新的 _authNonce，并且提供 resetAuthNonce() 供登录成功后清空。改后这里直接用 this._authNonce 作为 state，而 resetAuthNonce 已被删除，_authNonce 只在进程内生成一次后就不再变化。这样 state 参数失去了防重放和防 CSRF 的随机性，一旦泄露可被长期复用，与 F001 属于同一根因的另一个落点（这次是发起认证时不再轮换）。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.85,
+      "rule": "认证 state/nonce 必须在每次发起认证时重新生成，且使用后可失效"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\cline__cline\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\cline__cline@2195a68.diff\n  caseId              cline__cline@2195a68\n  --issue             (未传)\n  --taskId            cline__cline@2195a68\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 1 / not-reached 0\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 3/3 / 新候选 2 / no-issue 1 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 64.1s · 模型调用 10 次 · token 输入 10,795（未命中） · 输出 7,352 · 缓存命中 83,200（88.5%） · 工具 11 次（主会话 11 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0038\n[time] 阶段耗时 | 总墙钟 64.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (1.1%)\n[time] 阶段 | 六阶段审计 55.6s (85.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 8.6s (13.2%)\n[time] 审计明细 | P1 7.0s (12.6%) | P2 1.8s (3.3%) | P3 4.9s (8.8%) | P4 8.1s (14.7%) | P5 29.1s (52.5%) | P6 4.6s (8.2%)\n[usage] 任务总计 | 模型调用 14 次（Agent 10 + 一次性 4） | token 输入 15,483（未命中） | 输出 8,326 | 缓存命中 83,200（84.3%） | $0.0047\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 2,238 / 输出 794 / 缓存 0） | 独立证伪 2 次（输入 2,450 / 输出 180 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\cline__cline@2195a68\\audit\\20261201_051833_929.json",
+  "token_usage": {
+    "input_tokens": 15483,
+    "output_tokens": 8326,
+    "cache_read_input_tokens": 83200
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 10795,
+      "output_tokens": 7352,
+      "cache_read_input_tokens": 83200
+    },
+    "coverage_repair": {
+      "input_tokens": 4688,
+      "output_tokens": 974,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

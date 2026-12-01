@@ -1,0 +1,75 @@
+{
+  "instance_id": "openai__codex@8c952af",
+  "repo": "openai/codex",
+  "base_commit": "d6182becbe155776b159270fe4a5e88d607f0c5e",
+  "head_commit": "8c952af20fe791cc0c5d0a59089d3329968b4373",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 167.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "codex-rs/core/src/client_common.rs",
+      "line": 198,
+      "summary": "ResponsesApiRequest 的 store 字段没删，两个单测却删了赋值，测试代码编译不过",
+      "failure_scenario": "ResponsesApiRequest 结构体仍保留 pub(crate) store: bool，但同一文件里两个单测构造结构体字面量时把 store: true 删掉了，也没用 ..Default::default() 兜底。Rust 结构体字面量必须写全所有字段，这两处会报 missing field `store`，导致 codex-core 的单测编译失败、整个 core 测试套件跑不起来。",
+      "severity": "P1",
+      "category": "可测试性",
+      "confidence": 0.93,
+      "rule": "BUILD-001"
+    },
+    {
+      "file": "codex-rs/protocol/src/mcp_protocol.rs",
+      "line": 373,
+      "summary": "Profile 删掉 disable_response_storage 后，mcp-server 测试仍在赋值该字段，编译失败",
+      "failure_scenario": "mcp_protocol::Profile 里的 disable_response_storage 被删除，但 mcp-server/tests/suite/config.rs 仍用结构体字面量构造 Profile 并赋值 disable_response_storage: Some(false)，会报 no field `disable_response_storage` on type `Profile`。mcp-server 的测试 crate 因此编译不过，`get_config_toml_parses_all_fields` 等用例无法运行。",
+      "severity": "P1",
+      "category": "可维护",
+      "confidence": 0.9,
+      "rule": "BUILD-002"
+    },
+    {
+      "file": "codex-rs/protocol/src/models.rs",
+      "line": 51,
+      "summary": "Reasoning 的 id 不再序列化后，会话记录写盘再读回会失败，恢复会话会静默丢掉所有 reasoning 项",
+      "failure_scenario": "ResponseItem 既用于发请求，也被 rollout 记录直接序列化写进 jsonl、再用 serde_json::from_value::<ResponseItem> 读回来恢复会话。Reasoning 的 id 是必填 String，加上 #[serde(skip_serializing)] 后写盘的行里没有 id 字段，读回时反序列化报 missing field `id`，被 get_rollout_history 当作解析失败 warn 一下然后丢弃。结果是恢复旧会话时，所有 reasoning 项（连同其中的 encrypted_content）都消失，模型失去上一轮的推理上下文，用户只看到 resume 后表现变差。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "SERIALIZATION-001"
+    },
+    {
+      "file": "codex-rs/core/src/client.rs",
+      "line": 195,
+      "summary": "store 被硬编码为 false，请求结构中的 store 字段现在始终为 false",
+      "failure_scenario": "原先 store 根据 prompt.store 和 auth_mode 决定；现在新代码直接把它设为 false，因此 prompt.store=true 的路径不再向服务端持久化响应。依赖服务端存储的调用方将失去响应存储和后续按 ID 引用。如果其他地方仍假定 store=true 会生效，行为会静默改变。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "功能开关类字段被无条件覆盖"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\openai__codex\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\openai__codex@8c952af.diff\n  caseId              openai__codex@8c952af\n  --issue             (未传)\n  --taskId            openai__codex@8c952af\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 11 / not-reached 34（no-signal=7 budget=27）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 12/19 / 新候选 1 / no-issue 11 / 预算跳过 27 / 验证拒绝 4\n✓ 完成 · 耗时 165.8s · 模型调用 23 次 · token 输入 23,511（未命中） · 输出 17,869 · 缓存命中 657,536（96.5%） · 工具 33 次（主会话 33 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0101\n[time] 阶段耗时 | 总墙钟 167.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.6%)\n[time] 阶段 | 六阶段审计 138.6s (83.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 27.3s (16.4%)\n[time] 审计明细 | P1 3.5s (2.6%) | P2 6.0s (4.3%) | P3 9.3s (6.7%) | P4 91.6s (66.2%) | P5 23.0s (16.6%) | P6 5.0s (3.6%)\n[usage] 任务总计 | 模型调用 35 次（Agent 23 + 一次性 12） | token 输入 29,172（未命中） | 输出 20,738 | 缓存命中 664,704（95.8%） | $0.0118\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,353 / 输出 2,515 / 缓存 7,168） | 独立证伪 4 次（输入 4,308 / 输出 354 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\openai__codex@8c952af\\audit\\20261201_062022_713.json",
+  "token_usage": {
+    "input_tokens": 29172,
+    "output_tokens": 20738,
+    "cache_read_input_tokens": 664704
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 23511,
+      "output_tokens": 17869,
+      "cache_read_input_tokens": 657536
+    },
+    "coverage_repair": {
+      "input_tokens": 5661,
+      "output_tokens": 2869,
+      "cache_read_input_tokens": 7168
+    }
+  }
+}

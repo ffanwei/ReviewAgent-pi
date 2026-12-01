@@ -1,0 +1,65 @@
+{
+  "instance_id": "timescale__timescaledb@7148e5c",
+  "repo": "timescale/timescaledb",
+  "base_commit": "d0fe7370082dbc57d391d5168705909809bd880f",
+  "head_commit": "7148e5c7d90c9da819a8ca77b79664fac300ca60",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 106.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "sql/policy_api.sql",
+      "line": 94,
+      "summary": "新增的 refresh_newest_first 参数没有被 C 实现读取，传 false 也不会生效",
+      "failure_scenario": "SQL 层给 add_continuous_aggregate_policy 加了第 11 个参数 refresh_newest_first，但底层 C 入口完全没有消费它：policy_refresh_cagg_add 只读取 0~9 号参数，policy_refresh_cagg_add_internal 的签名里没有这个参数，组装 job config jsonb 时也没有写入 refresh_newest_first 键。结果是用户显式写 refresh_newest_first => false 会被静默忽略，策略仍然按“最新优先”刷新；而读取侧的 policy_refresh_cagg_get_refresh_newest_first 在键不存在时默认返回 true，把这个错误也一起藏住了，功能和文档承诺完全不符。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.9,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "tsl/src/continuous_aggs/refresh.c",
+      "line": 1145,
+      "summary": "批次改成 ASC 排序后，首尾批次仍按“第一条是最新批”对齐窗口端点，会算出错误且重叠的刷新窗口",
+      "failure_scenario": "分批列表的构建逻辑默认“第一条就是最新批次”：i == 0 时把该批 end 强制改成无界（end_isnull=true），最后一条时把该批 start 强制改成 -infinity。现在 ORDER BY 方向可以由 refresh_newest_first 控制，一旦按 ASC（旧的在先）排序，第一条就变成最旧的批次，它会被刷成“从最旧时间一直到无界”；最后一条则变成“从 -infinity 到它的结束时间”。最典型的用法 end_offset => NULL（原始窗口 end_isnull 为真）正好会触发，此时第一批实际覆盖整个刷新范围，后续批次再做重复刷新，分批等于失效。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.78,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "sql/updates/latest-dev.sql",
+      "line": 23,
+      "summary": "新增参数默认值 true 会改变既有调用的刷新顺序语义",
+      "failure_scenario": "新版 add_continuous_aggregate_policy 在参数列表末尾追加 refresh_newest_first BOOL = true。既有用户和既有测试若按位置传参或依赖默认行为调用该函数，升级后会默认从最新数据开始刷新，而不是原先的刷新顺序，行为在升级后静默改变。由于旧函数已被 DROP 且新参数的默认值不是中性值（NULL 或 false），这是一个默认值语义变更点，需要确认是否与主分支策略一致，以及是否应改用 NULL 默认值让 C 层回落到旧的刷新顺序，避免升级后刷新策略被无声切换。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "新增可选参数时默认值不应改变既有调用方的运行时行为，除非显式声明为破坏性变更并做兼容处理"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\timescale__timescaledb\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\timescale__timescaledb@7148e5c.diff\n  caseId              timescale__timescaledb@7148e5c\n  --issue             (未传)\n  --taskId            timescale__timescaledb@7148e5c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 10 / not-reached 6（budget=6）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 11/11 / 新候选 1 / no-issue 10 / 预算跳过 6 / 验证拒绝 0\n✓ 完成 · 耗时 104.7s · 模型调用 13 次 · token 输入 24,647（未命中） · 输出 11,367 · 缓存命中 270,464（91.6%） · 工具 17 次（主会话 17 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0074\n[time] 阶段耗时 | 总墙钟 105.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.9%)\n[time] 阶段 | 六阶段审计 88.8s (83.9%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 16.0s (15.1%)\n[time] 审计明细 | P1 43.0s (48.5%) | P2 3.4s (3.8%) | P3 5.5s (6.2%) | P4 11.5s (13.0%) | P5 21.1s (23.9%) | P6 4.1s (4.6%)\n[usage] 任务总计 | 模型调用 22 次（Agent 13 + 一次性 9） | token 输入 33,067（未命中） | 输出 12,820 | 缓存命中 270,464（89.1%） | $0.0090\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 7,251 / 输出 1,368 / 缓存 0） | 独立证伪 1 次（输入 1,169 / 输出 85 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\timescale__timescaledb@7148e5c\\audit\\20261201_053904_020.json",
+  "token_usage": {
+    "input_tokens": 33067,
+    "output_tokens": 12820,
+    "cache_read_input_tokens": 270464
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 24647,
+      "output_tokens": 11367,
+      "cache_read_input_tokens": 270464
+    },
+    "coverage_repair": {
+      "input_tokens": 8420,
+      "output_tokens": 1453,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

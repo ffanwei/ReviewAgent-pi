@@ -1,0 +1,115 @@
+{
+  "instance_id": "lvgl__lvgl@e526b2a",
+  "repo": "lvgl/lvgl",
+  "base_commit": "244b3b996e0b331468cf5967c937029535af569c",
+  "head_commit": "e526b2a1faa4672eeb3610b466ecc25b1abb220b",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 219.1,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 8,
+  "review_output": [
+    {
+      "file": "src/widgets/span/lv_span.c",
+      "line": 216,
+      "summary": "lv_span_set_text_fmt 的释放条件写错，每次格式化更新都会漏掉上一段文本",
+      "failure_scenario": "新函数在替换 span 文本前，用 `span->txt == NULL && span->static_flag` 判断是否释放旧文本。这个条件永远不会成立：`txt == NULL` 时没有内存可释放，而 `static_flag == 1` 时文本是外部静态字符串本来就不该释放。结果是真正的泄漏场景（`txt != NULL` 且 `static_flag == 0`，即上一次是动态分配的文本）完全没被释放。由于 lv_observer 的 span_text_observer_cb 在每次 Subject 变化时都会调用这个函数，文本会随每次通知持续泄漏，长时间运行的小内存设备会被逐渐吃光。lv_spangroup_set_span_text_fmt（第 274 行）是同一段复制代码，问题相同。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "MEMORY-LEAK-001"
+    },
+    {
+      "file": "src/others/xml/parsers/lv_xml_obj_parser.c",
+      "line": 903,
+      "summary": "grid dsc 数组少分配一个元素，结尾写 LV_GRID_TEMPLATE_LAST 时越界 4 字节",
+      "failure_scenario": "这里用字符串里空格的数量作为数组长度，再 `+1` 当作放 LV_GRID_TEMPLATE_LAST 的位置。但 `\"20 fr(1) 30\"` 这类没有结尾空格的字符串，空格数是 1、词元数是 2，实际需要 3 个槽位，只分配了 2 个；解析循环把两个词元写进 0、1 之后，第 920 行又写 `dsc_array[2] = LV_GRID_TEMPLATE_LAST`，越界写 4 字节。这是稳定的堆越界写，会破坏堆管理数据，典型表现是后续 malloc/free 崩溃（且崩溃点离现场很远，很难定位）。只有值恰好以空格结尾时才不越界。",
+      "severity": "P0",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "BUFFER-OVERFLOW-001"
+    },
+    {
+      "file": "src/others/xml/lv_xml_style.c",
+      "line": 293,
+      "summary": "样式注册里同样的 grid dsc 数组分配少一格，越界写入堆内存",
+      "failure_scenario": "lv_xml_style_register 里新增的 grid dsc 解析与 lv_xml_obj_parser 中的实现是同一份逻辑：用空格数 +1 分配，却在解析完所有词元后再写一个 LV_GRID_TEMPLATE_LAST 结尾。`\"1 fr(1) 1\"` 这种写法会产生 3 个词元，只分配 2 个 int32_t，第 309 行写到下标 2，造成堆越界写。全局样式（globals.xml 中定义）加载时就会触发。",
+      "severity": "P0",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "BUFFER-OVERFLOW-001"
+    },
+    {
+      "file": "src/others/xml/lv_xml_style.c",
+      "line": 312,
+      "summary": "样式注册里分配的 dsc 数组从不释放，且重复注册同一属性会残留旧数组",
+      "failure_scenario": "lv_xml_style_register 中 malloc 出来的 dsc_array 只交给了 lv_style_set_grid_column_dsc_array（该函数仅保存指针，不复制内容），之后没有任何释放路径：xml_style 随 scope 销毁时这块内存就丢了。对比同一 MR 在 lv_xml_obj_parser.c:922 的做法——那里给对象注册了 LV_EVENT_DELETE 回调来释放数组，样式注册这条路却少了这一步。样式被重复注册（同名样式扩展属性）时，前一次分配的数组也会被新指针覆盖，同样泄漏。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "MEMORY-LEAK-002"
+    },
+    {
+      "file": "src/others/observer/lv_observer.h",
+      "line": 548,
+      "summary": "lv_spangroup_bind_span_text 的声明被 LV_USE_LABEL 保护，实现却在 LV_USE_SPAN 里",
+      "failure_scenario": "头文件用 `#if LV_USE_LABEL` 包住 lv_spangroup_bind_span_text 的声明，而 lv_observer.c 里的实现是 `#if LV_USE_SPAN`。当 LV_USE_SPAN=1、LV_USE_LABEL=0（同时开 LV_USE_XML）时，lv_xml_spangroup_parser.c 调用这个函数会拿不到原型，编译报隐式声明错误或因参数转换出错；反过来 LV_USE_LABEL=1、LV_USE_SPAN=0 时声明存在但没有定义，一旦有人调用就是链接错误。这种非默认配置在裁剪 LVGL 的小项目里很常见。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.75,
+      "rule": "CONFIG-GUARD-001"
+    },
+    {
+      "file": "src/others/observer/lv_observer.c",
+      "line": 836,
+      "summary": "observer 可能为 NULL，直接解引用会崩，同时 user_data 泄漏",
+      "failure_scenario": "lv_subject_add_observer_obj 在 subject 未初始化（LV_SUBJECT_TYPE_INVALID）或内存分配失败时返回 NULL。这里拿到返回值后不判空就写 `observer->auto_free_user_data = 1;`，属于空指针解引用，直接崩溃；而且此前 lv_zalloc 的 user_data 也没人释放，形成泄漏。传入未初始化的 Subject 时，原本只会收到一条警告，现在会变成崩溃。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "NULL-SAFETY-002"
+    },
+    {
+      "file": "src/others/xml/parsers/lv_xml_obj_parser.c",
+      "line": 905,
+      "summary": "解析 grid dsc 时把只读/共享的属性字符串就地截断，常量会被永久破坏",
+      "failure_scenario": "`char * value_buf = (char *)value;` 把 const 字符串强制转成可写指针，随后 lv_xml_split_str 会把每个空格改成 '\\0'。属性值可能并不属于本次解析：resolve_consts 会把 `#const_name` 直接替换成全局常量表里那份共享字符串（lv_xml.c:712），样式注册路径同样会这么替换（lv_xml_style.c:99）。于是写入 '\\0' 等于把全局常量改成只剩第一段，之后再引用这个常量（其它控件、其它属性、重复创建的界面）只会拿到被截断的值，表现为难以复现的错乱布局。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CONST-MUTATION-001"
+    },
+    {
+      "file": "xmls/lv_textarea.xml",
+      "line": 9,
+      "summary": "XML 元数据把属性名改成 placeholder_text，但解析器仍只认 placeholder",
+      "failure_scenario": "xmls/lv_textarea.xml 把属性名从 `placeholder` 改成了 `placeholder_text`，可是 lv_xml_textarea_parser.c 判断的仍然是 `lv_streq(\"placeholder\", name)`。按新元数据（或用它生成/提示的编辑器）写出的 `placeholder_text=\"...\"` 会被解析器直接忽略，占位文本静默不生效，也不会给出任何警告。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "CONSISTENCY-003"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\lvgl__lvgl\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\lvgl__lvgl@e526b2a.diff\n  caseId              lvgl__lvgl@e526b2a\n  --issue             (未传)\n  --taskId            lvgl__lvgl@e526b2a\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 6 / no-issue 4 / not-reached 57（no-signal=7 budget=50）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 4/11 / 新候选 0 / no-issue 4 / 预算跳过 50 / 验证拒绝 6\n✓ 完成 · 耗时 214.3s · 模型调用 25 次 · token 输入 32,723（未命中） · 输出 24,584 · 缓存命中 1,124,480（97.2%） · 工具 42 次（主会话 42 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0146\n[time] 阶段耗时 | 总墙钟 216.4s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.9s (0.9%)\n[time] 阶段 | 六阶段审计 187.0s (86.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 27.5s (12.7%)\n[time] 审计明细 | P1 6.9s (3.7%) | P2 2.9s (1.6%) | P3 11.2s (6.0%) | P4 133.2s (71.5%) | P5 24.6s (13.2%) | P6 7.5s (4.0%)\n[usage] 任务总计 | 模型调用 38 次（Agent 25 + 一次性 13） | token 输入 39,757（未命中） | 输出 27,246 | 缓存命中 1,132,928（96.6%） | $0.0164\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 492 / 输出 2,326 / 缓存 8,448） | 独立证伪 5 次（输入 6,542 / 输出 336 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\lvgl__lvgl@e526b2a\\audit\\20261201_063049_959.json",
+  "token_usage": {
+    "input_tokens": 39757,
+    "output_tokens": 27246,
+    "cache_read_input_tokens": 1132928
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 32723,
+      "output_tokens": 24584,
+      "cache_read_input_tokens": 1124480
+    },
+    "coverage_repair": {
+      "input_tokens": 7034,
+      "output_tokens": 2662,
+      "cache_read_input_tokens": 8448
+    }
+  }
+}

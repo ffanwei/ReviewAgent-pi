@@ -1,0 +1,85 @@
+{
+  "instance_id": "bitcoin__bitcoin@e98c51f",
+  "repo": "bitcoin/bitcoin",
+  "base_commit": "663a9cabf811e2fc53102bc6da00d09fc99d1d81",
+  "head_commit": "e98c51fcce9ae3f441a416cab32a5c85756c6c64",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 356.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "src/init.cpp",
+      "line": 1598,
+      "summary": "命令行 -proxy 会被 bitcoin.conf 里的 proxy 反覆盖，可能让流量绕过用户指定的代理",
+      "failure_scenario": "新的实现在一个循环里按顺序应用 args.GetArgs(\"-proxy\") 返回的所有值，后处理的覆盖先处理的。但 GetArgs 返回的顺序是「命令行值在前、配置文件（含 settings.json）值在后」：命令行来源不会把合并标记为结束，低优先级来源的值会被追加到列表尾部。结果是用户在命令行写 -proxy=1.2.3.4:1111，而 bitcoin.conf 里残留 proxy=127.0.0.1:9050 时，最终生效的是配置文件里的代理；如果配置文件是 proxy=0（文档中说明的关闭代理写法），命令行要用的代理会被清空，节点变成完全不走代理、直接连明网。这既和本次新增文档「command line overrides the config file」相反，也相对旧实现（GetArg 单值、命令行优先）是行为回退，且属于隐私/安全问题而不是显示问题。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.78,
+      "rule": "PRIVACY-001"
+    },
+    {
+      "file": "src/init.cpp",
+      "line": 1610,
+      "summary": "-proxy=0=<网络> 这种「只清某个网络代理」的写法会让节点误以为配了代理，静默关闭监听",
+      "failure_scenario": "新语法允许 -proxy=0=cjdns、-proxy=0=tor 这种形式用来单独清掉某个网络的代理，此时一个有效代理都没有。但 InitParameterInteraction 仍按老写法把 -proxy 当成单值字符串，只和 \"0\"、\"\" 比较：\"0=cjdns\" 既不等于 \"0\" 也不等于空，于是被判定为「配了代理」，软设置 -listen=0、-natpmp=0、-discover=0。结果是用户只想清掉某个网络的代理，节点却悄悄不再接受入站连接，并在日志里打出 '-proxy set -> setting -listen=0' 这种与事实不符的说明。同样的漏洞也影响只给某个网络配代理时的判断一致性。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CONFIG-INTERACTION-001"
+    },
+    {
+      "file": "src/init.cpp",
+      "line": 1599,
+      "summary": "unix socket 路径里含 '=' 时会被当成网络后缀，节点直接启动失败",
+      "failure_scenario": "新代码用 rfind('=') 把 -proxy 的值拆成「地址」和「网络名」两段，但 unix: 路径本身允许包含 '='。例如 -proxy=unix:/home/me/tor=socket 在本次变更前是合法的 unix socket 代理路径，现在会被拆成地址 unix:/home/me/tor 和后缀 socket，因为 socket 不是合法网络名，节点会以 \"Unrecognized network in -proxy=...\" 报错退出，原本可用的配置无法启动。CheckHostPortOptions 里同样的切片逻辑也让这类路径在校验阶段走的是另一条分支。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "PARSING-001"
+    },
+    {
+      "file": "test/functional/feature_proxy.py",
+      "line": 489,
+      "summary": "测试用 -proxy=0=cjdns 删代理，但从未建立 CJDNS 代理，断言无法验证删除逻辑",
+      "failure_scenario": "该用例的用意是验证用 '0' 可以移除已有代理。但前面启动节点时只给了 -proxy=127.1.1.1:1111，没有为 cjdns 网络设置任何代理；因此 nets[\"cjdns\"][\"proxy\"] 本来就是空，断言始终成立，即使删除逻辑失效（例如 '0=cjdns' 被忽略或报错）测试也照样通过。应先用 -proxy=127.x.x.x:port=cjdns 建立 cjdns 代理，再在同一或下一次启动中加上 -proxy=0=cjdns 验证其被清空。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.75,
+      "rule": "测试应当真正覆盖被测行为：验证删除前必须先建立对应状态，否则断言恒真、失去检测能力"
+    },
+    {
+      "file": "doc/tor.md",
+      "line": 60,
+      "summary": "新增的 -connect/-addnode/-seednode 说明删掉了“需要 SOCKS5”这一前提条件",
+      "failure_scenario": "旧文档在说明 -connect/-addnode/-seednode 时明确写了“It requires SOCKS5”，意思是只有代理走 SOCKS5 时才能把 .onion 地址填进这些参数。改写后这句被删掉，用户可能误以为任意代理（比如 HTTP 代理或 unix socket 之外的配置）都能解析 .onion 地址，按文档配置后连接失败却找不到原因。建议保留“需要 SOCKS5 代理”这一限制说明。",
+      "severity": "P3",
+      "category": "可读性",
+      "confidence": 0.62,
+      "rule": "文档改写不应遗漏影响用户配置正确性的关键前提条件"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\bitcoin__bitcoin\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\bitcoin__bitcoin@e98c51f.diff\n  caseId              bitcoin__bitcoin@e98c51f\n  --issue             (未传)\n  --taskId            bitcoin__bitcoin@e98c51f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 4 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 6/7 / 新候选 2 / no-issue 4 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 353.9s · 模型调用 27 次 · token 输入 30,983（未命中） · 输出 43,870 · 缓存命中 1,250,048（97.6%） · 工具 45 次（主会话 45 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0201\n[time] 阶段耗时 | 总墙钟 355.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.3%)\n[time] 阶段 | 六阶段审计 332.5s (93.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 21.9s (6.2%)\n[time] 审计明细 | P1 16.3s (4.9%) | P2 3.6s (1.1%) | P3 5.1s (1.5%) | P4 287.8s (86.6%) | P5 14.5s (4.4%) | P6 5.1s (1.5%)\n[usage] 任务总计 | 模型调用 35 次（Agent 27 + 一次性 8） | token 输入 38,744（未命中） | 输出 46,146 | 缓存命中 1,256,960（97.0%） | $0.0219\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 2,917 / 输出 1,913 / 缓存 4,864） | 独立证伪 3 次（输入 4,844 / 输出 363 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\bitcoin__bitcoin@e98c51f\\audit\\20261201_063918_693.json",
+  "token_usage": {
+    "input_tokens": 38744,
+    "output_tokens": 46146,
+    "cache_read_input_tokens": 1256960
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 30983,
+      "output_tokens": 43870,
+      "cache_read_input_tokens": 1250048
+    },
+    "coverage_repair": {
+      "input_tokens": 7761,
+      "output_tokens": 2276,
+      "cache_read_input_tokens": 6912
+    }
+  }
+}

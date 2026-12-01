@@ -30,18 +30,22 @@ import {
 } from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
+import type { RepoSnapshotFile } from "../loop/messages.js";
 import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import type { UsageLedger } from "../observability/usage-ledger.js";
 import type { ConfigSnapshot, SplitLimits } from "../shared/config.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
+import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { guardMrBoundary, type MrBoundaryDecision } from "./mr-boundary-guard.js";
 import { diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
 import {
   detectRepoSnapshotSide,
   type RepoSnapshotSideRecord,
 } from "./repo-side.js";
+import { findingContentKey } from "../finding/finding-key.js";
 import { mergeShardFindings } from "./findings-merge.js";
 import { mergeCoverageLedgers } from "./coverage-ledger.js";
 import { mergeCoverageRepairAudits } from "./coverage-repair.js";
@@ -80,6 +84,14 @@ export interface ReviewRunInput {
   /** 本地 git 仓库快照路径（base = MR 前版本） */
   readonly repoPath: string;
   readonly diff: string;
+  /**
+   * 输入语义（缺省 `diff` = 现有 MR 行为，逐字节不变）。
+   * `repo` = 全仓扫描：初始消息用文件快照、系统提示用 scan Zone A；
+   * `diff` 仍作为工具 / 证据门的底稿（合成 diff 的行号 = 真实行号）。
+   */
+  readonly reviewMode?: "diff" | "repo";
+  /** `repo` 模式的文件快照；在场时初始 user 消息不出现 diff 头。 */
+  readonly fileSnapshot?: readonly RepoSnapshotFile[];
   readonly issueDescription: string;
   readonly apiKey: string;
   /** 网关 base URL（配置 `reviewer.baseUrl`；缺省官方 api.deepseek.com） */
@@ -101,6 +113,11 @@ export interface ReviewRunInput {
    * `modelFallback` 与 run.json 同名字段。缺省 = 无替换（整键缺席）。
    */
   readonly modelFallback?: ModelFallbackRecord;
+  /**
+   * 用量账本（ADR-0066 收敛）：调用方传入时所有 pass 共用同一账本，便于
+   * CLI / repo 在 run 结束后做只读投影；缺席 = 本 run 自建一个。
+   */
+  readonly usageLedger?: UsageLedger;
   /** 传输层注入（离线 = fakeFetch；线上 = 真 fetch） */
   readonly fetch: FetchFunction;
   /** 运行留痕根目录（fixture 或真实 runs/）；布局 `<runsRoot>/{runs,audit}/` */
@@ -189,6 +206,12 @@ export interface ReviewRunResult {
   /** 检视意见导出路径（ADR-0013）：`reviews_en.json` */
   readonly reviewsPath: string;
   /**
+   * 呈现层 findings（genericReview 抑制命中项已去掉）：中文 tips / MCP 上报
+   * 使用；`reviews_all.json` / stdout 仍用 record 里的全量 findings。
+   * 无抑制时缺席。
+   */
+  readonly presentationFindings?: readonly Finding[];
+  /**
    * 收尾摘要用的观测值（**不进审计 / RunRecord 字节**）：
    * Context Ledger 命中次数（重复读取返回 "Already loaded" 引用的次数，
    * 主会话 + 规则 Skill 会话合计）。
@@ -199,6 +222,12 @@ export interface ReviewRunResult {
    * 文件里，轻量快照不带，所以这个数只能从返回值上取。
    */
   readonly modelCalls: number;
+  /**
+   * 本 run 的用量账本（ADR-0066）：Agent / Skill / 一次性调用 / 覆盖补漏
+   * 全部按 pass scope 记在这里；CLI 与 repo 汇总只做只读投影，不再各自
+   * 手工相加 audit.usage + coverageRepair.usage。
+   */
+  readonly usageLedger: UsageLedger;
   /** 规则 Skill 会话里的 `bash` 调用数（指标 `toolCalls` 不含它，摘要行单列） */
   readonly skillBashCalls: number;
   /**
@@ -534,7 +563,7 @@ async function executeSinglePass(
     ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
   };
   const record = buildRunRecord({
-    source: "mr",
+    source: context.source ?? "mr",
     caseId: context.caseId,
     rep: context.rep,
     model: context.modelId,
@@ -554,8 +583,12 @@ async function executeSinglePass(
       transcriptPath: pass.transcriptPath,
       transcriptPaths: [pass.transcriptPath],
       reviewsPath: pass.reviewsPath,
+      ...(pass.suppressedFindingKeys.length > 0
+        ? { presentationFindings: pass.presentationFindings }
+        : {}),
       ledgerHitCount: pass.ledgerHitCount,
       modelCalls: pass.modelCalls,
+      usageLedger: context.usageLedger,
       skillBashCalls: pass.skillBashCalls,
       ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
       ...(context.repoSnapshotSide !== undefined
@@ -598,6 +631,13 @@ async function aggregateShards(
   executed: readonly ExecutedPass[],
 ): Promise<ReviewOutcome> {
   const findings = mergeShardFindings(executed.map((entry) => entry.pass.findings));
+  // 呈现层抑制（genericReview）：内容键跨片合并；reviews_all 仍用全量 findings。
+  const suppressedFindingKeySet = new Set(
+    executed.flatMap((entry) => entry.pass.suppressedFindingKeys),
+  );
+  const presentationFindings = findings.filter(
+    (finding) => !suppressedFindingKeySet.has(findingContentKey(finding)),
+  );
   // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
   const coverage = mergeCoverageLedgers(executed.map((entry) => entry.pass.coverage));
   // 覆盖缺口补漏（F-01b）：各片补漏审计求和；未启用时整键不写。
@@ -641,9 +681,11 @@ async function aggregateShards(
     dropped: 0,
   };
   let evidenceGroundingMode: "warn" | "drop" | undefined;
+  let genericReview: RunAudit["genericReview"];
 
   for (const { pass } of executed) {
     usage = addUsage(usage, pass.usage);
+    genericReview = mergeGenericReviewSuppressions(genericReview, pass.audit.genericReview);
     toolCalls += pass.toolCalls;
     rounds = Math.max(rounds, pass.rounds);
     truncated = truncated || pass.audit.truncated;
@@ -760,6 +802,7 @@ async function aggregateShards(
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
+    ...(genericReview !== undefined ? { genericReview } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
     ...(Object.values(rejectionCounts).some((count) => count > 0) ? { rejectionCounts } : {}),
     ...(evidenceGroundingMode !== undefined && evidenceGroundingCounts.checked > 0
@@ -795,7 +838,7 @@ async function aggregateShards(
     buildReviewsExport({
       generatedAt: finishedAt,
       runId: aggRunId,
-      source: "mr",
+      source: context.source ?? "mr",
       caseId: context.caseId,
       rep: context.rep,
       model: context.modelId,
@@ -835,7 +878,7 @@ async function aggregateShards(
     };
   });
   const record = buildRunRecord({
-    source: "mr",
+    source: context.source ?? "mr",
     caseId: context.caseId,
     rep: context.rep,
     model: context.modelId,
@@ -857,8 +900,10 @@ async function aggregateShards(
       transcriptPath: executed[0]?.pass.transcriptPath ?? "",
       transcriptPaths: executed.map((entry) => entry.pass.transcriptPath),
       reviewsPath,
+      ...(suppressedFindingKeySet.size > 0 ? { presentationFindings } : {}),
       ledgerHitCount,
       modelCalls,
+      usageLedger: context.usageLedger,
       skillBashCalls,
       ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
       ...(context.repoSnapshotSide !== undefined

@@ -1,0 +1,85 @@
+{
+  "instance_id": "browser-use__browser-use@aab7b3b",
+  "repo": "browser-use/browser-use",
+  "base_commit": "515b94225aa86c40dc2c20034055ab8bcc88c6ae",
+  "head_commit": "aab7b3bb54e2b15ee3b32ad7de74c91fc8b22f52",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 152.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "browser_use/browser/browser.py",
+      "line": 283,
+      "summary": "启动内置浏览器时写死 channel='chrome'，没装本机 Google Chrome 的环境会直接起不来",
+      "failure_scenario": "_setup_builtin_browser 里给 launch 加了 channel='chrome'，这会强制使用系统已安装的 Google Chrome 稳定版，而不是 Patchright 自己下载的 Chromium。按文档安装的用户只跑过 `playwright install`，Docker/CI 镜像里通常也没有 Google Chrome，于是浏览器根本起不来，报 “Chromium distribution 'chrome' is not found” 一类错误。另外 channel 是 chromium 专属参数，当 browser_class 配成 'firefox' 或 'webkit' 时传 'chrome' 会被拒绝，这两个分支直接不可用。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "RELIABILITY-BROWSER-LAUNCH-001"
+    },
+    {
+      "file": "browser_use/browser/context.py",
+      "line": 414,
+      "summary": "viewport 只在 headless 下设置，有界面模式页面被固定成 1280x720，截图和可视区域变小",
+      "failure_scenario": "新的 kwargs 组装把 viewport/no_viewport 放进 `if self.browser.config.headless:` 分支，非 headless（默认 headless=False）时两个参数都不传，Playwright 就退回默认 viewport 1280x720。改动前这里固定传 no_viewport=True，可视区域跟着真实窗口大小。结果是有界面模式下 take_screenshot(full_page=False) 截出来只有 1280x720，判断元素是否在视口内的范围也一起缩小。同时 BrowserContextConfig.no_viewport 字段现在没有任何读取点，配置失效。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RELIABILITY-VIEWPORT-002"
+    },
+    {
+      "file": "browser_use/browser/browser.py",
+      "line": 127,
+      "summary": "disable_security 只靠 Agent 复制过去，直接用 browser.new_context() 时 bypass_csp 不生效",
+      "failure_scenario": "改成传 self.config.new_context_config 之后，上下文读的是 BrowserContextConfig.disable_security，而 BrowserConfig.disable_security 只由 Agent.__init__ 手工拷进 new_context_config。绕过 Agent、直接 `await browser.new_context()` 的写法（文档里就有）拿到的是默认 False，即使 BrowserConfig(disable_security=True) 也不会传 bypass_csp / ignore_https_errors，跨域 iframe 等依赖该开关的能力悄悄失效。同一条赋值还会就地改写共享的 new_context_config，多个 Agent 复用同一个 Browser 时，后构造的会覆盖前一个的设置。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CONFIG-PROPAGATION-001"
+    },
+    {
+      "file": "pyproject.toml",
+      "line": 19,
+      "summary": "运行时已切到 patchright，但 playwright 依赖和部分 playwright 导入仍保留",
+      "failure_scenario": "新增 patchright 依赖后 playwright 仍留在依赖列表里，而运行时导入已全部换成 patchright。环境里会同时装两套浏览器驱动，用户还要额外执行 patchright 自己的浏览器安装步骤；examples/custom-functions/action_filters.py 和 tests/test_action_filters.py 里仍然 `from playwright.async_api import Page`，回调拿到的实际是 patchright 的 Page 对象，类型来源不一致。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "MAINTAINABILITY-DEPENDENCY-003"
+    },
+    {
+      "file": "browser_use/agent/service.py",
+      "line": 261,
+      "summary": "安全开关被无条件覆盖",
+      "failure_scenario": "无论 Browser 是外部注入的还是内部新建的，这里都把 new_context_config.disable_security 强制改成 browser.config.disable_security。如果调用方在 new_context_config 上单独配置了 disable_security（例如为某个上下文单独开或关安全校验），该配置会被静默丢弃，实际行为与调用方配置不一致；并且在注入 browser 时修改共享配置对象，会顺带影响复用的该 browser 的其他上下文。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "不要用无条件赋值覆盖调用方显式传入的配置，应只在未设置时同步默认值或保留原有取值"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\browser-use__browser-use\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\browser-use__browser-use@aab7b3b.diff\n  caseId              browser-use__browser-use@aab7b3b\n  --issue             (未传)\n  --taskId            browser-use__browser-use@aab7b3b\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 1 / not-reached 11（no-signal=6 budget=5）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 2/8 / 新候选 1 / no-issue 1 / 预算跳过 5 / 验证拒绝 6\n✓ 完成 · 耗时 150.7s · 模型调用 14 次 · token 输入 17,555（未命中） · 输出 15,906 · 缓存命中 275,584（94.0%） · 工具 16 次（主会话 16 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0077\n[time] 阶段耗时 | 总墙钟 151.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.5%)\n[time] 阶段 | 六阶段审计 118.2s (78.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 32.6s (21.5%)\n[time] 审计明细 | P1 5.4s (4.6%) | P2 2.7s (2.3%) | P3 8.0s (6.8%) | P4 59.6s (50.5%) | P5 34.1s (28.9%) | P6 8.3s (7.0%)\n[usage] 任务总计 | 模型调用 29 次（Agent 14 + 一次性 15） | token 输入 24,807（未命中） | 输出 18,816 | 缓存命中 280,576（91.9%） | $0.0095\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,242 / 输出 2,348 / 缓存 4,992） | 独立证伪 7 次（输入 6,010 / 输出 562 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\browser-use__browser-use@aab7b3b\\audit\\20261201_061329_660.json",
+  "token_usage": {
+    "input_tokens": 24807,
+    "output_tokens": 18816,
+    "cache_read_input_tokens": 280576
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 17555,
+      "output_tokens": 15906,
+      "cache_read_input_tokens": 275584
+    },
+    "coverage_repair": {
+      "input_tokens": 7252,
+      "output_tokens": 2910,
+      "cache_read_input_tokens": 4992
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "instance_id": "gofr-dev__gofr@b9cdcbb",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "7f1760b083ea23ffd95fdf83467bdfa21735df81",
+  "head_commit": "b9cdcbb2b9fc78499d15d51ffbb7c861592b0efe",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 110.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "pkg/gofr/http/responder.go",
+      "line": 31,
+      "summary": "Response.Data 里放 File 时不再按文件输出，文件下载接口会变成 JSON",
+      "failure_scenario": "以前 handler 先把 Response 拆成 resp.Data 再交给 Respond，responder 的类型 switch 能看到 Data 的真实类型；现在 data 一直是 response.Response，只会命中新增分支，Data 内部的 File/Raw 永远走不到对应分支。于是 `Response{Data: response.File{...}}` 会被当成普通结构体做 JSON 编码，Content-Type 被改成 application/json，客户端拿到的是 {\"Content\":\"<base64>\",\"ContentType\":\"image/png\"} 这样一段 JSON，而不是文件字节。给文件响应加 Content-Disposition、Cache-Control 这类头部是 Response.Headers 的典型用法，这类接口会直接坏掉。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "pkg/gofr/http/responder.go",
+      "line": 32,
+      "summary": "没设置 metadata 时响应体仍输出 \"metadata\": null，和文档承诺不一致",
+      "failure_scenario": "内部 response 结构的 Metadata 字段是 interface{}，把 nil 的 map[string]any 塞进去后，这个 interface 本身不为 nil，所以 `json:\"metadata,omitempty\"` 不会起作用。结果是每个返回 response.Response 但没填 Metadata 的接口，响应体里都会多一个 \"metadata\":null。而本次 MR 的文档明确写着「不提供 metadata 时响应只有 data 字段」，客户端如果按字段存在即读取的方式解析，会把 null 当成空对象来处理，容易出现类型错误。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "SERIALIZATION-001"
+    },
+    {
+      "file": "pkg/gofr/handler.go",
+      "line": 102,
+      "summary": "状态码判断对象从 Data 变成包装结构，错误响应可能变 206、POST 变 201",
+      "failure_scenario": "getStatusCode 靠 data 是否为 nil 来决定错误响应的状态码，又靠 data 是否存在决定 POST 返回 201 还是 202。现在传进 Respond 的是非 nil 的 response.Response 包装结构，这个判断就恒为「有数据」。于是 handler 返回 `response.Response{}, err`（例如只想在错误响应上加 header）时，原本用错误自带状态码（404/500）返回，现在会变成 206 Partial Content；POST 返回空的 response.Response 时也会从 202 Accepted 变成 201 Created。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CORRECTNESS-003"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\gofr-dev__gofr@b9cdcbb.diff\n  caseId              gofr-dev__gofr@b9cdcbb\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@b9cdcbb\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 2 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 2/4 / 新候选 0 / no-issue 2 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 108.7s · 模型调用 13 次 · token 输入 16,232（未命中） · 输出 12,694 · 缓存命中 205,568（92.7%） · 工具 14 次（主会话 14 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0064\n[time] 阶段耗时 | 总墙钟 109.6s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.8%)\n[time] 阶段 | 六阶段审计 96.1s (87.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 12.6s (11.5%)\n[time] 审计明细 | P1 5.7s (5.9%) | P2 2.2s (2.3%) | P3 7.6s (7.9%) | P4 35.2s (36.7%) | P5 40.0s (41.7%) | P6 5.2s (5.4%)\n[usage] 任务总计 | 模型调用 19 次（Agent 13 + 一次性 6） | token 输入 25,970（未命中） | 输出 13,957 | 缓存命中 205,568（88.8%） | $0.0081\n[usage] 一次性明细 | 覆盖补漏 4 次（输入 5,568 / 输出 1,106 / 缓存 0） | 独立证伪 2 次（输入 4,170 / 输出 157 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\gofr-dev__gofr@b9cdcbb\\audit\\20261201_051140_526.json",
+  "token_usage": {
+    "input_tokens": 25970,
+    "output_tokens": 13957,
+    "cache_read_input_tokens": 205568
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 16232,
+      "output_tokens": 12694,
+      "cache_read_input_tokens": 205568
+    },
+    "coverage_repair": {
+      "input_tokens": 9738,
+      "output_tokens": 1263,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

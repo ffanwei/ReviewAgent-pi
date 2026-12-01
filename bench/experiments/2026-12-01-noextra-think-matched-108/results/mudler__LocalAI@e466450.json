@@ -1,0 +1,65 @@
+{
+  "instance_id": "mudler__LocalAI@e466450",
+  "repo": "mudler/LocalAI",
+  "base_commit": "78533d7230bdb5e352e325c15d0d53f38428b08e",
+  "head_commit": "e466450c007539a2b1e4d2951c6756ff004a2b52",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 101.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "core/http/endpoints/openai/completion.go",
+      "line": 183,
+      "summary": "非流式 /v1/completions 的 token 用量统计被改成了恒为 0",
+      "failure_scenario": "这次改动删掉了 totalTokenUsage 对 Prompt 和 Completion 的累加，只留下了 timing 的累加，但响应里的 prompt_tokens/completion_tokens/total_tokens 仍然取自 totalTokenUsage。结果是非流式的 /v1/completions 无论生成多少内容，返回的 usage 都是 0，依赖这些数字计费、限额或统计的调用方会全部算错。对比同批改动的 edit.go，那边两类累加都保留了，说明这里是漏改。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.93,
+      "rule": "CORRECTNESS-USAGE-001"
+    },
+    {
+      "file": "core/config/application_config.go",
+      "line": 103,
+      "summary": "机器标识默认取主机名并回给所有调用方，会暴露内部主机名",
+      "failure_scenario": "WithMachineTag 在没配置 --machine-tag 时会自动用 os.Hostname() 当默认值，随后各 endpoint 把这个值写进响应头 LocalAI-Machine-Tag。也就是说默认情况下任何能调用接口的客户端都能读到服务器的内部主机名，而这个改动对应的 timing 数据反而要求客户端显式传 LocalAI-Extra-Usage 才返回，两者的默认策略不一致。内部主机名常被用来做资产指纹和横向移动定位，暴露出去属于不必要的信息泄露。",
+      "severity": "P2",
+      "category": "安全",
+      "confidence": 0.55,
+      "rule": "SECURITY-INFO-LEAK-001"
+    },
+    {
+      "file": "core/http/endpoints/openai/chat.go",
+      "line": 187,
+      "summary": "LocalAI-Extra-Usage 只看非空，传 false 也会打开 timing 输出",
+      "failure_scenario": "开关判断写的是 c.Get(\"LocalAI-Extra-Usage\", \"\") != \"\"，只要这个头出现且不为空就算开启。客户端按常见习惯传 LocalAI-Extra-Usage: false 或 0 时，timing 字段依然会被返回，请求方的开关语义失效。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-FLAG-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mudler__LocalAI\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\mudler__LocalAI@e466450.diff\n  caseId              mudler__LocalAI@e466450\n  --issue             (未传)\n  --taskId            mudler__LocalAI@e466450\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 4 / not-reached 49（no-signal=4 budget=45）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 4/8 / 新候选 0 / no-issue 4 / 预算跳过 45 / 验证拒绝 4\n✓ 完成 · 耗时 100.4s · 模型调用 11 次 · token 输入 14,698（未命中） · 输出 11,645 · 缓存命中 257,792（94.6%） · 工具 16 次（主会话 16 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0060\n[time] 阶段耗时 | 总墙钟 101.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.7%)\n[time] 阶段 | 六阶段审计 79.2s (78.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 21.3s (21.0%)\n[time] 审计明细 | P1 5.8s (7.3%) | P2 3.9s (4.9%) | P3 9.5s (12.0%) | P4 24.9s (31.5%) | P5 26.3s (33.3%) | P6 8.7s (11.0%)\n[usage] 任务总计 | 模型调用 23 次（Agent 11 + 一次性 12） | token 输入 19,612（未命中） | 输出 13,655 | 缓存命中 263,168（93.1%） | $0.0073\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,327 / 输出 1,714 / 缓存 5,376） | 独立证伪 4 次（输入 3,587 / 输出 296 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\mudler__LocalAI@e466450\\audit\\20261201_064034_464.json",
+  "token_usage": {
+    "input_tokens": 19612,
+    "output_tokens": 13655,
+    "cache_read_input_tokens": 263168
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 14698,
+      "output_tokens": 11645,
+      "cache_read_input_tokens": 257792
+    },
+    "coverage_repair": {
+      "input_tokens": 4914,
+      "output_tokens": 2010,
+      "cache_read_input_tokens": 5376
+    }
+  }
+}

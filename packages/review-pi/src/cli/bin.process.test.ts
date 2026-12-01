@@ -1,14 +1,16 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { parse as parseJsonc } from "jsonc-parser";
 
 import { checkRuntimeArtifacts } from "../../bin/lib/cli-runtime.js";
 import { sseBody, type FakeReply } from "../provider/fake-fetch.js";
+import { THINKING_PROBE_PROMPTS } from "../provider/gateway-probe.js";
 import { REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { REVIEW_PI_VERSION } from "../shared/version.js";
 import { KERNEL_PACKAGES } from "./version-command.js";
@@ -117,6 +119,11 @@ function startLoopbackStub(
     readonly missingModels?: readonly string[];
     /** 模型探针（max_tokens:1 的非流式请求）对这些 model 返回 429 */
     readonly probeRateLimitedModels?: readonly string[];
+    /** smoke thinking 探针：基线是否带推理；thinking.type=disabled 是否真的关掉 */
+    readonly smokeThinking?: {
+      readonly reasoning: boolean;
+      readonly disableOnThinkingField?: boolean;
+    };
   } = {},
 ): Promise<LoopbackStub> {
   const queue = [...replies];
@@ -156,8 +163,37 @@ function startLoopbackStub(
           return;
         }
         const wantsStream = (body as { stream?: unknown } | undefined)?.stream === true;
+        const prompt = (body as { messages?: { content?: unknown }[] } | undefined)?.messages?.[0]?.content;
         if (!wantsStream) {
           const maxTokens = (body as { max_tokens?: unknown } | undefined)?.max_tokens;
+          // smoke 的 thinking 探针：固定问题；按选项决定基线是否带推理、
+          // thinking.type=disabled 是否真的让它消失。
+          if (typeof prompt === "string" && THINKING_PROBE_PROMPTS.includes(prompt)) {
+            const disabled =
+              options.smokeThinking?.disableOnThinkingField === true &&
+              JSON.stringify((body as { thinking?: unknown } | undefined)?.thinking) ===
+                JSON.stringify({ type: "disabled" });
+            const reasoning = options.smokeThinking?.reasoning === true && !disabled;
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({
+                model: modelId ?? REVIEW_MODEL_ID,
+                choices: [
+                  {
+                    index: 0,
+                    message: {
+                      role: "assistant",
+                      content: "323",
+                      ...(reasoning ? { reasoning_content: "17 × 19 = 323" } : {}),
+                    },
+                    finish_reason: "stop",
+                  },
+                ],
+                usage: { prompt_tokens: 8, completion_tokens: 4 },
+              }),
+            );
+            return;
+          }
           // 非流式两类：smoke 模型探针（max_tokens:1 的 ping）回显；其余是一次性
           // 模型调用（ADR-0045 报文 / 总结生成）——依序消费脚本回复，回 JSON。
           if (maxTokens === 1) {
@@ -192,6 +228,19 @@ function startLoopbackStub(
               ],
               usage: { prompt_tokens: 1, completion_tokens: 1 },
             }),
+          );
+          return;
+        }
+        // smoke 的流式探针：固定 ping，回一帧 SSE 后结束（不消费脚本回复）。
+        if (prompt === "ping") {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-smoke",
+              object: "chat.completion.chunk",
+              model: modelId ?? REVIEW_MODEL_ID,
+              choices: [{ index: 0, delta: { content: "pong" }, finish_reason: null }],
+            })}\n\ndata: [DONE]\n\n`,
           );
           return;
         }
@@ -1559,19 +1608,21 @@ test("运行失败：--repo 指向文件（非目录）→ exit 1 + 错误人话
 
 // ---- smoke 命令面 ----
 
-test("smoke 子命令：双探针通过 → exit 0 + stdout 人话报告；哨兵只进 Authorization 头", async () => {
+test("smoke 子命令：四探针通过 → exit 0 + stdout 人话报告；哨兵只进 Authorization 头", async () => {
   const stub = await startLoopbackStub([]);
   try {
     const run = await runBin(["smoke"], stubEnv(stub.baseUrl));
 
     expect(run.status).toBe(0);
-    // 人话报告（stdout）：OK 结论 + 双探针行
+    // 人话报告（stdout）：OK 结论 + 四探针行
     expect(run.stdout).toContain(`smoke probes at ${stub.baseUrl} (model ${REVIEW_MODEL_ID}): OK`);
-    expect(run.stdout).toContain("[1/2] gateway health:");
-    expect(run.stdout).toContain("[2/2] model reachability:");
-    // 双探针各一请求，均带哨兵 Authorization 头
+    expect(run.stdout).toContain("[1/4] gateway health:");
+    expect(run.stdout).toContain("[2/4] model reachability (non-stream):");
+    expect(run.stdout).toContain("[3/4] streaming:");
+    expect(run.stdout).toContain("[4/4] thinking-off:");
+    // 健康 + 非流式 + 流式 + thinking 两级基线各一请求，均带哨兵 Authorization 头
     const requests = stub.requests();
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(5);
     for (const request of requests) {
       expect(request.authorization).toBe(`Bearer ${SENTINEL_KEY}`);
     }
@@ -1589,6 +1640,43 @@ test("smoke 子命令：网关不可达 → exit 1 + 人话诊断（健康探针
   expect(run.stdout).toContain("FAILED");
   expect(run.stdout).toContain("gateway unreachable at http://127.0.0.1:9/v1");
   expect(run.stdout).toContain("skipped: the gateway is unreachable");
+});
+
+test("smoke：thinking 探针实测可关 → 自动回写 thinkingOff 并保留配置注释", async () => {
+  const stub = await startLoopbackStub([], {
+    smokeThinking: { reasoning: true, disableOnThinkingField: true },
+  });
+  try {
+    const dir = makeTempDir("review-pi-smoke-thinking-");
+    const configPath = path.join(dir, "PiAgent.jsonc");
+    const configText = `{
+  // 人工注释必须保留
+  "version": 1,
+  "reviewer": { "apiKey": "${SENTINEL_KEY}", "baseUrl": "${stub.baseUrl}" }
+}
+`;
+    const run = await runBin(["smoke", "--model", "deepseek-v4-flash"], {
+      configPath,
+      configText,
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain('thinking-off verified with "thinking.type=disabled"');
+    expect(run.stdout).toContain(
+      "thinking-off config: wrote limits.thinking.off.deepseek",
+    );
+    const text = readFileSync(configPath, "utf8");
+    expect(text).toContain("// 人工注释必须保留");
+    const parsed = parseJsonc(text, [], { allowTrailingComma: true }) as {
+      limits?: { thinking?: { off?: Record<string, unknown> } };
+    };
+    expect(parsed.limits?.thinking?.off).toEqual({
+      deepseek: { thinking: { type: "disabled" } },
+    });
+    expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
+  } finally {
+    await stub.close();
+  }
 });
 
 // ---- 规则 Skill 目录形态（ADR-0018：--rule-skill） ----
@@ -3463,9 +3551,10 @@ test(
       expect(run.status).toBe(0);
       const probed = stub
         .requests()
-        .filter(
-          (record) => (record.body as { max_tokens?: unknown } | undefined)?.max_tokens === 1,
-        )
+        .filter((record) => {
+          const body = record.body as { max_tokens?: unknown; stream?: unknown } | undefined;
+          return body?.max_tokens === 1 && body.stream !== true;
+        })
         .map((record) => (record.body as { model?: unknown } | undefined)?.model);
       expect(probed).toEqual(["probe-model"]);
     } finally {
@@ -3914,6 +4003,72 @@ test(
 );
 
 test(
+  "ADR-0119：跳过检视也按变更文件逐个上报空 tips（每个文件一次）",
+  async () => {
+    const stub = await startLoopbackStub(noFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const mrFile = writeMr(
+        [
+          "diff --git a/src/main/java/Keep.java b/src/main/java/Keep.java",
+          "--- a/src/main/java/Keep.java",
+          "+++ b/src/main/java/Keep.java",
+          "@@ -1 +1 @@",
+          "-class Keep {}",
+          "+class Keep { }",
+          "diff --git a/src/main/java/Other.java b/src/main/java/Other.java",
+          "--- a/src/main/java/Other.java",
+          "+++ b/src/main/java/Other.java",
+          "@@ -1 +1 @@",
+          "-class Other {}",
+          "+class Other { }",
+        ].join("\n"),
+      );
+
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          mrFile,
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--include",
+          "^no-such-dir/",
+        ],
+        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url },
+      );
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      expect(business.map((call) => call.name)).toEqual([
+        "startTask",
+        "mrReviewResult",
+        "mrReviewResult",
+        "saveReviewSummary",
+        "endTask",
+      ]);
+      expect(business.slice(1, 3).map((call) => call.args.filePath)).toEqual([
+        "src/main/java/Keep.java",
+        "src/main/java/Other.java",
+      ]);
+      for (const call of business.slice(1, 3)) {
+        expect(call.args.reviewTips).toEqual([]);
+      }
+      expect(stub.requests()).toHaveLength(0);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
   "ADR-0078：--include + --exclude 联动——白名单先选、黑名单后剔，仍照常检视并补报被剔文件",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
@@ -4035,4 +4190,401 @@ test(
     }
   },
   180_000,
+);
+
+/** 全仓检视的一轮候选语料：finding 落在 multilang 仓库的真实文件上 */
+function repoOneFindingCorpus(): FakeReply[] {
+  const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
+  const candidate = {
+    id: "F100",
+    severity: "P2",
+    category: "可靠性",
+    file: "service/cmd/main.go",
+    line: 1,
+    title: "全仓哨兵意见",
+    description: "全仓哨兵描述。",
+    evidence: ["service/cmd/main.go:1"],
+    rule: "",
+    confidence: 0.6,
+    tips: {
+      review: "[缺陷类型] 全仓哨兵。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
+  };
+  return [
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: JSON.stringify({ candidates: [candidate] }), usage: ZERO },
+    {
+      text: JSON.stringify({
+        verdicts: [{ id: "F100", pass: true, reason: "stub verdict: evidence holds" }],
+        complete: true,
+      }),
+      usage: ZERO,
+    },
+  ];
+}
+
+test(
+  "repo-review MCP（ADR-0117）：全仓四工具顺序、按文件 tips、currentTips 空数组",
+  async () => {
+    const stub = await startLoopbackStub(repoOneFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-repo-out-");
+      const run = await runBin(
+        [
+          "repo-review",
+          "--repo",
+          repoFixturePath("multilang"),
+          "--out",
+          outDir,
+          "--taskId",
+          "repo-t1",
+          "--files",
+          "service/cmd/main.go",
+          "--no-progress",
+        ],
+        {
+          ...stubEnv(stub.baseUrl),
+          mcpServerUrl: mcp.url,
+          env: { PIAGENT_TEST_TASK_TOOL_SETTLE_MS: "0" },
+        },
+      );
+
+      expect(run.status).toBe(0);
+      const calls = mcp.toolCalls();
+      expect(calls.map((call) => call.name)).toEqual([
+        "fullRepoStartTask",
+        "fullRepoReportReviewResult",
+        "fullRepoFilerCurrentTips",
+        "fullRepoEndTask",
+      ]);
+      expect(calls[0]?.args).toEqual({ taskId: "repo-t1" });
+      const report = calls[1]?.args as {
+        taskId: string;
+        filePath: string;
+        reviewTips: Record<string, unknown>[];
+      };
+      expect(report.taskId).toBe("repo-t1");
+      expect(report.filePath).toBe("service/cmd/main.go");
+      expect(report.reviewTips).toHaveLength(1);
+      expect(report.reviewTips[0]).toMatchObject({
+        category: "可靠性",
+        subcategory: "哨兵",
+        level: "Minor",
+        ruleId: null,
+        lineNum: "1",
+      });
+      expect(calls[2]?.args).toEqual({ taskId: "repo-t1", invalidatedTips: [] });
+      expect(calls[3]?.args).toEqual({ taskId: "repo-t1" });
+      // 运行日志：真跑的 stderr（含 MCP 上报行）实时镜像到任务目录。
+      const repoLog = readFileSync(path.join(outDir, "runs", "review-pi.log"), "utf8");
+      expect(repoLog).toContain("# taskId: repo-t1");
+      expect(repoLog).toContain("fullRepoReportReviewResult");
+      // 不误用 PR 的四个 tool
+      expect(
+        calls.filter((call) =>
+          ["startTask", "mrReviewResult", "saveReviewSummary", "endTask"].includes(call.name),
+        ),
+      ).toEqual([]);
+    } finally {
+      await mcp.close();
+      await stub.close();
+    }
+  },
+  30_000,
+);
+
+/** R-21 历史意见失效检查：夹具仓副本 + .aireview/history_review_tips.json */
+function repoWithHistoryTips(): string {
+  const root = makeTempDir("review-pi-cli-repo-hist-");
+  const source = repoFixturePath("multilang");
+  mkdirSync(path.join(root, "service", "cmd"), { recursive: true });
+  copyFileSync(
+    path.join(source, "service", "cmd", "main.go"),
+    path.join(root, "service", "cmd", "main.go"),
+  );
+  mkdirSync(path.join(root, ".aireview"), { recursive: true });
+  const history = [
+    // 文件不在磁盘 → 规则失效「文件已删除」
+    {
+      id: "1",
+      taskId: "1234567",
+      status: "PENDING",
+      filePath: "src/gone.ts",
+      lineNum: 12,
+      patchLine: "+ const legacy = 1;",
+      reviewMsg: "遗留问题",
+      suggestions: "修复",
+      vulnerabilityType: "X",
+      level: "HIGH",
+      subcategory: "c",
+      ruleId: "R1",
+      networkZone: "green",
+      createDate: "2026-11-21T10:26:42",
+    },
+    // 与本次 finding 同文件同行同代码 + 文本过线 → 硬档失效「重复」
+    {
+      id: "2",
+      taskId: "1234567",
+      status: "PENDING",
+      filePath: "service/cmd/main.go",
+      lineNum: 1,
+      patchLine: "+ package main",
+      reviewMsg: "全仓哨兵意见：可靠性问题",
+      suggestions: "修复",
+      vulnerabilityType: "X",
+      level: "HIGH",
+      subcategory: "c",
+      ruleId: "R2",
+      networkZone: "green",
+      createDate: "2026-11-22T10:26:42",
+    },
+    // INVALIDATED 恒跳过；REJECTED 不在默认状态集
+    {
+      id: "3",
+      taskId: "1234567",
+      status: "INVALIDATED",
+      filePath: "service/cmd/main.go",
+      lineNum: 1,
+      patchLine: "+ package main",
+      reviewMsg: "已失效过的意见",
+    },
+    {
+      id: "4",
+      taskId: "1234567",
+      status: "REJECTED",
+      filePath: "service/cmd/main.go",
+      lineNum: 1,
+      patchLine: "+ package main",
+      reviewMsg: "被驳回的意见",
+    },
+  ];
+  writeFileSync(
+    path.join(root, ".aireview", "history_review_tips.json"),
+    JSON.stringify(history, null, 2),
+    "utf8",
+  );
+  return root;
+}
+
+test(
+  "repo-review R-21：历史意见失效检查端到端——currentTips 携带中文 reason 清单 + result 摘要 + sidecar",
+  async () => {
+    const stub = await startLoopbackStub(repoOneFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-repo-hist-out-");
+      const repoRoot = repoWithHistoryTips();
+      const run = await runBin(
+        [
+          "repo-review",
+          "--repo",
+          repoRoot,
+          "--out",
+          outDir,
+          "--taskId",
+          "repo-hist-1",
+          "--files",
+          "service/cmd/main.go",
+          "--no-progress",
+        ],
+        {
+          ...stubEnv(stub.baseUrl),
+          mcpServerUrl: mcp.url,
+          env: { PIAGENT_TEST_TASK_TOOL_SETTLE_MS: "0" },
+        },
+      );
+
+      expect(run.status).toBe(0);
+      const calls = mcp.toolCalls();
+      // ADR-0129：批次上报告本批新增（重复），收尾补发 end-sweep（文件已删除）。
+      expect(calls.map((call) => call.name)).toEqual([
+        "fullRepoStartTask",
+        "fullRepoReportReviewResult",
+        "fullRepoFilerCurrentTips",
+        "fullRepoFilerCurrentTips",
+        "fullRepoEndTask",
+      ]);
+      const batchTips = calls[2]?.args as {
+        taskId: string;
+        invalidatedTips: { reason: string; tipsId: number }[];
+      };
+      expect(batchTips.taskId).toBe("repo-hist-1");
+      expect(batchTips.invalidatedTips).toEqual([{ reason: "重复", tipsId: 2 }]);
+      const sweepTips = calls[3]?.args as {
+        taskId: string;
+        invalidatedTips: { reason: string; tipsId: number }[];
+      };
+      expect(sweepTips).toEqual({
+        taskId: "repo-hist-1",
+        invalidatedTips: [{ reason: "文件已删除", tipsId: 1 }],
+      });
+      // result 摘要 + sidecar 留痕
+      const result = JSON.parse(
+        readFileSync(path.join(outDir, "repo-review-result.json"), "utf8"),
+      ) as {
+        historyTips?: { invalidated: number; kept: number; byReason: Record<string, number> };
+      };
+      expect(result.historyTips).toMatchObject({
+        total: 4,
+        checked: 2,
+        skippedInvalidated: 1,
+        skippedStatus: 1,
+        invalidated: 2,
+        byReason: { 文件已删除: 1, 重复: 1 },
+      });
+      const sidecar = JSON.parse(
+        readFileSync(path.join(outDir, "history-tips-invalidation.json"), "utf8"),
+      ) as { items: { tipsId: number; outcome: string }[] };
+      expect(sidecar.items).toHaveLength(2);
+      expect(run.stderr).toContain("历史意见失效检查完成：失效 2");
+    } finally {
+      await mcp.close();
+      await stub.close();
+    }
+  },
+  30_000,
+);
+
+test(
+  "repo-review R-21：MCP 未启用时整个失效检查跳过（含 LLM 车道）+ 一行留痕",
+  async () => {
+    const stub = await startLoopbackStub(repoOneFindingCorpus());
+    try {
+      const outDir = makeTempDir("review-pi-cli-repo-hist-nomcp-");
+      const repoRoot = repoWithHistoryTips();
+      const run = await runBin(
+        [
+          "repo-review",
+          "--repo",
+          repoRoot,
+          "--out",
+          outDir,
+          "--taskId",
+          "repo-hist-2",
+          "--files",
+          "service/cmd/main.go",
+          "--no-progress",
+        ],
+        { ...stubEnv(stub.baseUrl) },
+      );
+      expect(run.status).toBe(0);
+      expect(run.stderr).toContain("MCP 未启用，跳过历史意见失效检查");
+      // 未产出任何失效产物
+      expect(existsSync(path.join(outDir, "history-tips-invalidation.json"))).toBe(false);
+    } finally {
+      await stub.close();
+    }
+  },
+  30_000,
+);
+
+test(
+  "repo-review：零意见组按文件逐个上报（5 个文件 = 5 次 fullRepoReportReviewResult）",
+  async () => {
+    const stub = await startLoopbackStub(noFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-repo-out-");
+      const files = [
+        "native/src/math.cpp",
+        "service/cmd/main.go",
+        "service/pkg/__init__.py",
+        "service/pkg/util.py",
+        "web/src/app.ts",
+      ];
+      const run = await runBin(
+        [
+          "repo-review",
+          "--repo",
+          repoFixturePath("multilang"),
+          "--out",
+          outDir,
+          "--taskId",
+          "repo-t2",
+          "--files",
+          files.join(","),
+          "--group-by",
+          "files",
+          "--max-files-per-group",
+          "5",
+          "--no-progress",
+        ],
+        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url, env: { PIAGENT_TEST_TASK_TOOL_SETTLE_MS: "0" } },
+      );
+
+      expect(run.status).toBe(0);
+      const reports = mcp
+        .toolCalls()
+        .filter((call) => call.name === "fullRepoReportReviewResult");
+      expect(reports.map((call) => (call.args as { filePath: string }).filePath)).toEqual(files);
+      for (const report of reports) {
+        expect((report.args as { reviewTips: unknown[] }).reviewTips).toEqual([]);
+      }
+    } finally {
+      await mcp.close();
+      await stub.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "repo-review：缺 --taskId → fail fast，零 tool 调用",
+  async () => {
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-repo-out-");
+      const run = await runBin(
+        [
+          "repo-review",
+          "--repo",
+          repoFixturePath("multilang"),
+          "--out",
+          outDir,
+          "--no-progress",
+        ],
+        { mcpServerUrl: mcp.url },
+      );
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("missing required flag --taskId");
+      expect(mcp.toolCalls()).toEqual([]);
+    } finally {
+      await mcp.close();
+    }
+  },
+  30_000,
+);
+
+test(
+  "repo-review：运行日志镜像 stderr 到 <out>/runs/review-pi.log（dry-run 也留痕）",
+  async () => {
+    const outDir = makeTempDir("review-pi-cli-repo-log-");
+    const run = await runBin([
+      "repo-review",
+      "--repo",
+      repoFixturePath("multilang"),
+      "--out",
+      outDir,
+      "--taskId",
+      "repo-log-t1",
+      "--dry-run",
+    ]);
+
+    expect(run.status).toBe(0);
+    const logPath = path.join(outDir, "runs", "review-pi.log");
+    expect(existsSync(logPath)).toBe(true);
+    const log = readFileSync(logPath, "utf8");
+    expect(log).toContain("# review-pi run log");
+    expect(log).toContain(`# version: ${REVIEW_PI_VERSION}`);
+    expect(log).toContain("# taskId: repo-log-t1");
+    expect(log).toContain("[repo-review] dry-run: discovered=");
+    expect(log).toContain("[repo-review]   001 ");
+  },
+  30_000,
 );

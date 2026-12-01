@@ -1,0 +1,75 @@
+{
+  "instance_id": "ClickHouse__ClickHouse@79224f2",
+  "repo": "ClickHouse/ClickHouse",
+  "base_commit": "cb7d649b965c4049bf97942db7125cce1154ca38",
+  "head_commit": "79224f240cf020f73a9f492ce293d046fc0b7949",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 139.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+      "line": 251,
+      "summary": "压缩 new_batch 时没有同步压缩 file_metadatas，导致对象与元数据错位",
+      "failure_scenario": "跳过无法处理的文件后，代码把 new_batch 压缩成只保留非空项，但 file_metadatas 仍保持原来的长度和下标。之后 next() 用同一个 index 同时取 object_infos[index] 和 file_metadatas[index]，此时两者已指向不同的文件。debug 版会因路径不一致的 chassert 直接报错；release 版会把 A 文件的 metadata 配给 B 文件对象，后续 finalizeProcessed / finalizeFailed 就会把 A 文件的状态写到 B 文件的 keeper 节点上。表现是文件被错误标记为已处理（数据丢失）或被错误标记为失败。只要批次里出现一个被跳过的文件（例如该文件在本地表状态已是 Processing 或重试次数已用完），后面所有文件都会错位。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.9,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+      "line": 265,
+      "summary": "新增的 try_lock 拦不住注释里描述的跨表并发场景",
+      "failure_scenario": "新加的注释说 try_lock 失败是因为同一台服务器上有多个表在处理同一个 keeper 路径。但 processing_lock 属于 FileStatus，而 FileStatus 是每个表的 ObjectStorageQueueMetadata 自己维护的（local_file_statuses 是表实例的成员），两个表拿到的不是同一个 mutex，所以这个 try_lock 在跨表场景下永远不会失败。另外锁在函数返回时就释放，此时还没提交 ZK multi，也没调用 finalizeProcessing 把状态置为 Processing，保护窗口只覆盖准备请求这一步。结果是注释描述的问题（同机多表处理同一路径导致整批 set-processing 请求失败、退化成逐个文件重试）依然存在，新增的判断基本不生效。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CONCURRENCY-002"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+      "line": 217,
+      "summary": "成功日志仍用 new_batch.size()，把被跳过的文件也算进去了",
+      "failure_scenario": "本批次现在可能包含被跳过的项（new_batch 中被置为 nullptr 的位置），但这条成功日志仍然打印 new_batch.size()，而下面真正执行 finalizeProcessing 的循环会跳过这些项。日志报出的文件数会多于实际设为 processing 的数量，排查「哪些文件为什么没被处理」时容易被误导。",
+      "severity": "P3",
+      "category": "可读性",
+      "confidence": 0.75,
+      "rule": "LOGGING-003"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+      "line": 286,
+      "summary": "状态不可处理分支里多打印了一条不相关的日志",
+      "failure_scenario": "这个分支已经打印了「文件状态不可处理（重试次数 x/y）」，紧接着又原样打印「文件正在被本机另一个表处理」。后一条跟实际原因无关，看日志的人会以为是并发冲突，实际只是状态检查没过，排查时造成干扰。",
+      "severity": "P3",
+      "category": "可读性",
+      "confidence": 0.78,
+      "rule": "LOGGING-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ClickHouse__ClickHouse\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\ClickHouse__ClickHouse@79224f2.diff\n  caseId              ClickHouse__ClickHouse@79224f2\n  --issue             (未传)\n  --taskId            ClickHouse__ClickHouse@79224f2\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 2 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 2/4 / 新候选 0 / no-issue 2 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 135.5s · 模型调用 13 次 · token 输入 18,925（未命中） · 输出 15,063 · 缓存命中 185,344（90.7%） · 工具 13 次（主会话 13 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0074\n[time] 阶段耗时 | 总墙钟 136.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 125.3s (91.8%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 10.4s (7.6%)\n[time] 审计明细 | P1 8.8s (7.0%) | P2 2.2s (1.8%) | P3 12.9s (10.3%) | P4 56.6s (45.2%) | P5 38.3s (30.6%) | P6 6.4s (5.1%)\n[usage] 任务总计 | 模型调用 18 次（Agent 13 + 一次性 5） | token 输入 22,241（未命中） | 输出 16,043 | 缓存命中 186,880（89.4%） | $0.0081\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 1,270 / 输出 846 / 缓存 1,536） | 独立证伪 2 次（输入 2,046 / 输出 134 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\ClickHouse__ClickHouse@79224f2\\audit\\20261201_063006_679.json",
+  "token_usage": {
+    "input_tokens": 22241,
+    "output_tokens": 16043,
+    "cache_read_input_tokens": 186880
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18925,
+      "output_tokens": 15063,
+      "cache_read_input_tokens": 185344
+    },
+    "coverage_repair": {
+      "input_tokens": 3316,
+      "output_tokens": 980,
+      "cache_read_input_tokens": 1536
+    }
+  }
+}

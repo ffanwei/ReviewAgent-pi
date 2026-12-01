@@ -107,8 +107,12 @@
     // 最后一轮强制 complete：模型说「还要再审」也不再开新轮，本轮产出即最终结果；
     // 轮次上限是成本线，不是失败（不产生截断）。范围 1–20。
     // stageCompression：off（默认）= 六阶段各发一次请求；compact = 合并 Phase 1+2、Phase 1 不调工具、
-    // Phase 3 无额外上下文需求时跳过 Phase 4（审计仍保留六阶段记录）；off = 六阶段各发一次请求。
-    "loop": { "maxRounds": 3, "phase5Sweep": false, "stageCompression": "off" },
+    // Phase 3 无额外上下文需求时跳过 Phase 4（审计仍保留六阶段记录）。
+    "loop": {
+      "maxRounds": 3,                    // 轮次上限（1–20）。
+      "phase5Sweep": false,              // Phase 5 补扫请求（F-06 实验开关，缺省关；开启会改变请求字节，需重录 replay）。
+      "stageCompression": "off"          // off = 六阶段各发一次；compact = 按上面规则合并 / 跳过阶段。
+    },
     // 各阶段超时（毫秒）。
     "timeouts": {
       "skillPassMs": 1200000,            // 单个规则 Skill 会话的总超时。
@@ -116,7 +120,7 @@
       "ruleSkillExtractMs": 30000,       // 规则包 zip 解压超时。
       "ripgrepMs": 30000,                // ripgrep 单次调用超时。
       "probeHealthMs": 15000,            // smoke 网关健康探针超时。
-      "probeModelMs": 120000,            // smoke 模型探针超时。
+      "probeModelMs": 120000,            // smoke 模型 / 流式 / thinking 探针单次请求超时。
       "reviewTurnMs": 180000,            // 主检视回合 / 规则 Skill 会话单次请求的建立超时（流开始前的等待）。
       "oneShotMs": 300000,               // 片级报文 / 收尾总结单次请求超时。
     },
@@ -142,7 +146,7 @@
     },
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
-    // 0–1，缺省 0.5（= 过滤 Low 档）；0 = 不过滤。
+    // 0–1，缺省 0.3（保留 Medium / Low 长尾，ADR-0114 / ADR-0116）；0 = 不过滤。
     "confidence": { "min": 0.3 },
     // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
@@ -173,12 +177,69 @@
       "includeRegex": [],
       "excludeRegex": []
     },
+    // 全仓扫描（repo-review / repo-spike）缺省值：CLI 显式旗标优先于这里。
+    // 5 文件/组来自全仓实跑结论：单组超过 5 个文件后注意力下降。
+    // maxGroupChars=80000 约 2,270 行；maxFileChars=120000 约 3,400 行（按 35.2 B/行）。
+    // 单文件估算超过 maxGroupChars 但不超过 maxFileChars 时单独成组（大文件例外），
+    // 不再整文件跳过；超过 maxFileChars 才在枚举阶段跳过。
+    // 工具预算按文件数分配：min(maxToolCallsPerGroup, maxToolCallsPerFile × 文件数)；
+    // 5 文件组默认 8 × 5 = 40 次。
+    // includeRegex / excludeRegex 匹配仓库相对 POSIX 路径；exclude 优先。
+    "repoScan": {
+      "groupBy": "directory",            // 分组维度：directory（按目录）/ files / language / none。
+      "maxFilesPerGroup": 5,             // 每组最多文件数。
+      "maxGroupChars": 80000,            // 每组字符预算（diff / 源码合计）。
+      "maxGroups": 500,                  // 组数上限；超出直接报错，需收窄 --path 或显式调高。
+      "maxFiles": 2000,                  // 参与扫描的文件总数上限；枚举后截断，其余记为 max-files。
+      "maxFileChars": 120000,            // 单文件字符上限；超过则在枚举阶段跳过。
+      "maxToolCallsPerFile": 8,          // 每文件工具调用预算。
+      "maxToolCallsPerGroup": 40,        // 每组工具调用总预算（按文件数分配，见上方公式）。
+      "maxRounds": 1,                    // 每组检视轮次上限。
+      "groupConcurrency": 1,             // 组并发数（1 = 串行）。
+      "maxTotalTokens": 0,               // 整轮 token 上限（0 = 不限）；到达后不再启动新组。
+      // groupAttempts：单组最多尝试次数（仅临时错误重试）；groupTimeBudgetMs：
+      // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试。
+      "groupAttempts": 3,
+      "groupTimeBudgetMs": 600000,
+      "includeTests": false,             // 是否纳入测试文件（缺省 false = 跳过）。
+      // git 仓库默认只检视已跟踪文件；false = 同时纳入未被 .gitignore 排除的
+      // untracked 文件（旧行为）。非 git 仓库此开关不生效。
+      "trackedOnly": true,
+      // 历史意见失效检查（R-21，repo 模式专用）：<repo>/.aireview/history_review_tips.json
+      // 里哪些状态参与失效/重复判定。可选值 PENDING（待处理，缺省只查它）/
+      // ACCEPTED（人工已采纳——误失效代价最高，需要显式加入才检查）/
+      // REJECTED（人工已驳回——平台侧可能已不展示，加入前先确认清理它有收益）。
+      // INVALIDATED（已失效过）恒不参与，写进列表会报错。空数组 = 不检查。
+      // semanticVerdict：LLM 语义裁决开关——确定性规则无法判定的中间地带
+      // （锚点变更 / 配对疑问）发一次性结构化裁决；false = 保守保留只留痕。
+      "historyTips": {
+        "statuses": ["PENDING"],         // 参与失效 / 重复判定的历史意见状态；空数组 = 不检查。
+        "semanticVerdict": { "enabled": true }  // 中间地带是否发一次性 LLM 语义裁决；false = 保守保留。
+      },
+      "includeRegex": [],
+      "excludeRegex": []
+    },
+    // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
+    // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
+    // 缺省关闭，避免改变既有测量面；开启后 MR 的 Phase 5 请求字节会变化，
+    // 需要重录 replay 并重跑基线。
+    "languageRules": { "mr": false, "repo": false },
     // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
     // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
     // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；
     // 关闭 = 同文件远处、甚至未改动文件里的意见也保留。
     // contextLines 取值 0–2000；0 = 只保留 hunk 内。
     "findingScope": { "enabled": true, "contextLines": 10 },
+    // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
+    // 候选豁免。缺省在中文 tips / MCP 上报中隐藏 P2/P3 且 category 属于
+    // 可维护/可读性/可测试性的意见；reviews_all / stdout 仍保留全量。
+    // severities 空数组 = 不过滤；categories 空数组 = 不按类别限制。
+    "genericReview": {
+      "suppress": {
+        "severities": ["P2", "P3"],      // 要抑制的严重级；空数组 = 不按严重级过滤。
+        "categories": ["可维护", "可读性", "可测试性"]  // 要抑制的类别；空数组 = 不按类别限制。
+      }
+    },
     // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。
     // minMatchChars 是长代码片段的窗口匹配长度；整段逐字命中不受此限。
     "evidence": { "mode": "warn", "minMatchChars": 30 },
@@ -224,7 +285,26 @@
     "retrieval": {
       "maxReadsPerFile": 0,              // 同一文件一次检视内最多 get_file 次数（0 = 不限）。
       "maxConsecutiveEmptySearches": 0,  // 连续空 search_code 达到上限后停止搜索（0 = 不限）。
-      "maxReadCharsPerRun": 0            // 一次检视 get_file 结果字符总量上限（0 = 不限）。
+      "maxReadCharsPerRun": 0,           // 一次检视 get_file 结果字符总量上限（0 = 不限）。
+      "diffOnly": false                  // true = 不向模型暴露任何工具，只看 prompt 里的 diff（消融用）。
+    },
+    // 思维链控制（ADR-0131）：按调用类别开关。categories 为 off 的类别，
+    // 命中 off 映射（模型 id 前缀：/ 分段、最长匹配）时把字段直接并入请求体；
+    // 供应商 400/422 拒绝时自动摘掉重发。主检视会话 / smoke 探针不走这里。
+    // coverage-repair 同时覆盖补漏生成与补漏候选验证。
+    "thinking": {
+      "categories": {
+        "coverage-repair": "off",
+        "candidate-repair": "off",
+        "reply-repair": "off",
+        "summary": "off",
+        "history-verdict": "off"
+      },
+      "off": {
+        "deepseek": { "thinking": { "type": "disabled" } },
+        "qwen": { "chat_template_kwargs": { "enable_thinking": false } },
+        "glm": { "thinking": { "type": "disabled" } }
+      }
     },
     // 覆盖缺口补漏（F-01b）：只对账本里 not-reached 的 hunk 发独立一次性请求。
     // enabled = false（缺省）时行为与 F-01a 完全一致；开启后每个 pass 最多
@@ -232,10 +312,10 @@
     // 因上限未发出的缺口保持 not-reached(cause=budget)。
     "coverage": {
       "repair": {
-        "enabled": false,
-        "maxRequests": 8,
-        "maxChars": 24000,
-        "maxHunksPerRequest": 6
+        "enabled": false,                // 是否启用补漏（缺省 false = 与 F-01a 行为完全一致）。
+        "maxRequests": 8,                // 每个 pass 最多发多少个补漏请求。
+        "maxChars": 24000,               // 单请求附带的 hunk 字符上限。
+        "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
       }
     }
   }

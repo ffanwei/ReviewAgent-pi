@@ -3,6 +3,7 @@ import type { FetchFunction } from "@earendil-works/pi-ai";
 
 import type { RetryPolicy } from "../shared/llm-retry.js";
 import {
+  clearWireExtrasRejectionMemo,
   completeOneShot,
   setOneShotUsageSink,
   type OneShotCallSample,
@@ -184,10 +185,98 @@ test("结构化输出不被支持（400）：去掉 response_format 重试一次
   expect(JSON.parse(bodies[1] ?? "{}")).not.toHaveProperty("response_format");
 });
 
+test("json_schema：请求体原样带 schema；未声明时绝不带", async () => {
+  const bodies: string[] = [];
+  const fetch: FetchFunction = async (_url, init) => {
+    bodies.push(String(init?.body ?? ""));
+    return completion("{}");
+  };
+  const responseFormat = {
+    type: "json_schema" as const,
+    json_schema: {
+      name: "verdicts",
+      strict: true,
+      schema: {
+        type: "object",
+        required: ["verdicts"],
+        properties: { verdicts: { type: "array" } },
+      },
+    },
+  };
+  await completeOneShot({ ...BASE_INPUT, fetch, responseFormat });
+  expect(JSON.parse(bodies[0] ?? "{}")).toMatchObject({ response_format: responseFormat });
+  expect(bodies[0] ?? "").not.toContain("sk-oneshot-sentinel");
+});
+
+test("json_schema 被拒（400）→ json_object 再拒（400）→ 无 response_format 成功", async () => {
+  const kinds: string[] = [];
+  const fetch: FetchFunction = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      response_format?: { type?: string };
+    };
+    kinds.push(body.response_format?.type ?? "none");
+    return body.response_format === undefined
+      ? completion("recovered")
+      : new Response("unsupported response_format", { status: 400 });
+  };
+  const result = await completeOneShot({
+    ...BASE_INPUT,
+    fetch,
+    responseFormat: {
+      type: "json_schema",
+      json_schema: { name: "verdicts", schema: { type: "object" } },
+    },
+  });
+  expect(result).toEqual({ ok: true, text: "recovered" });
+  expect(kinds).toEqual(["json_schema", "json_object", "none"]);
+});
+
+test("json_schema 被拒（400）→ json_object 成功：只降一档，不丢结构化提示", async () => {
+  const kinds: string[] = [];
+  const fetch: FetchFunction = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      response_format?: { type?: string };
+    };
+    kinds.push(body.response_format?.type ?? "none");
+    return body.response_format?.type === "json_object"
+      ? completion("recovered")
+      : new Response("unsupported schema", { status: 400 });
+  };
+  const result = await completeOneShot({
+    ...BASE_INPUT,
+    fetch,
+    responseFormat: {
+      type: "json_schema",
+      json_schema: { name: "verdicts", schema: { type: "object" } },
+    },
+  });
+  expect(result).toEqual({ ok: true, text: "recovered" });
+  expect(kinds).toEqual(["json_schema", "json_object"]);
+});
+
+test("json_schema 遇非 400/422 失败：不降级，避免掩盖坏请求", async () => {
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    return new Response("forbidden", { status: 403 });
+  };
+  const result = await completeOneShot({
+    ...BASE_INPUT,
+    fetch,
+    responseFormat: {
+      type: "json_schema",
+      json_schema: { name: "verdicts", schema: { type: "object" } },
+    },
+  });
+  expect(result.ok).toBe(false);
+  expect(calls).toBe(1);
+});
+
 // ---- usage 解析与进程级观测（ADR-0066 的整任务账本数据面） ----
 
 afterEach(() => {
   setOneShotUsageSink(null);
+  clearWireExtrasRejectionMemo();
 });
 
 function completionWithUsage(content: string, usage: Record<string, unknown>): Response {
@@ -326,4 +415,89 @@ test("F-17：retryOnTruncation=false 时不追加请求", async () => {
   const result = await completeOneShot({ ...BASE_INPUT, fetch, retryOnTruncation: false });
   expect(count()).toBe(1);
   expect(result).toEqual({ ok: true, text: "", finishReason: "length" });
+});
+
+// ---- wireExtras（供应商专属请求体字段，如「关思考」） ----
+
+function recordingFetch(handler: (body: Record<string, unknown>) => Response): {
+  fetch: FetchFunction;
+  bodies: Record<string, unknown>[];
+} {
+  const bodies: Record<string, unknown>[] = [];
+  const fetch: FetchFunction = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    bodies.push(body);
+    return handler(body);
+  };
+  return { fetch, bodies };
+}
+
+test("wireExtras 并入请求体顶层；标准字段永远优先", async () => {
+  const { fetch, bodies } = recordingFetch(() => completion("ok"));
+  const result = await completeOneShot({
+    ...BASE_INPUT,
+    modelId: "extras-merge",
+    fetch,
+    wireExtras: {
+      chat_template_kwargs: { enable_thinking: false },
+      model: "hijack",
+      stream: true,
+    },
+  });
+  expect(result.ok).toBe(true);
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]?.chat_template_kwargs).toEqual({ enable_thinking: false });
+  expect(bodies[0]?.model).toBe("extras-merge");
+  expect(bodies[0]?.stream).toBe(false);
+});
+
+test("extras 被 400 拒绝：摘掉 extras 重发一次，并按模型记住不再携带", async () => {
+  const { fetch, bodies } = recordingFetch((body) =>
+    "chat_template_kwargs" in body ? new Response("unknown field", { status: 400 }) : completion("ok"),
+  );
+  const extras = { chat_template_kwargs: { enable_thinking: false } };
+
+  const first = await completeOneShot({
+    ...BASE_INPUT,
+    modelId: "extras-reject",
+    fetch,
+    wireExtras: extras,
+  });
+  expect(first.ok).toBe(true);
+  expect(bodies).toHaveLength(2);
+  expect("chat_template_kwargs" in bodies[0]!).toBe(true);
+  expect("chat_template_kwargs" in bodies[1]!).toBe(false);
+
+  // 同 baseUrl + model 的后续请求直接不带 extras，不再先撞一次 400
+  const second = await completeOneShot({
+    ...BASE_INPUT,
+    modelId: "extras-reject",
+    fetch,
+    wireExtras: extras,
+  });
+  expect(second.ok).toBe(true);
+  expect(bodies).toHaveLength(3);
+  expect("chat_template_kwargs" in bodies[2]!).toBe(false);
+});
+
+test("extras 与 response_format 同时被拒：先摘 extras，再降级格式", async () => {
+  const { fetch, bodies } = recordingFetch((body) => {
+    if ("chat_template_kwargs" in body) {
+      return new Response("unknown field", { status: 400 });
+    }
+    if (body.response_format !== undefined) {
+      return new Response("unsupported response_format", { status: 400 });
+    }
+    return completion("ok");
+  });
+  const result = await completeOneShot({
+    ...BASE_INPUT,
+    modelId: "extras-and-format",
+    fetch,
+    wireExtras: { chat_template_kwargs: { enable_thinking: false } },
+    responseFormat: { type: "json_schema", json_schema: { name: "x", schema: { type: "object" } } },
+  });
+  expect(result.ok).toBe(true);
+  expect(bodies.at(-1)).not.toHaveProperty("chat_template_kwargs");
+  expect(bodies.at(-1)).not.toHaveProperty("response_format");
 });

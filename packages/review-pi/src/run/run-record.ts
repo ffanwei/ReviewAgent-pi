@@ -4,6 +4,7 @@ import type { Finding } from "../contracts/finding.js";
 import type { CoverageSummary } from "../contracts/coverage.js";
 import type { LedgerEntry } from "../contracts/ledger.js";
 import type { LlmUsage } from "../contracts/llm.js";
+import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 import type {
   CacheBreakRecord,
   CandidateNormalizationRecord,
@@ -11,7 +12,9 @@ import type {
   CandidateRejectionCounts,
   CoverageRepairAudit,
   EvidenceGroundingAudit,
+  GenericReviewSuppressionRecord,
   ModelFallbackRecord,
+  PathRepairRecord,
   PhaseRecord,
   RuleSkillAudit,
   RuleSkillPassRecord,
@@ -32,8 +35,8 @@ import { summarizeCoverage } from "./coverage-ledger.js";
 // 请求字节不重复落盘：审计文件（auditPath）承载全部请求的可重放字节，
 // 本记录保留指标所需的最小审计面（toolCallLog / phaseLog / rejections 等）。
 
-/** 数据源标识（一次 MR 触发一次检视） */
-export type ExperimentSource = "mr";
+/** 数据源标识（MR = 一次 MR 触发一次检视；repo-scan = 全仓快照扫描） */
+export type ExperimentSource = "mr" | "repo-scan";
 
 /** 二遍 Verifier 开关（P1a 恒 off） */
 export type VerifierMode = "off" | "on";
@@ -57,8 +60,12 @@ export interface AuditLight {
   readonly tipsFilter?: TipsFilterRecord;
   /** 中文 tips / MCP 上报严重级过滤留痕：配置缺席时省键 */
   readonly severityFilter?: SeverityFilterRecord;
+  /** 通用检视建议类抑制留痕：未配置 / 未丢弃时省键 */
+  readonly genericReview?: GenericReviewSuppressionRecord;
   /** 候选字段归一化留痕（P1）：只在真有修复时在场 */
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
+  /** Finding 路径修复留痕（ADR-0120）：只在真有修复时在场 */
+  readonly pathRepairs?: readonly PathRepairRecord[];
   /** 候选拦截链阶段计数（P1）：只在有拦截时在场 */
   readonly rejectionCounts?: CandidateRejectionCounts;
   /** 证据接地计数（F-04）：只在 mode 非 off 且检查过候选时在场 */
@@ -69,6 +76,8 @@ export interface AuditLight {
   readonly coverageRepair?: CoverageRepairAudit;
   /** 覆盖账本 JSON 汇总（F-01c）：只在 pass 携带 coverage 时在场 */
   readonly coverageSummary?: CoverageSummary;
+  /** 用量账本摘要（ADR-0066）：按 source / model 聚合，审计与 run.json 同源 */
+  readonly usageLedger?: UsageLedgerSummary;
 }
 
 /** RunResult 快照（audit 以轻量投影落盘） */
@@ -168,9 +177,11 @@ export function toAuditLight(audit: RunAudit): AuditLight {
     ...(audit.skillPassLog !== undefined ? { skillPassLog: audit.skillPassLog } : {}),
     ...(audit.tipsFilter !== undefined ? { tipsFilter: audit.tipsFilter } : {}),
     ...(audit.severityFilter !== undefined ? { severityFilter: audit.severityFilter } : {}),
+    ...(audit.genericReview !== undefined ? { genericReview: audit.genericReview } : {}),
     ...(audit.candidateNormalizations !== undefined
       ? { candidateNormalizations: audit.candidateNormalizations }
       : {}),
+    ...(audit.pathRepairs !== undefined ? { pathRepairs: audit.pathRepairs } : {}),
     ...(audit.rejectionCounts !== undefined ? { rejectionCounts: audit.rejectionCounts } : {}),
     ...(audit.evidenceGrounding !== undefined
       ? { evidenceGrounding: audit.evidenceGrounding }
@@ -180,6 +191,7 @@ export function toAuditLight(audit: RunAudit): AuditLight {
       : {}),
     ...(audit.coverageRepair !== undefined ? { coverageRepair: audit.coverageRepair } : {}),
     ...(audit.coverage !== undefined ? { coverageSummary: summarizeCoverage(audit.coverage) } : {}),
+    ...(audit.usageLedger !== undefined ? { usageLedger: audit.usageLedger } : {}),
   };
 }
 

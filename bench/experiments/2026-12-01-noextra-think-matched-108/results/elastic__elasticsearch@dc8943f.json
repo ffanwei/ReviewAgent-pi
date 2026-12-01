@@ -1,0 +1,55 @@
+{
+  "instance_id": "elastic__elasticsearch@dc8943f",
+  "repo": "elastic/elasticsearch",
+  "base_commit": "3c264cff967750ff7cb581defa42b0d69bb31fc6",
+  "head_commit": "dc8943ff2d735c9cd71adef644378ca2850db34f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 191.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "server/src/main/java/org/elasticsearch/index/codec/vectors/DefaultIVFVectorsReader.java",
+      "line": 197,
+      "summary": "bufferSize 下限被压到 1，层级质心的访问顺序退化成按父质心排队，召回可能下降",
+      "failure_scenario": "新公式用 visitRatio * 8 取代了原来固定的 20%，但默认的动态 visitRatio 通常很小（1M 向量的段、k=10 时约 0.00036），乘出来远小于 1，被 Math.max(..., 1) 压到 1。bufferSize=1 时首次填充只往 neighborQueue 里放一个子质心，之后每弹出一个才补一个，并且要把当前父质心的孩子全部消费完才会换下一个父质心（updateQueue 的实现），所谓 8 倍过采样实际没有生效。结果是候选池从原来「全体质心里的 top 20% 按分数择优」变成「按父质心顺序逐个消费」，在 maxVectorVisited 预算耗尽前可能还没轮到分数更高的子质心，召回率相对旧行为下降。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-RECALL-001"
+    },
+    {
+      "file": "server/src/main/java/org/elasticsearch/index/codec/vectors/DefaultIVFVectorsReader.java",
+      "line": 197,
+      "summary": "visitRatio ≥ 0.125 时 bufferSize 封顶为 numCentroids，查询开始前会把所有质心全部打分一遍",
+      "failure_scenario": "上界 Math.min(..., numCentroids) 让 bufferSize 最大等于质心总数。用户显式指定的 visitRatio 只要 ≥ 0.125（构造器允许 0.0~1.0，例如 0.2），或者 search() 里动态估算出的 visitRatio 大于 1（向量少而 k 大时可达 4.0），bufferSize 就会等于 numCentroids。此时第 216 行的填充循环在访问第一条 posting list 之前，就把所有父质心的子质心全部打分进队列，NeighborQueue 的 LongHeap 也按 numCentroids 预分配。旧实现固定 20%，这类查询在启动阶段的质心打分成本最多被放大到 5 倍，而与 visitRatio=0.2 的查询最终只会访问约 20% 的向量相比，多出来的打分没有收益。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.55,
+      "rule": "PERFORMANCE-COST-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\elastic__elasticsearch\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\elastic__elasticsearch@dc8943f.diff\n  caseId              elastic__elasticsearch@dc8943f\n  --issue             (未传)\n  --taskId            elastic__elasticsearch@dc8943f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 3 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 3/5 / 新候选 0 / no-issue 3 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 183.1s · 模型调用 13 次 · token 输入 12,122（未命中） · 输出 19,399 · 缓存命中 192,384（94.1%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0077\n[time] 阶段耗时 | 总墙钟 184.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.4%)\n[time] 阶段 | 六阶段审计 173.1s (94.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 10.1s (5.5%)\n[time] 审计明细 | P1 4.2s (2.4%) | P2 2.0s (1.2%) | P3 4.8s (2.8%) | P4 141.6s (81.8%) | P5 14.6s (8.4%) | P6 5.9s (3.4%)\n[usage] 任务总计 | 模型调用 17 次（Agent 13 + 一次性 4） | token 输入 15,590（未命中） | 输出 20,388 | 缓存命中 193,280（92.5%） | $0.0084\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 1,256 / 输出 861 / 缓存 896） | 独立证伪 2 次（输入 2,212 / 输出 128 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\elastic__elasticsearch@dc8943f\\audit\\20261201_063832_163.json",
+  "token_usage": {
+    "input_tokens": 15590,
+    "output_tokens": 20388,
+    "cache_read_input_tokens": 193280
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 12122,
+      "output_tokens": 19399,
+      "cache_read_input_tokens": 192384
+    },
+    "coverage_repair": {
+      "input_tokens": 3468,
+      "output_tokens": 989,
+      "cache_read_input_tokens": 896
+    }
+  }
+}

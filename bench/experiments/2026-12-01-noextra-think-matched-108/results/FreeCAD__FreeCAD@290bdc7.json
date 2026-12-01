@@ -1,0 +1,75 @@
+{
+  "instance_id": "FreeCAD__FreeCAD@290bdc7",
+  "repo": "FreeCAD/FreeCAD",
+  "base_commit": "16968aa3ee1bc7f2caf4ce592d13066aa8755a80",
+  "head_commit": "290bdc79d1ad92669431458a62205d694522586e",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 232.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/App/PropertyStandard.cpp",
+      "line": 606,
+      "summary": "新增的提前返回没有给输出参数 r 赋值，上游会拿到一个空的 Py::Object",
+      "failure_scenario": "新加的 `if (maxEnumValue < 0) return false;` 只返回失败，没有给输出参数 r 赋任何值。同文件的 PropertyEnumeration::getPathValue（L581-L589）调用 getPyPathValue 时并不检查返回值，直接把默认构造的空 Py::Object 交给 pyObjectToAny(res, false)；pyObjectToAny 用 isNone() 判断，空句柄并不等于 Py_None，于是走进 `pyObjectWrap(pyvalue)` 把 nullptr 包进了返回的 any。空枚举（Enumeration::maxValue() 在 enumArray 为空时返回 -1）这条路径以前至少会返回一个空的 tuple，现在变成“装了空指针的对象”，下游经 pyObjectFromAny 转回 Py::Object 时拿到 null 句柄，可能被当成合法对象继续传给 Python C-API。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "src/Gui/WorkbenchManipulatorPython.cpp",
+      "line": 317,
+      "summary": "新增的 item == toolBar 判断永远不会成立，真正会删掉根工具栏的那次 delete 没被保护",
+      "failure_scenario": "内层循环 `for (auto it : toolBar->getItems())` 遍历的是根节点的直接子项，而 ToolBarItem::findItem 只会返回 it 自己或 it 的直接子项，所以 `it->findItem(command)` 不可能返回 toolBar，`item == toolBar` 恒为 false，这段防护是走不到的死代码。真正会把根对象删掉的是上面 L310 的 `if (ToolBarItem* item = toolBar->findItem(command))`：根节点由 `new ToolBarItem` 创建时没有设置命令名（即空串），findItem 对“名字相同就返回 this”，一旦 Python manipulator 返回的 remove 值是空串，这里就会 delete 掉根节点；随后 Workbench::activate 还会继续用这个指针调 ToolBarManager::setup(tb) 并再 delete 一次 tb，属于使用已释放对象和重复释放。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "src/Gui/WorkbenchManipulatorPython.cpp",
+      "line": 156,
+      "summary": "菜单版的 item == menuBar 判断在正常菜单结构里不会成立，防护形同虚设",
+      "failure_scenario": "`par` 来自 findParentOf，`par->findItem(command)` 只会返回 par 自己（名字相同）或 par 的直接子项。要让 item 等于 menuBar，必须 par 就等于 menuBar，且 menuBar 自己的命令名恰好等于 command；而根菜单由 `new MenuItem` 创建、没有设置名字（空串），所以这个条件在正常菜单结构里基本不会命中，新增的这几行拦不到它声称要防的“删掉 menubar 自身”。同时它也没有覆盖菜单树里真正危险的别名情况：当 par 自己的名字与 command 相同（某个子菜单里存在同名子项）时，`par->removeItem(item)` 对 par 自己是无效操作，紧接着的 `delete item` 就会把 par 删掉，而上一层仍持有这个悬垂指针。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-004"
+    },
+    {
+      "file": "src/App/PropertyLinks.cpp",
+      "line": 1958,
+      "summary": "循环中去掉 std::forward 导致参数在首次迭代后可能被移动",
+      "failure_scenario": "updateLinkSubs 在 for 循环里对每个 sub 调用 (*f)(obj, sub.c_str(), args...)，原本用 std::forward<Args>(args)... 转发。去掉 std::forward 后，若 Args 含右值引用/可移动类型且被调函数按值接收或发生移动，参数在第一次迭代就被移走，后续迭代拿到的是被移动后的对象，行为与原来不一致，可能得到错误结果或空值。此外对贯穿整个循环复用的参数做完美转发本身也有风险。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "在循环中复用参数调用被调函数时，不应去掉 std::forward 改变值类别；如需安全复用应显式保证参数不被移动（按 const& 传递或每轮拷贝）。"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\FreeCAD__FreeCAD\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\FreeCAD__FreeCAD@290bdc7.diff\n  caseId              FreeCAD__FreeCAD@290bdc7\n  --issue             (未传)\n  --taskId            FreeCAD__FreeCAD@290bdc7\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 2 / not-reached 0\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 3/3 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 229.5s · 模型调用 25 次 · token 输入 27,202（未命中） · 输出 27,335 · 缓存命中 716,288（96.3%） · 工具 42 次（主会话 42 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0135\n[time] 阶段耗时 | 总墙钟 230.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.3%)\n[time] 阶段 | 六阶段审计 219.5s (95.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 10.3s (4.5%)\n[time] 审计明细 | P1 6.9s (3.1%) | P2 3.9s (1.8%) | P3 6.4s (2.9%) | P4 172.1s (78.4%) | P5 24.6s (11.2%) | P6 5.6s (2.6%)\n[usage] 任务总计 | 模型调用 29 次（Agent 25 + 一次性 4） | token 输入 28,391（未命中） | 输出 28,063 | 缓存命中 718,592（96.2%） | $0.0138\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 247 / 输出 607 / 缓存 2,304） | 独立证伪 1 次（输入 942 / 输出 121 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\FreeCAD__FreeCAD@290bdc7\\audit\\20261201_061715_827.json",
+  "token_usage": {
+    "input_tokens": 28391,
+    "output_tokens": 28063,
+    "cache_read_input_tokens": 718592
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 27202,
+      "output_tokens": 27335,
+      "cache_read_input_tokens": 716288
+    },
+    "coverage_repair": {
+      "input_tokens": 1189,
+      "output_tokens": 728,
+      "cache_read_input_tokens": 2304
+    }
+  }
+}

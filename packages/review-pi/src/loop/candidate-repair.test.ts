@@ -57,6 +57,21 @@ test("返回候选数组；提示词禁止编造证据且请求走结构化输�
   expect(system).not.toContain("sk-repair-sentinel");
 });
 
+test("wireExtras（candidate-repair 关思考）进入请求体", async () => {
+  const bodies: string[] = [];
+  const fetch: FetchFunction = async (_url, init) => {
+    bodies.push(String(init?.body ?? ""));
+    return completion(JSON.stringify({ candidates: [] }));
+  };
+  const repair = createCandidateRepair({
+    ...llm(fetch),
+    wireExtras: { thinking: { type: "disabled" } },
+  });
+  await repair({ round: 1, candidates: [{ id: "F001" }] });
+  const body = JSON.parse(bodies[0] ?? "{}") as { thinking?: unknown };
+  expect(body.thinking).toEqual({ type: "disabled" });
+});
+
 test("HTTP 失败 → 空数组（不外溢到检视链）", async () => {
   const fetch: FetchFunction = async () => new Response("bad request", { status: 400 });
   const repair = createCandidateRepair(llm(fetch));
@@ -67,6 +82,33 @@ test("回包不是合法 JSON → 空数组", async () => {
   const fetch: FetchFunction = async () => completion("not json at all");
   const repair = createCandidateRepair(llm(fetch));
   await expect(repair({ round: 1, candidates: [{ id: "F001" }] })).resolves.toEqual([]);
+});
+
+test("回包第一次非法、重发后合法 → 返回修复候选，最多两次调用", async () => {
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    return calls === 1
+      ? completion("not json at all")
+      : completion(
+          JSON.stringify({
+            candidates: [{ id: "F001", severity: "P1", category: "可靠性" }],
+          }),
+        );
+  };
+  const repair = createCandidateRepair(llm(fetch));
+  const candidates = await repair({ round: 1, candidates: [{ id: "F001" }] });
+  expect(calls).toBe(2);
+  expect(candidates).toEqual([{ id: "F001", severity: "P1", category: "可靠性" }]);
+});
+
+test("回包重复键折叠候选 → 空数组，不静默返回最后一条", async () => {
+  const fetch: FetchFunction = async () =>
+    completion('{"candidates":[{"id":"F001","id":"F002","id":"F003"}]}');
+  const repair = createCandidateRepair(llm(fetch));
+  await expect(
+    repair({ round: 1, candidates: [{ id: "F001" }, { id: "F002" }, { id: "F003" }] }),
+  ).resolves.toEqual([]);
 });
 
 test("空候选集：不发请求", async () => {

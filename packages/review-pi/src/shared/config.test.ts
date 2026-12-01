@@ -207,22 +207,95 @@ describe("loadConfig：失败策略", () => {
       maxReadsPerFile: 0,
       maxConsecutiveEmptySearches: 0,
       maxReadCharsPerRun: 0,
+      diffOnly: false,
     });
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000}}`,
+          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000,"diffOnly":true}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.retrieval.maxReadsPerFile).toBe(3);
     expect(tuned.limits.retrieval.maxConsecutiveEmptySearches).toBe(4);
     expect(tuned.limits.retrieval.maxReadCharsPerRun).toBe(400000);
+    expect(tuned.limits.retrieval.diffOnly).toBe(true);
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"retrieval":{"maxReadsPerFile":-1}}`)),
       }),
     ).toThrow(/maxReadsPerFile/);
+  });
+
+  test("limits.repoScan：缺省 5 文件 / 80k 组 / 120k 文件 / 8·40 工具预算，可配且校验", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.repoScan).toEqual(DEFAULT_LIMITS.repoScan);
+    expect(defaults.limits.repoScan.maxFilesPerGroup).toBe(5);
+    expect(defaults.limits.repoScan.maxGroupChars).toBe(80_000);
+    expect(defaults.limits.repoScan.maxFileChars).toBe(120_000);
+    expect(defaults.limits.repoScan.maxToolCallsPerFile).toBe(8);
+    expect(defaults.limits.repoScan.maxToolCallsPerGroup).toBe(40);
+    expect(defaults.limits.repoScan.trackedOnly).toBe(true);
+    expect(defaults.limits.repoScan.groupAttempts).toBe(3);
+    expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(600_000);
+
+    const tuned = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"maxToolCallsPerFile":6,"maxToolCallsPerGroup":30,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
+        ),
+      ),
+    }).config;
+    expect(tuned.limits.repoScan).toMatchObject({
+      groupBy: "language",
+      maxFilesPerGroup: 8,
+      maxGroupChars: 80_000,
+      maxToolCallsPerFile: 6,
+      maxToolCallsPerGroup: 30,
+      groupConcurrency: 3,
+      groupAttempts: 4,
+      groupTimeBudgetMs: 1_200_000,
+      includeTests: true,
+      trackedOnly: false,
+      includeRegex: ["^src/"],
+      excludeRegex: ["\\.test\\.ts$"],
+    });
+    expect(tuned.overridden.some((key) => key.startsWith("limits.repoScan"))).toBe(true);
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"groupBy":"module"}}`)),
+      }),
+    ).toThrow(/repoScan.groupBy/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxFilesPerGroup":0}}`)),
+      }),
+    ).toThrow(/maxFilesPerGroup/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxToolCallsPerFile":0}}`)),
+      }),
+    ).toThrow(/maxToolCallsPerFile/);
+  });
+
+  test("limits.languageRules：mr / repo 独立开关，缺省全关", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.languageRules).toEqual({ mr: false, repo: false });
+
+    const tuned = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"languageRules":{"mr":true,"repo":true}}`),
+      ),
+    }).config;
+    expect(tuned.limits.languageRules).toEqual({ mr: true, repo: true });
+    expect(tuned.overridden).toContain("limits.languageRules.mr");
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"languageRules":{"mr":"yes"}}`)),
+      }),
+    ).toThrow(/languageRules.mr/);
   });
 
   test("limits.loop.stageCompression：off/compact（缺省 off；非法值 fail fast）", () => {
@@ -493,6 +566,101 @@ describe("loadConfig：失败策略", () => {
         ),
       }),
     ).toThrow(/limits\.findingScope\.contextLines must be in 0…2000/);
+  });
+
+  test("limits.genericReview：默认压 P2/P3 软类别，可配空数组关闭 / 改档，非法值 fail fast", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.genericReview).toEqual({
+      suppress: {
+        severities: ["P2", "P3"],
+        categories: ["可维护", "可读性", "可测试性"],
+      },
+    });
+
+    const tuned = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"genericReview":{"suppress":{"severities":["P1","P2","P3"],"categories":["可维护"]}}}`,
+        ),
+      ),
+    }).config;
+    expect(tuned.limits.genericReview).toEqual({
+      suppress: { severities: ["P1", "P2", "P3"], categories: ["可维护"] },
+    });
+    expect(tuned.overridden).toContain("limits.genericReview.suppress");
+
+    const disabled = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"genericReview":{"suppress":{"severities":[],"categories":[]}}}`,
+        ),
+      ),
+    }).config;
+    expect(disabled.limits.genericReview.suppress).toEqual({ severities: [], categories: [] });
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(
+            `,"limits":{"genericReview":{"suppress":{"severities":["P4"],"categories":[]}}}`,
+          ),
+        ),
+      }),
+    ).toThrow(/limits\.genericReview\.suppress\.severities must contain only P0, P1, P2, P3/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(
+            `,"limits":{"genericReview":{"suppress":{"severities":["P3"],"categories":["风格"]}}}`,
+          ),
+        ),
+      }),
+    ).toThrow(/limits\.genericReview\.suppress\.categories/);
+  });
+
+  test("limits.repoScan.historyTips：默认只查 PENDING + 语义裁决开，可配与校验", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.repoScan.historyTips).toEqual({
+      statuses: ["PENDING"],
+      semanticVerdict: { enabled: true },
+    });
+
+    const tuned = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"repoScan":{"historyTips":{"statuses":["PENDING","ACCEPTED","REJECTED"],"semanticVerdict":{"enabled":false}}}}`,
+        ),
+      ),
+    }).config;
+    expect(tuned.limits.repoScan.historyTips).toEqual({
+      statuses: ["PENDING", "ACCEPTED", "REJECTED"],
+      semanticVerdict: { enabled: false },
+    });
+    expect(tuned.overridden).toContain("limits.repoScan.historyTips");
+
+    const off = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"repoScan":{"historyTips":{"statuses":[]}}}`),
+      ),
+    }).config;
+    expect(off.limits.repoScan.historyTips.statuses).toEqual([]);
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(
+            `,"limits":{"repoScan":{"historyTips":{"statuses":["INVALIDATED"]}}}`,
+          ),
+        ),
+      }),
+    ).toThrow(/must contain only PENDING, ACCEPTED, REJECTED/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"repoScan":{"historyTips":{"statuses":["pending"]}}}`),
+        ),
+      }),
+    ).toThrow(/must contain only PENDING, ACCEPTED, REJECTED/);
   });
 
   test("limits.timeouts 新增 reviewTurnMs / oneShotMs 可配且进 digest", () => {    const { config } = loadConfig({
@@ -1214,7 +1382,7 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       enabled: false,
       maxRequests: 8,
       maxChars: 24_000,
-      maxHunksPerRequest: 6,
+      maxHunksPerRequest: 12,
     });
     expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(false);
   });
@@ -1236,6 +1404,16 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
     expect(config.overridden).toContain("limits.coverage.repair");
   });
 
+  test("thinkingOff 值必须是对象：fail fast", () => {
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"coverage":{"repair":{"thinkingOff":{"glm":true}}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.coverage\.repair\.thinkingOff/);
+  });
+
   test("越界 fail fast", () => {
     expect(() =>
       loadConfig({
@@ -1251,5 +1429,75 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
         ),
       }),
     ).toThrow(/limits\.coverage\.repair\.maxHunksPerRequest/);
+  });
+});
+
+describe("loadConfig：limits.thinking（ADR-0131）", () => {
+  test("缺省：五类一次性调用全部关思考，off 映射与旧缺省同源", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.thinking.categories).toEqual({
+      "coverage-repair": "off",
+      "candidate-repair": "off",
+      "reply-repair": "off",
+      summary: "off",
+      "history-verdict": "off",
+    });
+    expect(config.limits.thinking.off).toEqual({
+      deepseek: { thinking: { type: "disabled" } },
+      qwen: { chat_template_kwargs: { enable_thinking: false } },
+      glm: { thinking: { type: "disabled" } },
+    });
+  });
+
+  test("类别与 off 映射可覆盖；off 整体替换缺省映射", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"thinking":{"categories":{"summary":"on","candidate-repair":"off"},"off":{"my-model":{"enable_thinking":false},"glm":{"thinking":{"type":"disabled"}}}}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.thinking.categories).toMatchObject({
+      summary: "on",
+      "candidate-repair": "off",
+      "coverage-repair": "off",
+    });
+    expect(config.limits.thinking.off).toEqual({
+      "my-model": { enable_thinking: false },
+      glm: { thinking: { type: "disabled" } },
+    });
+    expect(config.overridden).toContain("limits.thinking.categories");
+    expect(config.overridden).toContain("limits.thinking.off");
+  });
+
+  test("旧键 limits.coverage.repair.thinkingOff 作为回退并给迁移警告", () => {
+    const loaded = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"coverage":{"repair":{"thinkingOff":{"my-model":{"enable_thinking":false}}}}}`,
+        ),
+      ),
+    });
+    expect(loaded.config.limits.thinking.off).toEqual({
+      "my-model": { enable_thinking: false },
+    });
+    expect(loaded.warnings.join("\n")).toContain("thinkingOff 已废弃");
+  });
+
+  test("非法类别 / 非对象 off：fail fast", () => {
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"thinking":{"categories":{"summary":"maybe"}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.thinking\.categories\.summary/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"thinking":{"off":{"glm":true}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.thinking\.off\.glm/);
   });
 });

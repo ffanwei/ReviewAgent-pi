@@ -1,0 +1,55 @@
+{
+  "instance_id": "ollama__ollama@c2d08dd",
+  "repo": "ollama/ollama",
+  "base_commit": "f53f4198c36d0a943de598ad91a20baa9481c5c5",
+  "head_commit": "c2d08dd67a9bcf15e52a2f15b1fad888afffcd32",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 93.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "envconfig/config.go",
+      "line": 191,
+      "summary": "CheckContextLength 里“负数”这条分支其实永远走不到，日志文案也会误导用户",
+      "failure_scenario": "ctxLength 是 uint 类型，`ctxLength <= 0` 等价于 `ctxLength == 0`，负数根本不可能进入这个判断。用户设成 -1 时，真正生效的是 Uint 里的 strconv.ParseUint 解析失败分支（envconfig/config.go:201-205），随后直接返回默认值 2048，CheckContextLength 的日志不会打印。结果是：这条兜底逻辑和它的日志“context length is less than 0”都是无效的，用户看到 README 或测试里的“负数回退”行为时，与实际打日志的位置对不上，排查配置问题会走错方向。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.6,
+      "rule": "MAINTAIN-014"
+    },
+    {
+      "file": "api/types.go",
+      "line": 614,
+      "summary": "uint 转 int 没有边界检查，极端取值会让 NumCtx 变成负数并被静默改成 4",
+      "failure_scenario": "OLLAMA_CONTEXT_LENGTH 由 Uint 用 strconv.ParseUint(…, 64) 解析，最大可到 2^64-1，这里直接 `int(...)` 截断，没有任何上界校验。在 32 位平台上超过 2^31-1 的值、或在 64 位平台上填了 2^63 以上的值，转换后 NumCtx 会变成负数；sched.go:83-84 的 `if opts.NumCtx < 4 { opts.NumCtx = 4 }` 会把它抬成 4，模型因此以 4 token 的上下文窗口加载，表现为对话立刻被截断，而用户看不出是自己填错了配置。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.42,
+      "rule": "PORTABILITY-007"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ollama__ollama\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\ollama__ollama@c2d08dd.diff\n  caseId              ollama__ollama@c2d08dd\n  --issue             (未传)\n  --taskId            ollama__ollama@c2d08dd\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 4 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 4/6 / 新候选 0 / no-issue 4 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 91.6s · 模型调用 12 次 · token 输入 17,089（未命中） · 输出 10,212 · 缓存命中 150,272（89.8%） · 工具 12 次（主会话 12 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0057\n[time] 阶段耗时 | 总墙钟 92.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.9%)\n[time] 阶段 | 六阶段审计 78.7s (85.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 13.0s (14.0%)\n[time] 审计明细 | P1 3.3s (4.2%) | P2 3.2s (4.0%) | P3 4.5s (5.8%) | P4 51.8s (65.9%) | P5 11.8s (15.0%) | P6 4.0s (5.1%)\n[usage] 任务总计 | 模型调用 19 次（Agent 12 + 一次性 7） | token 输入 23,632（未命中） | 输出 11,496 | 缓存命中 150,784（86.5%） | $0.0069\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 4,220 / 输出 1,114 / 缓存 512） | 独立证伪 2 次（输入 2,323 / 输出 170 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\ollama__ollama@c2d08dd\\audit\\20261201_051412_928.json",
+  "token_usage": {
+    "input_tokens": 23632,
+    "output_tokens": 11496,
+    "cache_read_input_tokens": 150784
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 17089,
+      "output_tokens": 10212,
+      "cache_read_input_tokens": 150272
+    },
+    "coverage_repair": {
+      "input_tokens": 6543,
+      "output_tokens": 1284,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

@@ -11,8 +11,11 @@
 // - 回包可解析但某候选没有裁决时，按 reject 处理并留痕。
 
 import type { LlmUsage } from "../contracts/llm.js";
+import type { StructuredResponseFormat } from "../contracts/structured.js";
 import type { VerificationVerdict } from "../shared/parse.js";
-import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
+import { countItemKeys } from "../shared/parse.js";
+import { extractJsonObject } from "../provider/one-shot-llm.js";
+import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { CoverageRepairLlm, CoverageRepairUnit } from "./coverage-repair.js";
 
@@ -51,6 +54,38 @@ const VERIFIER_SYSTEM_PROMPT = [
   "每个候选必须且只能有一条 verdict；不要遗漏候选，不要编造 id。",
 ].join("\n");
 
+/**
+ * 验证器回执的强约束 schema。供应商支持时优先用它；不支持时 one-shot 层会
+ * 自动降级到 `json_object`，再把解析失败交给 Structured 层有界重发。
+ */
+const VERIFIER_RESPONSE_FORMAT: StructuredResponseFormat = {
+  type: "json_schema",
+  json_schema: {
+    name: "coverage_repair_verdicts",
+    strict: true,
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["verdicts"],
+      properties: {
+        verdicts: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id", "pass", "reason"],
+            properties: {
+              id: { type: "string" },
+              pass: { type: "boolean" },
+              reason: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 /** 执行独立验证；按补漏单元批量，一个单元一次请求 */
 export async function verifyRepairCandidates(input: {
   readonly candidates: readonly PendingRepairCandidate[];
@@ -73,36 +108,39 @@ export async function verifyRepairCandidates(input: {
   let usage: LlmUsage = ZERO_USAGE;
 
   for (const [unit, group] of groups) {
-    requests += 1;
-    const completion = await completeOneShot({
-      baseUrl: input.llm.baseUrl,
-      apiKey: input.llm.apiKey,
-      modelId: input.llm.modelId,
+    const outcome = await invokeStructured({
+      llm: input.llm,
+      purpose: "finding-verification",
       system: VERIFIER_SYSTEM_PROMPT,
       user: buildVerifierUserMessage(unit, group),
-      timeoutMs: input.llm.timeoutMs,
-      ...(input.llm.retry !== undefined ? { retry: input.llm.retry } : {}),
+      responseFormat: VERIFIER_RESPONSE_FORMAT,
       maxTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,
-      responseFormat: "json_object",
-      purpose: "coverage-repair",
-      ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
+      // 截断不翻倍重发（同补漏）：验证回执短，4096 被截断说明回包本身异常；
+      // 重发只增加成本，失败按既有 fail-open / fail-closed 口径处理。
+      retryOnTruncation: false,
+      call: {
+        parse: parseVerifierStructured,
+        maxRepairAttempts: 1,
+      },
     });
-    if (!completion.ok) {
+    requests += outcome.attempts;
+    if (outcome.usage !== undefined) {
+      usage = addUsage(usage, outcome.usage);
+    }
+    if (!outcome.ok) {
       failedRequests += 1;
-      unverified += group.length;
-      markFailOpen(verdicts, group, "verifier request failed");
+      if (outcome.failure.kind === "transport") {
+        // 请求失败仍 fail-open：验证器不可用不吞 recall，但显式计 unverified。
+        unverified += group.length;
+        markFailOpen(verdicts, group, "verifier request failed");
+      } else {
+        // 回包不可解析（重试后）fail-closed：验证门不能把坏 JSON 当成“通过”。
+        rejected += group.length;
+        markRejected(verdicts, group, "verifier reply unparseable");
+      }
       continue;
     }
-    if (completion.usage !== undefined) {
-      usage = addUsage(usage, completion.usage);
-    }
-    const parsed = parseVerifierReply(completion.text);
-    if (parsed === null) {
-      failedRequests += 1;
-      unverified += group.length;
-      markFailOpen(verdicts, group, "verifier reply unparseable");
-      continue;
-    }
+    const parsed = outcome.value;
     for (const pending of group) {
       const id = readId(pending.candidate);
       const verdict = id === undefined ? undefined : parsed.get(id.toLowerCase());
@@ -140,6 +178,20 @@ function markFailOpen(
   }
 }
 
+/** 回包不可解析（重试后）的 fail-closed：整组候选按 reject 记，不冒充通过 */
+function markRejected(
+  verdicts: Map<string, VerificationVerdict>,
+  group: readonly PendingRepairCandidate[],
+  reason: string,
+): void {
+  for (const pending of group) {
+    const id = readId(pending.candidate);
+    if (id !== undefined) {
+      verdicts.set(id, { pass: false, reason });
+    }
+  }
+}
+
 function buildVerifierUserMessage(
   unit: CoverageRepairUnit,
   group: readonly PendingRepairCandidate[],
@@ -158,7 +210,7 @@ function buildVerifierUserMessage(
   ].join("\n");
 }
 
-/** 解析验证回执；无 JSON / 无 verdicts 数组时返回 null（调用方 fail-open） */
+/** 解析验证回执；无 JSON / 无 verdicts 数组时返回 null（由 Structured 层重发后 fail-closed） */
 export function parseVerifierReply(text: string): ReadonlyMap<string, VerificationVerdict> | null {
   const parsed = extractJsonObject(text, { preferKey: "verdicts" });
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -166,6 +218,10 @@ export function parseVerifierReply(text: string): ReadonlyMap<string, Verificati
   }
   const verdicts = (parsed as { verdicts?: unknown }).verdicts;
   if (!Array.isArray(verdicts)) {
+    return null;
+  }
+  // 重复键折叠会让一部分候选“没有裁决”而被误 reject；整批判不可解析并重发。
+  if (countItemKeys(text, "verdicts", "id") > verdicts.length) {
     return null;
   }
   const byId = new Map<string, VerificationVerdict>();
@@ -186,6 +242,16 @@ export function parseVerifierReply(text: string): ReadonlyMap<string, Verificati
     });
   }
   return byId;
+}
+
+/** Structured Output 契约：null = 不可解析，交给统一层做一次有界重发 */
+function parseVerifierStructured(
+  text: string,
+): StructuredParse<ReadonlyMap<string, VerificationVerdict>> {
+  const parsed = parseVerifierReply(text);
+  return parsed === null
+    ? { ok: false, failure: { kind: "schema", note: "验证器回执不可解析" } }
+    : { ok: true, value: parsed };
 }
 
 function readId(candidate: Record<string, unknown>): string | undefined {

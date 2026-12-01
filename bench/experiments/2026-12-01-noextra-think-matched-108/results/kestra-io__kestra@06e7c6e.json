@@ -1,0 +1,95 @@
+{
+  "instance_id": "kestra-io__kestra@06e7c6e",
+  "repo": "kestra-io/kestra",
+  "base_commit": "01a77aff0422884ed7b18ba8d00a0495d0bab88e",
+  "head_commit": "06e7c6e48e22420da5bb0bf3188bc00f73974c9a",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 119.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 6,
+  "review_output": [
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/output/OutputValues.java",
+      "line": 54,
+      "summary": "OutputValues 的官方示例被改成 `{{ outputs.output_values.²}}`，示例流程跑不通",
+      "failure_scenario": "这条 @Example 是用户在插件文档/界面里直接复制使用的示例。改动把原本正确的 `{{ outputs.output_values.values.taskrun_data }}` 换成了 `{{ outputs.output_values.²}}`，`²` 不是合法表达式，这个 Log 任务一执行就会渲染失败。也和第 42 行的 values 键名（taskrun_data）对不上，示例自相矛盾。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.85,
+      "rule": "DOC-EXAMPLE-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 53,
+      "summary": "Assert 的 @Example 代码里混进了 Java 拼接语法，示例 YAML 是坏的",
+      "failure_scenario": "第 53 行的字符串是 `\"  - id: fail\\\\n\\\" +\\n\"`，它把 Java 的换行转义和加号写进了示例文本里。生成出来的示例会是 `  - id: fail\\n\" +    type: io.kestra.plugin.core.execution.Assert`，既没有真正的换行，又多出 `\\n\" +` 这些字符，用户复制到编辑器里根本无法解析。另外 `type:` 的缩进（4 空格）与 `- id:` 下应有的缩进不匹配，conditions 子项也是 5 空格缩进。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.8,
+      "rule": "DOC-EXAMPLE-002"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 89,
+      "summary": "conditions 直接按 JSON 解析原始表达式，整值模板写法会解析失败",
+      "failure_scenario": "这里用 `MAPPER.readValue(this.conditions.getExpression(), ...)` 读的是字段里存的原始文本，没有先渲染。仓库里其它 Property 字段都走 `runContext.render(property).asList(...)`，会先把整个值当模板渲染成 JSON 再反序列化。所以只要用户把 conditions 写成一个整体模板（例如 `conditions: \"{{ inputs.myChecks }}\"`），这里会直接抛 Jackson 的 `Unrecognized token '{{'` 解析异常，任务失败且报错完全不提是 conditions 字段，用户很难看出该怎么改。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 94,
+      "summary": "条件渲染为 null 时被当作通过，断言会静默失效",
+      "failure_scenario": "新增的 `TruthUtils.isFalsy` 对 null 返回 false，而这里用「不是 falsy 就算成功」来判断，所以 null 会被记成 success。比如 YAML 里留了一个空列表项（`-`）或 `null`，Jackson 解析出 null 元素，`runContext.render(null)` 又原样返回 null，这条断言就直接通过了，用户以为检查生效其实没有。同一个 TruthUtils 里 `isTruthy(null)` 是 false，两个方法对 null 的判断不一致，容易埋坑。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 95,
+      "summary": "失败日志多传了一个参数，被 SLF4J 丢掉，看不到条件实际算出的值",
+      "failure_scenario": "这条日志只有一个 `{}`，却传了 `s` 和 `renderer` 两个参数。第二个参数不是 Throwable，SLF4J 会直接忽略它。结果日志里只有原始模板，看不到条件渲染后到底是什么值，排查断言为什么失败时只能靠猜。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "MAINTAINABILITY-003"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/core/models/property/Property.java",
+      "line": 40,
+      "summary": "用手写包级 getter 换成 Lombok @Getter 会改变 getExpression 的可见性",
+      "failure_scenario": "原实现里 getExpression() 是包级私有（无修饰符），并带有“used only by the serializer”的注释，说明只有同包的序列化器能访问。改为字段上的 @Getter 后，Lombok 会生成 public String getExpression()，把该访问器暴露到整个 API 面。这既扩大了公开 API（可能被外部代码依赖后难以收回），也可能违反原有封装约定。",
+      "severity": "P2",
+      "category": "兼容性",
+      "confidence": 0.75,
+      "rule": "访问控制/兼容性：替换手写访问器时应保持原有可见性"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\kestra-io__kestra\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\kestra-io__kestra@06e7c6e.diff\n  caseId              kestra-io__kestra@06e7c6e\n  --issue             (未传)\n  --taskId            kestra-io__kestra@06e7c6e\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 2 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 3/5 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 117.3s · 模型调用 13 次 · token 输入 13,393（未命中） · 输出 13,333 · 缓存命中 183,552（93.2%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0061\n[time] 阶段耗时 | 总墙钟 118.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.8%)\n[time] 阶段 | 六阶段审计 104.1s (88.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 13.2s (11.2%)\n[time] 审计明细 | P1 9.1s (8.7%) | P2 2.1s (2.0%) | P3 3.4s (3.3%) | P4 56.3s (54.1%) | P5 27.2s (26.1%) | P6 6.0s (5.8%)\n[usage] 任务总计 | 模型调用 19 次（Agent 13 + 一次性 6） | token 输入 19,269（未命中） | 输出 14,503 | 缓存命中 185,088（90.6%） | $0.0073\n[usage] 一次性明细 | 覆盖补漏 4 次（输入 2,902 / 输出 1,020 / 缓存 1,536） | 独立证伪 2 次（输入 2,974 / 输出 150 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\kestra-io__kestra@06e7c6e\\audit\\20261201_061611_161.json",
+  "token_usage": {
+    "input_tokens": 19269,
+    "output_tokens": 14503,
+    "cache_read_input_tokens": 185088
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 13393,
+      "output_tokens": 13333,
+      "cache_read_input_tokens": 183552
+    },
+    "coverage_repair": {
+      "input_tokens": 5876,
+      "output_tokens": 1170,
+      "cache_read_input_tokens": 1536
+    }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "instance_id": "cline__cline@f098af0",
+  "repo": "cline/cline",
+  "base_commit": "b3abbd886e7e693c48b31a0af8046035bf014118",
+  "head_commit": "f098af0f52bf1cdb7eb561c380caef5746b58d40",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 122.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 6,
+  "review_output": [
+    {
+      "file": "src/integrations/terminal/TerminalProcess.ts",
+      "line": 198,
+      "summary": "新增的 getLatestTerminalOutput 调用没有兜异常，失败时命令永远不会结束",
+      "failure_scenario": "run() 里新加的 `await getLatestTerminalOutput()` 直接裸调，这个函数内部要读写系统剪贴板、执行三个 workbench 命令，任一环节失败都会 reject。它位于 emit(\"completed\") / emit(\"continue\") 之前，一旦抛错这两行就被跳过。而 run() 在 TerminalManager 里是不 await 的调用，Task 里 `await process` 等的正是 \"continue\" 事件，于是命令永远不会“结束”，整个任务卡在终端工具调用上；异常也只会变成一条无人处理的 Promise rejection。无 shell integration 分支（第 229 行）有同样问题。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.86,
+      "rule": "RELIABILITY-TIMER-001"
+    },
+    {
+      "file": "src/integrations/terminal/TerminalProcess.ts",
+      "line": 229,
+      "summary": "同一次兜底里有两次 getLatestTerminalOutput，用户剪贴板被反复覆盖",
+      "failure_scenario": "returnCurrentTerminalContents() 内部已经调用过一次 getLatestTerminalOutput，新增的“检查兜底是否成功”又调了一次。这个函数会执行“终端全选 → 复制 → 取消选择”，并且临时覆盖再还原用户剪贴板，所以一次兜底现在要做两遍，用户会看到终端选区被清掉、剪贴板被反复改写；同时每次命令结束都多出两轮剪贴板 RPC 和三个终端命令，命令完成的反馈也被拖慢。第 198 行的 shell integration 分支同样调了两次。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.78,
+      "rule": "PERF-DUP-CALL-002"
+    },
+    {
+      "file": "src/integrations/terminal/TerminalProcess.ts",
+      "line": 199,
+      "summary": "用“终端快照非空”判断兜底成功，几乎总是上报成功",
+      "failure_scenario": "新增的成功判定看的是 getLatestTerminalOutput() 返回值是否非空，但它返回的是整个终端内容，里面有提示符和历史命令，正常情况下永远非空。所以即使这次命令的真实输出没抓到，也会上报 success=true、method=clipboard，新埋点统计出来的成功率会虚高。反过来，当终端内容恰好和用户原剪贴板相同时它会返回空串，明明取到了内容却会被记成失败。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.72,
+      "rule": "TELEMETRY-ACCURACY-003"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1609,
+      "summary": "command 报错时 completionTimer 不会被清掉，60 秒后还会误报挂起",
+      "failure_scenario": "completionTimer 的清理放在 `await process` 之后，而不是 finally 里。TerminalManager 在 \"error\" 事件上会 reject 这个 promise，一旦命令出错，`await process` 直接抛出，清理代码不会执行：计时器继续跑满 60 秒，然后上报一条 WAITING_FOR_COMPLETION，把“命令失败”记成“命令卡住”，还会让 Node 进程多存活一分钟。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "RELIABILITY-TIMER-004"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1512,
+      "summary": "BUFFER_STUCK 计时覆盖的是等用户点按钮的时间，不是缓冲区卡住",
+      "failure_scenario": "bufferStuckTimer 是在 flushBuffer 里启动的，而 flushBuffer 中间会 `await this.ask(\"command_output\", chunk)` 等用户点击按钮。用户只是离开 30 秒没点，就会上报一次 BUFFER_STUCK，被统计成“输出缓冲区卡住”。长跑命令输出多的时候这种交互会反复出现，指标会被误报淹没。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "TELEMETRY-ACCURACY-005"
+    },
+    {
+      "file": "src/integrations/terminal/TerminalProcess.ts",
+      "line": 195,
+      "summary": "没抓到输出却上报失败原因 TIMEOUT，同时 CLIPBOARD_FAILED 从未被使用",
+      "failure_scenario": "shell integration 路径下这次是“命令跑完但输出为空”，没有任何超时发生，却上报了 TerminalOutputFailureReason.TIMEOUT。同时枚举里新增的 CLIPBOARD_FAILED 在整个 diff 里没有任何调用点，而真正剪贴板失败的地方反而没上报。这样失败原因分布图会对不上真实情况。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "TELEMETRY-CLASSIFY-006"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\cline__cline\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\cline__cline@f098af0.diff\n  caseId              cline__cline@f098af0\n  --issue             (未传)\n  --taskId            cline__cline@f098af0\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 9 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 9/11 / 新候选 0 / no-issue 9 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 120.2s · 模型调用 15 次 · token 输入 13,741（未命中） · 输出 13,150 · 缓存命中 255,616（94.9%） · 工具 18 次（主会话 18 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0063\n[time] 阶段耗时 | 总墙钟 121.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 98.9s (81.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 21.5s (17.7%)\n[time] 审计明细 | P1 9.3s (9.4%) | P2 6.0s (6.0%) | P3 5.2s (5.2%) | P4 42.6s (43.0%) | P5 29.1s (29.4%) | P6 6.7s (6.8%)\n[usage] 任务总计 | 模型调用 21 次（Agent 15 + 一次性 6） | token 输入 18,853（未命中） | 输出 14,877 | 缓存命中 258,688（93.2%） | $0.0075\n[usage] 一次性明细 | 覆盖补漏 4 次（输入 2,341 / 输出 1,594 / 缓存 3,072） | 独立证伪 2 次（输入 2,771 / 输出 133 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\cline__cline@f098af0\\audit\\20261201_061332_389.json",
+  "token_usage": {
+    "input_tokens": 18853,
+    "output_tokens": 14877,
+    "cache_read_input_tokens": 258688
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 13741,
+      "output_tokens": 13150,
+      "cache_read_input_tokens": 255616
+    },
+    "coverage_repair": {
+      "input_tokens": 5112,
+      "output_tokens": 1727,
+      "cache_read_input_tokens": 3072
+    }
+  }
+}

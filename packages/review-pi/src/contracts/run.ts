@@ -5,10 +5,12 @@ import type { CoverageLedger, DroppedHunkRange } from "./coverage.js";
 import type { Finding } from "./finding.js";
 import type { LedgerEntry } from "./ledger.js";
 import type { LlmUsage, ToolSchema, WireMessage } from "./llm.js";
+import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 
 /** 六阶段名（固定顺序；phaseLog 留痕用） */
 export type ReviewPhase =
   | "Change Understanding"
+  | "Code Understanding"
   | "Risk Classification"
   | "Context Decision"
   | "Context Retrieval"
@@ -16,7 +18,12 @@ export type ReviewPhase =
   | "Evidence Verification";
 
 /** 模型 JSON 回复失败的分级原因（P0 宽松提取器；写进 phaseLog.parseFailure） */
-export type ModelJsonFailureKind = "empty" | "truncated" | "not-json" | "missing-key";
+export type ModelJsonFailureKind =
+  | "empty"
+  | "truncated"
+  | "not-json"
+  | "missing-key"
+  | "duplicate-key";
 
 /**
  * 阶段回复解析失败留痕（P1）：**仅在失败时在场**——成功 run 的 phaseLog
@@ -295,6 +302,20 @@ export interface SeverityFilterRecord {
 }
 
 /**
+ * 通用检视建议类抑制留痕（MR + repo）：只统计被过滤的通用候选；
+ * 规则 Skill 候选不走这个过滤器。
+ */
+export interface GenericReviewSuppressionRecord {
+  readonly policy: {
+    readonly severities: readonly string[];
+    readonly categories: readonly string[];
+  };
+  readonly dropped: number;
+  readonly bySeverity: Readonly<Record<string, number>>;
+  readonly byCategory: Readonly<Record<string, number>>;
+}
+
+/**
  * 候选字段归一化的逐条留痕（字段修复；只在真有修复时进审计尾键）。
  * `source` 区分本地确定性修复与有界一次性模型修复；`fields` 是被修复的
  * 字段名（不记录值，避免把模型原文复制进审计）。
@@ -370,6 +391,16 @@ export interface RetrievalBudgetAudit {
   readonly readChars: number;
 }
 
+/**
+ * Finding 路径修复留痕：模型把 `file` 写错几个字符时，按已知文件全集修正为
+ * 真实路径（ADR-0120）。`distance` = 宽松匹配 0 / 编辑距离 1..N。
+ */
+export interface PathRepairRecord {
+  readonly from: string;
+  readonly to: string;
+  readonly distance: number;
+}
+
 export interface RunAudit {
   readonly requests: readonly WireRequest[];
   readonly toolCallLog: readonly ToolCallRecord[];
@@ -398,8 +429,12 @@ export interface RunAudit {
   readonly tipsFilter?: TipsFilterRecord;
   /** 中文 tips / MCP 上报严重级过滤留痕：配置缺席时省键 */
   readonly severityFilter?: SeverityFilterRecord;
+  /** 通用检视建议类抑制留痕：未配置 / 未丢弃时省键 */
+  readonly genericReview?: GenericReviewSuppressionRecord;
   /** 候选字段归一化留痕（只在真有修复时在场；零漂移纪律） */
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
+  /** Finding 路径修复留痕（ADR-0120）：只在真有修复时在场 */
+  readonly pathRepairs?: readonly PathRepairRecord[];
   /** 候选拦截链阶段计数（只在有拦截时在场） */
   readonly rejectionCounts?: CandidateRejectionCounts;
   /** 证据接地计数（F-04；只在 mode 非 off 且检查过候选时在场） */
@@ -423,6 +458,12 @@ export interface RunAudit {
    * 关闭时整键缺席（零漂移）。
    */
   readonly coverageRepair?: CoverageRepairAudit;
+  /**
+   * 本遍用量账本摘要（ADR-0066 收敛）：按 source / model 聚合，含 Agent / Skill
+   * / 解析修复 / 候选修复 / 覆盖补漏；落审计可供基准与复盘直接读取，不再
+   * 手工相加 `usage + coverageRepair.usage`。
+   */
+  readonly usageLedger?: UsageLedgerSummary;
 }
 
 /**
