@@ -110,11 +110,14 @@ export async function verifyRepairCandidates(input: {
   for (const [unit, group] of groups) {
     const outcome = await invokeStructured({
       llm: input.llm,
-      purpose: "coverage-repair",
+      purpose: "finding-verification",
       system: VERIFIER_SYSTEM_PROMPT,
       user: buildVerifierUserMessage(unit, group),
       responseFormat: VERIFIER_RESPONSE_FORMAT,
       maxTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,
+      // 截断不翻倍重发（同补漏）：验证回执短，4096 被截断说明回包本身异常；
+      // 重发只增加成本，失败按既有 fail-open / fail-closed 口径处理。
+      retryOnTruncation: false,
       call: {
         parse: parseVerifierStructured,
         maxRepairAttempts: 1,

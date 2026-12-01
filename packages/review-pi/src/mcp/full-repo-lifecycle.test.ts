@@ -113,20 +113,24 @@ describe("createFullRepoLifecycle（ADR-0117）", () => {
     });
   });
 
-  test("R-21：显式 reportCurrentTips(args) 覆盖预登记清单且幂等", async () => {
+  test("R-21：reportCurrentTips 每次调用都发；按批次连续上报只付一次首段沉降", async () => {
     const tasks = fakeTasks();
-    const { value } = lifecycle(tasks);
+    const { value, sleeps } = lifecycle(tasks);
     expect(await value.start()).toEqual({ ok: true });
     value.setInvalidatedTips([{ reason: "重复", tipsId: 1 }]);
     expect(
       await value.reportCurrentTips({ invalidatedTips: [{ reason: "已修复", tipsId: 9 }] }),
     ).toEqual({ ok: true });
+    // 第二次调用不传 args：沿用上一次清单，仍会真正发送（服务端按 tipsId 累积）
     expect(await value.reportCurrentTips()).toEqual({ ok: true });
     await value.finish();
-    expect(tasks.calls.at(-2)?.args).toEqual({
-      taskId: "repo-task-1",
-      invalidatedTips: [{ reason: "已修复", tipsId: 9 }],
-    });
+    const currentTipsCalls = tasks.calls.filter((call) => call.tool === "reportCurrentTips");
+    expect(currentTipsCalls.map((call) => call.args)).toEqual([
+      { taskId: "repo-task-1", invalidatedTips: [{ reason: "已修复", tipsId: 9 }] },
+      { taskId: "repo-task-1", invalidatedTips: [{ reason: "已修复", tipsId: 9 }] },
+    ]);
+    // 首段沉降只在第一次调用前；第二次与 finish 的 endTask 前各一次
+    expect(sleeps).toEqual([5_000, 5_000]);
   });
 
   test("start 失败：不发 currentTips / endTask", async () => {
@@ -139,7 +143,7 @@ describe("createFullRepoLifecycle（ADR-0117）", () => {
     expect(tasks.calls.map((call) => call.tool)).toEqual(["startTask"]);
   });
 
-  test("currentTips 失败仍继续 endTask；重复调用不重发", async () => {
+  test("currentTips 失败仍继续 endTask；后续调用不因失败而停止", async () => {
     const tasks = fakeTasks({ currentTips: { ok: false, reason: "rejected" } });
     const { value } = lifecycle(tasks, 0);
 
@@ -149,7 +153,7 @@ describe("createFullRepoLifecycle（ADR-0117）", () => {
     const done = await value.finish();
 
     expect(done).toEqual({ ok: true, waitedMs: 0 });
-    expect(tasks.calls.filter((call) => call.tool === "reportCurrentTips")).toHaveLength(1);
+    expect(tasks.calls.filter((call) => call.tool === "reportCurrentTips")).toHaveLength(2);
     expect(tasks.calls.filter((call) => call.tool === "endTask")).toHaveLength(1);
   });
 

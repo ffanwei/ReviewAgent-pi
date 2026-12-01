@@ -29,6 +29,7 @@ export function resolveRepoScanSettings(
     groupConcurrency: args.groupConcurrency ?? base.groupConcurrency,
     maxTotalTokens: args.maxTotalTokens ?? base.maxTotalTokens,
     groupAttempts: args.groupAttempts ?? base.groupAttempts,
+    groupTimeBudgetMs: args.groupTimeBudgetMs ?? base.groupTimeBudgetMs,
     includeTests: args.includeTests ?? base.includeTests,
     trackedOnly: base.trackedOnly,
     historyTips: base.historyTips,

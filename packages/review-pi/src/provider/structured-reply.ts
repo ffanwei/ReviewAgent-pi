@@ -12,7 +12,8 @@
 // 纪律：
 // - 只做 JSON 契约层，不改变任何业务语义；
 // - 修复次数由 contract 显式限制（缺省 1 次），绝不无限重试；
-// - truncated 不在本层修复：上游 `completeOneShot` 已做一次预算翻倍重发；
+// - truncated 不在本层修复：上游 `completeOneShot` 默认做一次预算翻倍重发
+//   （补漏/验证显式关闭，见 `retryOnTruncation`）；
 // - usage 由 `completeOneShot` 写账；本模块只把各次尝试的 usage 汇总返回。
 
 import type { FetchFunction } from "@earendil-works/pi-ai";
@@ -58,6 +59,8 @@ export interface StructuredLlm {
   readonly retry?: RetryPolicy;
   readonly fetch?: FetchFunction;
   readonly usageScope?: UsageScope;
+  /** 供应商专属请求体附加字段（关思考等）；400/422 时 one-shot 层自动摘除重发 */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
 
 export interface StructuredInvokeInput<T> {
@@ -120,6 +123,7 @@ export async function invokeStructured<T>(
       purpose: input.purpose,
       ...(input.llm.usageScope !== undefined ? { usageScope: input.llm.usageScope } : {}),
       ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
+      ...(input.llm.wireExtras !== undefined ? { wireExtras: input.llm.wireExtras } : {}),
     });
     if (!completion.ok) {
       return {

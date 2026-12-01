@@ -433,7 +433,7 @@ test("resume：快照内容变化 → 拒绝续跑", async () => {
   ).rejects.toThrow(/cannot resume: snapshot/);
 });
 
-test("临时错误：同一组按 groupAttempts 重试", async () => {
+test("临时错误：请求级重试在组内消化，不触发整组重跑", async () => {
   const root = tempDir("repo-spike-run-root-");
   const out = tempDir("repo-spike-run-out-");
   write(root, "src/a.ts", "export const a = 1;\n");
@@ -459,7 +459,8 @@ test("临时错误：同一组按 groupAttempts 重试", async () => {
     groups: { status: string; attempts: number }[];
   };
   expect(job.groups[0]?.status).toBe("done");
-  expect(job.groups[0]?.attempts).toBe(2);
+  // 一次 500 被请求级重试（reviewTurnAttempts=3）消化，组只算一次尝试。
+  expect(job.groups[0]?.attempts).toBe(1);
 });
 
 test("永久错误：不按 groupAttempts 重试", async () => {
@@ -600,4 +601,31 @@ test("语言规则：缺省关闭时 Phase 5 不注入规则", async () => {
 
   expect(code).toBe(0);
   expect(bodies[4]).not.toContain("<rules for=");
+});
+
+test("组墙钟预算耗尽：临时错误也不再整组重试", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+
+  const failing: typeof globalThis.fetch = async () => {
+    throw new Error("500 upstream unavailable");
+  };
+  const start = Date.parse("2026-11-24T00:00:00.000Z");
+  let tick = 0;
+  const code = await runRepoSpike(
+    options(root, out, { groupAttempts: 3, groupTimeBudgetMs: 1 }),
+    {
+      apiKey: "test-key",
+      baseUrl: "http://example.invalid",
+      fetch: failing,
+      now: () => new Date(start + tick++ * 1000),
+    },
+  );
+  expect(code).toBe(1);
+  const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    groups: { status: string; attempts: number }[];
+  };
+  expect(job.groups[0]?.status).toBe("failed");
+  expect(job.groups[0]?.attempts).toBe(1);
 });

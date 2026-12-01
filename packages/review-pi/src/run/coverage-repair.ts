@@ -20,6 +20,7 @@ import type {
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
 import type { CoverageRepairAudit, GenericReviewSuppressionRecord } from "../contracts/run.js";
+import { PLAIN_TIPS_CLAUSE } from "../loop/tips-style.js";
 import { splitDiffIntoFileBlocks } from "./mr-input.js";
 import { parseHunkHeader, type HunkHeader } from "../diff/hunk.js";
 import { addRootCauseKey, findingContentKey } from "../finding/finding-key.js";
@@ -27,6 +28,7 @@ import { applyCandidateGate } from "../gate/candidate-gate.js";
 import { normalizeCandidates } from "../gate/candidate-normalize.js";
 import type { DiffScope } from "../gate/diff-scope.js";
 import { extractJsonObject } from "../provider/one-shot-llm.js";
+import { resolveThinkingOffExtras } from "../provider/thinking-extras.js";
 import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageScope } from "../observability/usage-ledger.js";
@@ -50,6 +52,8 @@ export interface CoverageRepairLlm {
   readonly maxTokens?: number;
   /** 用量账本作用域（由 pass 注入；缺省不写账） */
   readonly usageScope?: UsageScope;
+  /** 供应商专属请求体附加字段（关思考等；由 limits.coverage.repair.thinkingOff 解析） */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
 
 export interface CoverageRepairInput {
@@ -103,7 +107,11 @@ export interface CoverageRepairPlan {
   readonly skipped: readonly CoverageHunkRef[];
 }
 
-const REPAIR_MAX_TOKENS = 8_192;
+/**
+ * 补漏回包预算：12 条回执（candidate 完整 schema / no-issue 短回执）在关思考
+ * 后 4,096 足够；截断不再走 F-17 翻倍重发（见调用点的 `retryOnTruncation`）。
+ */
+const REPAIR_MAX_TOKENS = 4_096;
 const EXISTING_FINDINGS_LIMIT = 20;
 
 const REPAIR_SYSTEM_PROMPT = [
@@ -128,6 +136,7 @@ const REPAIR_SYSTEM_PROMPT = [
   "- line：必须落在本次给出的某个 hunk 新侧行区间内；",
   "- title / description / evidence / rule：非空；evidence 必须引用 hunk 里的真实代码或行号；",
   "- confidence：0–1；tips 三个中文非空字符串。",
+  `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}。`,
   "硬性约束：绝不编造文件、行号、代码摘录或符号；只输出 JSON。",
 ].join("\n");
 
@@ -423,15 +432,23 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   let hunksSent = 0;
   let invalid = 0;
 
+  // 关思考：配置映射按模型前缀给 extras；未知协议不发任何字段。
+  const thinking = resolveThinkingOffExtras(input.llm.modelId, input.limits.thinkingOff);
+  const llm: CoverageRepairLlm =
+    thinking === undefined ? input.llm : { ...input.llm, wireExtras: thinking.extras };
+
   for (const unit of plan.units) {
     hunksSent += unit.hunks.length;
     const outcome = await invokeStructured({
-      llm: input.llm,
+      llm,
       purpose: "coverage-repair",
       system: REPAIR_SYSTEM_PROMPT,
       user: buildCoverageRepairUserMessage(unit, input.findings),
       responseFormat: "json_object",
       maxTokens: input.llm.maxTokens ?? REPAIR_MAX_TOKENS,
+      // 截断不翻倍重发：补漏是成本项，翻倍只把同一份长 prompt 再烧一遍；
+      // 截断单元保持原有 not-reached（审计 failedRequests 计数），不假装已检视。
+      retryOnTruncation: false,
       call: {
         parse: (text) => parseCoverageUnitReply(text, unit),
         maxRepairAttempts: 1,
@@ -486,7 +503,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     pending.length > 0
       ? await verifyRepairCandidates({
           candidates: pending,
-          llm: input.llm,
+          llm,
           ...(input.llm.maxTokens !== undefined ? { maxTokens: input.llm.maxTokens } : {}),
         })
       : undefined;

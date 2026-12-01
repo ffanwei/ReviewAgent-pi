@@ -390,6 +390,7 @@ async function executeReviewPass(
     diff: input.diff,
     runtime: input.runtime,
     ledgerMode: "enabled",
+    diffOnly: input.runtime.limits.retrieval.diffOnly,
   });
 
   // skill 会话的八工具 toolkit：每个 skill 按 Phase-5 ledger 快照分叉一次
@@ -401,6 +402,7 @@ async function executeReviewPass(
       diff: input.diff,
       runtime: input.runtime,
       ledger: createContextLedger(seed),
+      diffOnly: input.runtime.limits.retrieval.diffOnly,
       ...(skill.filePath.length > 0 ? { skillPackRoot: path.dirname(skill.filePath) } : {}),
     });
 

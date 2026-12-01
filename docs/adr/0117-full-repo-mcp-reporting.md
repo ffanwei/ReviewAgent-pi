@@ -1,5 +1,9 @@
 # 0117. 全仓检视的 MCP 业务上报：独立四工具，复用同一 server
 
+> **后续修订（[ADR-0129](0129-repo-current-tips-per-batch.md)，2026-12-01）**：
+> `fullRepoFilerCurrentTips` 不再限定「全部组上报之后一次」——允许按批次多次
+> 调用、每次携带本批新增失效（服务端按 `tipsId` 累积）；`endTask` 仍在最后。
+
 **状态**：已接受（2026-11-25）
 **关联**：[ADR-0037](0037-mcp-progress-reporting.md)（事件面）、[ADR-0045](0045-mcp-business-task-tools.md)（PR 业务面）、[ADR-0053](0053-mcp-task-tool-fixed-settle-gap.md)（固定沉降）、[ADR-0086](0086-mcp-task-lifecycle-facade.md)（生命周期 facade）、[ADR-0090](0090-chinese-native-review.md)（`Finding.tips`）
 **范围**：只加全仓检视（`repo-review`）的 MCP 业务调用；PR 的四个 tool、事件通道、检视内核均不改。

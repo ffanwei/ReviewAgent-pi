@@ -88,7 +88,12 @@ test("job：临时错误与永久错误分流", () => {
   expect(isTransientError(new Error("429 rate limit"))).toBe(true);
   expect(isTransientError(new Error("Connection error."))).toBe(true);
   expect(isTransientError(new Error("ETIMEDOUT"))).toBe(true);
+  expect(isTransientError(new Error("ECONNREFUSED"))).toBe(true);
+  expect(isTransientError(new Error("proxy: premature close"))).toBe(true);
+  expect(isTransientError(new Error(""))).toBe(true);
+  expect(isTransientError(new Error("检视回合失败：provider 返回 error 停因"))).toBe(true);
   expect(isTransientError(new Error("401 unauthorized"))).toBe(false);
   expect(isTransientError(new Error("invalid api key"))).toBe(false);
   expect(isTransientError(new Error("config missing"))).toBe(false);
+  expect(isTransientError(new Error("maximum context length exceeded"))).toBe(false);
 });

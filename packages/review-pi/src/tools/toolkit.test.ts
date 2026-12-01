@@ -664,3 +664,16 @@ test("只读纪律：全部可见工具调用后仓库内容哈希不变", async
   await tk.executeTool("review.search_code", { query: "getBase" });
   expect(snapshotDirHash(SAMPLE)).toBe(before);
 });
+
+test("diffOnly=true：schema 面为空（请求里无 tools），任何工具调用都是 unknown tool", async () => {
+  const tk = buildReviewToolkit({
+    repoPath: SAMPLE,
+    diff: SAMPLE_DIFF,
+    ledgerMode: "inert",
+    diffOnly: true,
+  });
+  expect(tk.schemas).toEqual([]);
+  await expect(tk.executeTool("review.get_file", { path: "src/main/java/com/example/Beta.java" })).rejects.toThrow(
+    /unknown tool/,
+  );
+});

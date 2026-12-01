@@ -102,6 +102,7 @@ export async function runRepoSpikeCommand(
     groupConcurrency: settings.groupConcurrency,
     maxTotalTokens: settings.maxTotalTokens,
     groupAttempts: settings.groupAttempts,
+    groupTimeBudgetMs: settings.groupTimeBudgetMs,
     resume: args.resume,
     includeTests: settings.includeTests,
     trackedOnly: settings.trackedOnly,
@@ -155,8 +156,10 @@ export async function runRepoSpikeCommand(
   const taskToolsOn = reporter !== null && taskToolsConfigured;
   let lifecycle: FullRepoLifecycle | undefined;
   let onGroupReviewed: ((batch: RepoReviewedBatch) => Promise<void>) | undefined;
+  /** 按批次串行上报 currentTips（组可能并发完成；MCP 调用保持单链） */
+  let batchReportChain: Promise<void> = Promise.resolve();
   // 历史意见失效检查（R-21）：只在 MCP task 上报可用时启用——判定结果的唯一
-  // 消费者是 currentTips 那次上报，没有目的地不烧裁决 token。建连层判定：
+  // 消费者是 currentTips 上报（按批 + 收尾补发），没有目的地不烧裁决 token。建连层判定：
   // reporter null（未配置 / 建连失败）→ 跳过；无状态降级不算无效。
   let invalidation: HistoryInvalidationRunner | undefined;
   if (taskToolsOn && reporter !== null) {
@@ -190,7 +193,30 @@ export async function runRepoSpikeCommand(
         log,
       });
       if (runner !== undefined) {
-        await runner.enqueueBatch(batch);
+        const handle = runner.enqueueBatch(batch);
+        // 本批裁决跑完后上报本批新增失效；串行链保证 MCP currentTips 不并发。
+        batchReportChain = batchReportChain
+          .then(async () => {
+            const tips = await handle.done;
+            if (tips.length === 0) {
+              return;
+            }
+            const reported = await repoLifecycle.reportCurrentTips({
+              invalidatedTips: tips,
+            });
+            if (reported.ok) {
+              handle.markReported(tips);
+            } else {
+              log(
+                `review-pi: MCP fullRepoFilerCurrentTips（批次 ${String(batch.index)}）失败` +
+                  `（${reported.reason}），收尾补发\n`,
+              );
+            }
+          })
+          .catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            log(`review-pi: 历史意见批次上报异常（${message}），收尾补发\n`);
+          });
       }
     };
     const started = await lifecycle.start();
@@ -214,6 +240,9 @@ export async function runRepoSpikeCommand(
       ...(onGroupReviewed !== undefined ? { onGroupReviewed } : {}),
     });
     if (invalidation !== undefined) {
+      // 先让每批的 currentTips 落定，再收尾汇总：已上报的批次不再补发，
+      // 失败批次与 end-sweep（文件已删除 / 续跑补判）由收尾统一兜底。
+      await batchReportChain;
       // 判定结果映射成 InvalidatedTip（repo-spike 层不知道 MCP，CLI 单点映射）；
       // 摘要写进 repo-review-result.json（读改写原子覆盖）。
       const outcome = await invalidation.finalize(await readRepoReviewResult(outDir));
@@ -225,12 +254,13 @@ export async function runRepoSpikeCommand(
     }
     return exitCode;
   } finally {
+    await batchReportChain;
     if (lifecycle !== undefined) {
-      const tips = await lifecycle.reportCurrentTips(
-        invalidatedTips.length > 0 ? { invalidatedTips } : undefined,
-      );
-      if (!tips.ok) {
-        log(`review-pi: MCP fullRepoFilerCurrentTips 失败（${tips.reason}），继续收尾`);
+      if (invalidatedTips.length > 0) {
+        const tips = await lifecycle.reportCurrentTips({ invalidatedTips });
+        if (!tips.ok) {
+          log(`review-pi: MCP fullRepoFilerCurrentTips 失败（${tips.reason}），继续收尾`);
+        }
       }
       const done = await lifecycle.finish();
       if (!done.ok) {

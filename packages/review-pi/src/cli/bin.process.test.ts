@@ -4313,22 +4313,28 @@ test(
 
       expect(run.status).toBe(0);
       const calls = mcp.toolCalls();
+      // ADR-0129：批次上报告本批新增（重复），收尾补发 end-sweep（文件已删除）。
       expect(calls.map((call) => call.name)).toEqual([
         "fullRepoStartTask",
         "fullRepoReportReviewResult",
         "fullRepoFilerCurrentTips",
+        "fullRepoFilerCurrentTips",
         "fullRepoEndTask",
       ]);
-      const currentTips = calls[2]?.args as {
+      const batchTips = calls[2]?.args as {
         taskId: string;
         invalidatedTips: { reason: string; tipsId: number }[];
       };
-      expect(currentTips.taskId).toBe("repo-hist-1");
-      expect([...currentTips.invalidatedTips].sort((left, right) => left.tipsId - right.tipsId))
-        .toEqual([
-          { reason: "文件已删除", tipsId: 1 },
-          { reason: "重复", tipsId: 2 },
-        ]);
+      expect(batchTips.taskId).toBe("repo-hist-1");
+      expect(batchTips.invalidatedTips).toEqual([{ reason: "重复", tipsId: 2 }]);
+      const sweepTips = calls[3]?.args as {
+        taskId: string;
+        invalidatedTips: { reason: string; tipsId: number }[];
+      };
+      expect(sweepTips).toEqual({
+        taskId: "repo-hist-1",
+        invalidatedTips: [{ reason: "文件已删除", tipsId: 1 }],
+      });
       // result 摘要 + sidecar 留痕
       const result = JSON.parse(
         readFileSync(path.join(outDir, "repo-review-result.json"), "utf8"),

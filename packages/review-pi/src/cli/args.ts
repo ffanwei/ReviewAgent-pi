@@ -82,6 +82,7 @@ const KNOWN_REPO_SPIKE_FLAGS: readonly string[] = [
   "--group-concurrency",
   "--max-total-tokens",
   "--group-attempts",
+  "--group-time-budget",
   "--path",
   "--files",
   "--include",
@@ -110,8 +111,8 @@ export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <dif
        review-pi smoke [--model <id>] [--config <path>]
        review-pi config <init|show> [--config <path>] [--force] [--from-env <file>] [--json]
        review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]
-       review-pi repo-review --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
-       review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
+       review-pi repo-review --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
+       review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
        review-pi version [--json]
        review-pi --version
   （smoke = 网关冒烟自检，双探针：网关健康 + 模型可达，输出人话诊断）
@@ -280,6 +281,11 @@ export interface RepoSpikeCliArgs {
   readonly groupConcurrency?: number;
   readonly maxTotalTokens?: number;
   readonly groupAttempts?: number;
+  /**
+   * 单组墙钟预算（毫秒）。CLI 旗标是 `--group-time-budget <minutes>`，
+   * 解析时已换算成毫秒；0 = 不限。
+   */
+  readonly groupTimeBudgetMs?: number;
   readonly resume: boolean;
   /** `--include-tests` 出现才为 true；缺席 = 用配置 `limits.repoScan.includeTests` */
   readonly includeTests?: boolean;
@@ -903,6 +909,15 @@ function parseRepoSpikeCommand(
   if (!groupAttempts.ok) {
     return groupAttempts;
   }
+  const groupTimeBudgetMinutes = parseOptionalSpikeInt(
+    flags.values.get("--group-time-budget"),
+    "--group-time-budget",
+    0,
+    1_440,
+  );
+  if (!groupTimeBudgetMinutes.ok) {
+    return groupTimeBudgetMinutes;
+  }
 
   const config = parseConfigFlag(flags.values);
   if (!config.ok) {
@@ -946,6 +961,9 @@ function parseRepoSpikeCommand(
         ? { maxTotalTokens: maxTotalTokens.value }
         : {}),
       ...(groupAttempts.value !== undefined ? { groupAttempts: groupAttempts.value } : {}),
+      ...(groupTimeBudgetMinutes.value !== undefined
+        ? { groupTimeBudgetMs: groupTimeBudgetMinutes.value * 60_000 }
+        : {}),
       resume: stripped.resume,
       ...(stripped.includeTests ? { includeTests: true } : {}),
       dryRun: stripped.dryRun,

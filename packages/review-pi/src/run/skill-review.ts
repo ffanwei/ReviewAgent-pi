@@ -9,6 +9,7 @@
 // 后续按 ADR 演进。
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { PLAIN_TIPS_CLAUSE } from "../loop/tips-style.js";
 import { listChangedFilePaths } from "./mr-input.js";
 
 const DOC_EXTENSIONS = new Set([".md", ".mdx", ".rst", ".adoc"]);
@@ -170,7 +171,7 @@ export function buildSkillPhase5Override(
   const platformRules = [
     "- evidence：原文引文 + 目标文件:行 + review.get_file 结果；不要求符号或代码摘录。",
     "- category 仍用七类；文档问题落「可维护」「可读性」，细分写 subcategory。",
-    "- tips.suggestion 保留「[重构思路]」「代码示例」两个标记；示例内容可以是 Markdown / 配置 / shell 片段。",
+    `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}；建议保留「[重构思路]」「代码示例」两个标记，示例内容可以是 Markdown / 配置 / shell 片段。`,
     "- 严重级：P3 只用于措辞；过期或矛盾按 P2；会导致误配置、误操作按 P1。",
   ];
   if (options?.ruleSkillLoaded === true) {

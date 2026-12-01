@@ -95,4 +95,21 @@ describe("resolveRepoScanSettings：CLI > 配置 > 内置缺省", () => {
       resolveRepoScanSettings(args({ includePatterns: [] }), config).includeRegex,
     ).toEqual([]);
   });
+
+  test("组重试：配置覆盖缺省，CLI 再覆盖配置", () => {
+    const config = configWithRepoScan({
+      groupAttempts: 4,
+      groupTimeBudgetMs: 1_200_000,
+    });
+    expect(resolveRepoScanSettings(args(), config)).toMatchObject({
+      groupAttempts: 4,
+      groupTimeBudgetMs: 1_200_000,
+    });
+    expect(
+      resolveRepoScanSettings(args({ groupAttempts: 2, groupTimeBudgetMs: 0 }), config),
+    ).toMatchObject({
+      groupAttempts: 2,
+      groupTimeBudgetMs: 0,
+    });
+  });
 });

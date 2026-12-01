@@ -44,8 +44,14 @@ export interface RepoSpikeOptions {
   readonly resume?: boolean;
   /** 总 token 预算（含缓存）；0 / 缺省 = 不限；达到后停止派发新组 */
   readonly maxTotalTokens?: number;
-  /** 单组最多尝试次数（仅临时错误重试；缺省 2） */
+  /** 单组最多尝试次数（仅临时错误重试；缺省 3） */
   readonly groupAttempts?: number;
+  /**
+   * 单组墙钟预算（毫秒；缺省 600,000 = 10 分钟）：从该组第一次尝试开始计时，
+   * 超预算后不再做组级重试，直接记 failed，避免一个坏组拖垮整轮。
+   * 0 = 不设上限。
+   */
+  readonly groupTimeBudgetMs?: number;
   /** 只检视该仓库相对路径前缀（POSIX，空 = 全仓） */
   readonly pathPrefix?: string;
   /** 只检视这些仓库相对路径（POSIX，精确匹配；用于补跑指定组/文件） */

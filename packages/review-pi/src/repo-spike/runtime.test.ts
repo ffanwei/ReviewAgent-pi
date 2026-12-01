@@ -37,3 +37,11 @@ test("buildSpikeRuntime：用户配置的 genericReview 覆盖内置缺省", () 
   );
   expect(runtime.limits.genericReview).toEqual(genericReview);
 });
+
+test("buildSpikeRuntime：请求级首次 + 3 次重试、流重放 4 次，单请求 90s", () => {
+  const runtime = buildSpikeRuntime(1, false, undefined, computeSpikeToolBudget(5, 8, 40));
+  expect(runtime.limits.retry.reviewTurnAttempts).toBe(4);
+  expect(runtime.limits.retry.streamAttempts).toBe(4);
+  expect(runtime.limits.retry.streamReplayBudgetMs).toBe(180_000);
+  expect(runtime.limits.timeouts.reviewTurnMs).toBe(90_000);
+});

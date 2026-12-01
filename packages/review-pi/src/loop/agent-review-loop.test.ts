@@ -692,7 +692,7 @@ test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保�
   expect(outcome.suppressedFindingIds).toEqual(["F001"]);
   expect(outcome.audit.genericReview).toEqual({
     policy: {
-      severities: ["P3"],
+      severities: ["P2", "P3"],
       categories: ["可维护", "可读性", "可测试性"],
     },
     dropped: 1,
@@ -1007,7 +1007,7 @@ test("检索预算：同文件读取超限后返回跳过文本，计数进审�
     ...base,
     limits: {
       ...base.limits,
-      retrieval: { maxReadsPerFile: 1, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0 },
+      retrieval: { maxReadsPerFile: 1, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
     },
   };
   const replies = [
@@ -1028,6 +1028,7 @@ test("检索预算：同文件读取超限后返回跳过文本，计数进审�
     maxReadsPerFile: 1,
     maxConsecutiveEmptySearches: 0,
     maxReadCharsPerRun: 0,
+    diffOnly: false,
     reads: 1,
     readSkips: 1,
     searchSkips: 0,
@@ -1045,7 +1046,7 @@ test("检索预算：连续空搜索达到上限后返回跳过文本", async ()
     ...base,
     limits: {
       ...base.limits,
-      retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 1, maxReadCharsPerRun: 0 },
+      retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 1, maxReadCharsPerRun: 0, diffOnly: false },
     },
   };
   const replies = [

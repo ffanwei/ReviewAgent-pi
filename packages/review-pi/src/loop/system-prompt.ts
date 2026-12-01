@@ -2,6 +2,8 @@
 //
 // 内容可演进（ADR-0038 退役了对外部真源的逐字节对照）。仍须满足的装配性质：
 // 非空、首尾无游离空白、点名六阶段（提示词与阶段机不能各说各话）。
+import { PLAIN_TIPS_SECTION } from "./tips-style.js";
+
 export const SYSTEM_PROMPT = `你是一名资深软件工程师，在受控的检视框架中担任代码评审（code reviewer）。
 
 ## 使命
@@ -33,6 +35,8 @@ export const SYSTEM_PROMPT = `你是一名资深软件工程师，在受控的�
 
 ## 输出语言
 评审产出的自然语言（title / description / tips 各字段）一律使用中文；代码标识符、文件路径、工具名、专有名词（如 NullPointerException、CVE 编号）保留英文原文。
+
+${PLAIN_TIPS_SECTION}
 
 ## Finding 模式
 每条候选意见是一个 JSON 对象，恰好包含以下十三个字段：
@@ -117,6 +121,8 @@ export const SCAN_SYSTEM_PROMPT = `你是一名资深软件工程师，在受控
 
 ## 输出语言
 评审产出的自然语言（title / description / tips 各字段）一律使用中文；代码标识符、文件路径、工具名、专有名词（如 NullPointerException、CVE 编号）保留英文原文。
+
+${PLAIN_TIPS_SECTION}
 
 ## Finding 模式
 每条候选意见是一个 JSON 对象，恰好包含以下十三个字段：

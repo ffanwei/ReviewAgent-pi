@@ -10,6 +10,7 @@ import {
   ConfigError,
   CONFIG_FILE_NAME,
   intOr,
+  isPlainObject,
   numberOr,
   optionalInt,
   optionalObject,
@@ -200,6 +201,12 @@ export interface RetrievalLimits {
   readonly maxReadsPerFile: number;
   readonly maxConsecutiveEmptySearches: number;
   readonly maxReadCharsPerRun: number;
+  /**
+   * 只看 diff（消融开关，缺省 false）：true 时主检视不暴露任何 review.* 工具，
+   * 模型只能依据 prompt 里的 diff 判断。不是「工具被预算拒绝」——工具 schema
+   * 直接不进请求，避免模型把轮次浪费在被 gate 拦掉的调用上。
+   */
+  readonly diffOnly: boolean;
 }
 
 export interface MicroLimits {
@@ -217,13 +224,17 @@ export interface MicroLimits {
  * - `enabled = false`（缺省）= 不补漏，行为与 F-01a 完全一致；
  * - `maxRequests` 是每个 pass 的请求硬上限，超出保持 `not-reached(budget)`；
  * - `maxChars` 是单个请求的 hunk 正文字符预算（文件头与提示词另计）；
- * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数。
+ * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数；
+ * - `thinkingOff` 是「按模型 id 前缀关闭思维链」的请求体映射：补漏/验证是一次性
+ *   调用，不经过主链路的锁档适配层；不同供应商关思考的字段不同，由配置映射。
+ *   请求带 extras 被 400/422 拒绝时，one-shot 层会摘掉 extras 重发一次。
  */
 export interface CoverageRepairLimits {
   readonly enabled: boolean;
   readonly maxRequests: number;
   readonly maxChars: number;
   readonly maxHunksPerRequest: number;
+  readonly thinkingOff: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
 export interface CoverageLimits {
@@ -250,6 +261,8 @@ export interface RepoScanLimits {
   readonly groupConcurrency: number;
   readonly maxTotalTokens: number;
   readonly groupAttempts: number;
+  /** 单组墙钟预算（毫秒；0 = 不限）：超预算后不再做组级重试，直接记 failed */
+  readonly groupTimeBudgetMs: number;
   readonly includeTests: boolean;
   /**
    * git 仓库是否只枚举已跟踪文件（缺省 true）。false = 同时纳入未被 ignore 的
@@ -369,7 +382,7 @@ export const DEFAULT_LIMITS: Limits = {
   findingScope: { enabled: true, contextLines: 10 },
   genericReview: {
     suppress: {
-      severities: ["P3"],
+      severities: ["P2", "P3"],
       categories: ["可维护", "可读性", "可测试性"],
     },
   },
@@ -382,7 +395,7 @@ export const DEFAULT_LIMITS: Limits = {
     maxTotalUncompressed: 64 * 1024 * 1024,
     maxCompressionRatio: 100,
   },
-  retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0 },
+  retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
   micro: {
     skillBashOutputChars: 256_000,
     queryEchoChars: 120,
@@ -396,7 +409,12 @@ export const DEFAULT_LIMITS: Limits = {
       enabled: false,
       maxRequests: 8,
       maxChars: 24_000,
-      maxHunksPerRequest: 6,
+      maxHunksPerRequest: 12,
+      thinkingOff: {
+        deepseek: { thinking: { type: "disabled" } },
+        qwen: { chat_template_kwargs: { enable_thinking: false } },
+        glm: { thinking: { type: "disabled" } },
+      },
     },
   },
   // 5 文件/组来自全仓实跑：单组超过 5 个文件后注意力下降。
@@ -416,7 +434,8 @@ export const DEFAULT_LIMITS: Limits = {
     maxRounds: 1,
     groupConcurrency: 1,
     maxTotalTokens: 0,
-    groupAttempts: 2,
+    groupAttempts: 3,
+    groupTimeBudgetMs: 600_000,
     includeTests: false,
     trackedOnly: true,
     historyTips: {
@@ -465,7 +484,7 @@ const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
 const SPLIT_KEYS = ["enabled", "maxShardChars", "maxShards", "contextSummaryChars", "concurrency"] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
-const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun"] as const;
+const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun", "diffOnly"] as const;
 const MICRO_KEYS = [
   "skillBashOutputChars",
   "queryEchoChars",
@@ -475,7 +494,13 @@ const MICRO_KEYS = [
   "progressDetailChars",
 ] as const;
 const COVERAGE_KEYS = ["repair"] as const;
-const COVERAGE_REPAIR_KEYS = ["enabled", "maxRequests", "maxChars", "maxHunksPerRequest"] as const;
+const COVERAGE_REPAIR_KEYS = [
+  "enabled",
+  "maxRequests",
+  "maxChars",
+  "maxHunksPerRequest",
+  "thinkingOff",
+] as const;
 const REPO_SCAN_KEYS = [
   "groupBy",
   "maxFilesPerGroup",
@@ -489,6 +514,7 @@ const REPO_SCAN_KEYS = [
   "groupConcurrency",
   "maxTotalTokens",
   "groupAttempts",
+  "groupTimeBudgetMs",
   "includeTests",
   "trackedOnly",
   "historyTips",
@@ -772,6 +798,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     maxReadsPerFile: intOr(retrievalObj.maxReadsPerFile, "limits.retrieval.maxReadsPerFile", 0, 100, DEFAULT_LIMITS.retrieval.maxReadsPerFile),
     maxConsecutiveEmptySearches: intOr(retrievalObj.maxConsecutiveEmptySearches, "limits.retrieval.maxConsecutiveEmptySearches", 0, 100, DEFAULT_LIMITS.retrieval.maxConsecutiveEmptySearches),
     maxReadCharsPerRun: intOr(retrievalObj.maxReadCharsPerRun, "limits.retrieval.maxReadCharsPerRun", 0, 100_000_000, DEFAULT_LIMITS.retrieval.maxReadCharsPerRun),
+    diffOnly: boolOr(retrievalObj.diffOnly, "limits.retrieval.diffOnly", DEFAULT_LIMITS.retrieval.diffOnly),
   };
 
   const microObj = optionalObject(limits.micro, "limits.micro", warnings);
@@ -817,6 +844,11 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         1,
         50,
         DEFAULT_LIMITS.coverage.repair.maxHunksPerRequest,
+      ),
+      thinkingOff: thinkingOffOr(
+        repairObj.thinkingOff,
+        "limits.coverage.repair.thinkingOff",
+        DEFAULT_LIMITS.coverage.repair.thinkingOff,
       ),
     },
   };
@@ -914,6 +946,13 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       10,
       DEFAULT_LIMITS.repoScan.groupAttempts,
     ),
+    groupTimeBudgetMs: intOr(
+      repoScanObj.groupTimeBudgetMs,
+      "limits.repoScan.groupTimeBudgetMs",
+      0,
+      86_400_000,
+      DEFAULT_LIMITS.repoScan.groupTimeBudgetMs,
+    ),
     includeTests: boolOr(
       repoScanObj.includeTests,
       "limits.repoScan.includeTests",
@@ -993,6 +1032,34 @@ function parseHistoryTips(value: unknown): HistoryTipsLimits {
       ),
     },
   };
+}
+
+/**
+ * 关思考请求体映射：`{ 模型前缀: 请求体附加字段 }`，按最长前缀匹配。
+ * 值必须是裸对象，避免把数组 / 标量混进请求体；用户配置整体替换缺省映射。
+ */
+function thinkingOffOr(
+  value: unknown,
+  path: string,
+  fallback: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): Readonly<Record<string, Readonly<Record<string, unknown>>>> {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!isPlainObject(value)) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must be an object`);
+  }
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [prefix, body] of Object.entries(value)) {
+    if (prefix.trim() === "") {
+      throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} keys must be non-empty model prefixes`);
+    }
+    if (!isPlainObject(body)) {
+      throw new ConfigError(`${CONFIG_FILE_NAME}: ${path}.${prefix} must be an object`);
+    }
+    out[prefix] = body;
+  }
+  return out;
 }
 
 /** 枚举字符串数组：去空白、去重、逐项校验；undefined = 用缺省值 */

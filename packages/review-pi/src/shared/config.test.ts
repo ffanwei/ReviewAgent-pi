@@ -207,17 +207,19 @@ describe("loadConfig：失败策略", () => {
       maxReadsPerFile: 0,
       maxConsecutiveEmptySearches: 0,
       maxReadCharsPerRun: 0,
+      diffOnly: false,
     });
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000}}`,
+          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000,"diffOnly":true}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.retrieval.maxReadsPerFile).toBe(3);
     expect(tuned.limits.retrieval.maxConsecutiveEmptySearches).toBe(4);
     expect(tuned.limits.retrieval.maxReadCharsPerRun).toBe(400000);
+    expect(tuned.limits.retrieval.diffOnly).toBe(true);
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"retrieval":{"maxReadsPerFile":-1}}`)),
@@ -234,11 +236,13 @@ describe("loadConfig：失败策略", () => {
     expect(defaults.limits.repoScan.maxToolCallsPerFile).toBe(8);
     expect(defaults.limits.repoScan.maxToolCallsPerGroup).toBe(40);
     expect(defaults.limits.repoScan.trackedOnly).toBe(true);
+    expect(defaults.limits.repoScan.groupAttempts).toBe(3);
+    expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(600_000);
 
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"maxToolCallsPerFile":6,"maxToolCallsPerGroup":30,"groupConcurrency":3,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
+          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"maxToolCallsPerFile":6,"maxToolCallsPerGroup":30,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
         ),
       ),
     }).config;
@@ -249,6 +253,8 @@ describe("loadConfig：失败策略", () => {
       maxToolCallsPerFile: 6,
       maxToolCallsPerGroup: 30,
       groupConcurrency: 3,
+      groupAttempts: 4,
+      groupTimeBudgetMs: 1_200_000,
       includeTests: true,
       trackedOnly: false,
       includeRegex: ["^src/"],
@@ -562,11 +568,11 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits\.findingScope\.contextLines must be in 0…2000/);
   });
 
-  test("limits.genericReview：默认压 P3 软类别，可配空数组关闭 / 加 P2，非法值 fail fast", () => {
+  test("limits.genericReview：默认压 P2/P3 软类别，可配空数组关闭 / 改档，非法值 fail fast", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.genericReview).toEqual({
       suppress: {
-        severities: ["P3"],
+        severities: ["P2", "P3"],
         categories: ["可维护", "可读性", "可测试性"],
       },
     });
@@ -574,12 +580,12 @@ describe("loadConfig：失败策略", () => {
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"genericReview":{"suppress":{"severities":["P2","P3"],"categories":["可维护"]}}}`,
+          `,"limits":{"genericReview":{"suppress":{"severities":["P1","P2","P3"],"categories":["可维护"]}}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.genericReview).toEqual({
-      suppress: { severities: ["P2", "P3"], categories: ["可维护"] },
+      suppress: { severities: ["P1", "P2", "P3"], categories: ["可维护"] },
     });
     expect(tuned.overridden).toContain("limits.genericReview.suppress");
 
@@ -1376,7 +1382,12 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       enabled: false,
       maxRequests: 8,
       maxChars: 24_000,
-      maxHunksPerRequest: 6,
+      maxHunksPerRequest: 12,
+      thinkingOff: {
+        deepseek: { thinking: { type: "disabled" } },
+        qwen: { chat_template_kwargs: { enable_thinking: false } },
+        glm: { thinking: { type: "disabled" } },
+      },
     });
     expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(false);
   });
@@ -1394,8 +1405,33 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       maxRequests: 2,
       maxChars: 5_000,
       maxHunksPerRequest: 3,
+      thinkingOff: DEFAULT_LIMITS.coverage.repair.thinkingOff,
     });
     expect(config.overridden).toContain("limits.coverage.repair");
+  });
+
+  test("thinkingOff 整体替换缺省映射（按键前缀 → 请求体字段）", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"coverage":{"repair":{"thinkingOff":{"my-model":{"enable_thinking":false},"glm":{"thinking":{"type":"disabled"}}}}}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.coverage.repair.thinkingOff).toEqual({
+      "my-model": { enable_thinking: false },
+      glm: { thinking: { type: "disabled" } },
+    });
+  });
+
+  test("thinkingOff 值必须是对象：fail fast", () => {
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"coverage":{"repair":{"thinkingOff":{"glm":true}}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.coverage\.repair\.thinkingOff/);
   });
 
   test("越界 fail fast", () => {

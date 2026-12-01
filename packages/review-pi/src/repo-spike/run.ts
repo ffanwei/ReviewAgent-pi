@@ -171,7 +171,8 @@ export async function runRepoSpike(
   }
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const maxTotalTokens = Math.max(0, Math.floor(options.maxTotalTokens ?? 0));
-  const groupAttempts = Math.max(1, Math.floor(options.groupAttempts ?? 2));
+  const groupAttempts = Math.max(1, Math.floor(options.groupAttempts ?? 3));
+  const groupTimeBudgetMs = Math.max(0, Math.floor(options.groupTimeBudgetMs ?? 600_000));
   const toolCallsPerFile = Math.max(1, Math.floor(options.maxToolCallsPerFile ?? 8));
   const maxToolCallsPerGroup = Math.max(1, Math.floor(options.maxToolCallsPerGroup ?? 40));
 
@@ -336,6 +337,8 @@ export async function runRepoSpike(
       deps.genericReview,
     );
 
+    // 组墙钟预算：从本组第一次尝试开始计时；超预算后不再做组级重试。
+    const groupStartedAt = now().getTime();
     for (let attempt = 0; attempt < groupAttempts; attempt += 1) {
       jobGroup.status = "running";
       jobGroup.attempts = (jobGroup.attempts ?? 0) + 1;
@@ -395,11 +398,18 @@ export async function runRepoSpike(
         return reviewed;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const canRetry = attempt + 1 < groupAttempts && isTransientError(error);
+        const elapsed = now().getTime() - groupStartedAt;
+        const withinBudget = groupTimeBudgetMs === 0 || elapsed < groupTimeBudgetMs;
+        const canRetry = attempt + 1 < groupAttempts && withinBudget && isTransientError(error);
         if (canRetry) {
           progress(`[repo-review] group ${String(synthetic.group.index)} transient failure, retrying: ${message}`);
           await delay(500 * (attempt + 1));
           continue;
+        }
+        if (!withinBudget && isTransientError(error) && attempt + 1 < groupAttempts) {
+          progress(
+            `[repo-review] group ${String(synthetic.group.index)} time budget exhausted (${String(groupTimeBudgetMs)}ms), not retrying: ${message}`,
+          );
         }
         progress(`[repo-review] group ${String(synthetic.group.index)} failed: ${message}`);
         jobGroup.status = "failed";

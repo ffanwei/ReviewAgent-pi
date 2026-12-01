@@ -151,7 +151,7 @@ test("repo-spike：缺 --repo / 缺 --taskId / 非法 group-by / 非法整数 / 
   });
 });
 
-test("repo-review：--resume / 总预算 / 组尝试次数", () => {
+test("repo-review：--resume / 总预算 / 组尝试次数 / 组墙钟预算", () => {
   const parsed = parseCliArgs([
     "repo-review",
     "--repo",
@@ -163,6 +163,8 @@ test("repo-review：--resume / 总预算 / 组尝试次数", () => {
     "1234",
     "--group-attempts",
     "3",
+    "--group-time-budget",
+    "20",
   ]);
   expect(parsed).toMatchObject({
     ok: true,
@@ -171,6 +173,7 @@ test("repo-review：--resume / 总预算 / 组尝试次数", () => {
       resume: true,
       maxTotalTokens: 1234,
       groupAttempts: 3,
+      groupTimeBudgetMs: 1_200_000,
     },
   });
 });

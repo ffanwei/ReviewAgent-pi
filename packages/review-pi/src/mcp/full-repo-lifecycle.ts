@@ -15,7 +15,7 @@ import type { SettledTaskResult } from "./task-lifecycle.js";
  * ```text
  * fullRepoStartTask
  *   → fullRepoReportReviewResult（每批完成后按文件，多次）
- *   → fullRepoFilerCurrentTips（v1 恒空数组）
+ *   → fullRepoFilerCurrentTips（每批新增失效条目，可多次；收尾补发未上报项）
  *   → fullRepoEndTask
  * ```
  *
@@ -23,8 +23,8 @@ import type { SettledTaskResult } from "./task-lifecycle.js";
  * 历史意见失效清单。失败语义与 PR 一致：只回 `{ok:false}`、绝不抛错；`finish()`
  * 幂等，只在 `start` 成功发出过时才发 `endTask`。
  *
- * 两段固定沉降沿用 ADR-0053 的临时措施（服务端异步处理导致回调乱序）：
- * 最后一批上报 → currentTips、currentTips → endTask。
+ * 沉降沿用 ADR-0053 的临时措施：第一次 currentTips 前、
+ * currentTips → endTask 前各一次；按批次连续上报时不重复等待。
  */
 
 /** facade 只依赖 reporter 的全仓四个业务方法（结构子集） */
@@ -41,9 +41,10 @@ export interface FullRepoLifecycle {
   start(): Promise<TaskCallResult>;
   reportFile(args: Omit<MrReviewResultArgs, "taskId">): Promise<TaskCallResult>;
   /**
-   * 发历史意见失效清单（R-21）。首次调用携带 `invalidatedTips`（之后幂等）；
-   * 未显式调用过时 `finish()` 补发（用最后一次 `setInvalidatedTips` 的清单，
-   * 缺省空数组——v1 行为）。缺省先沉降（最后一批上报 → currentTips）。
+   * 发历史意见失效清单（R-21）。允许按批次多次调用，每次携带该次要上报的
+   * 清单（服务端按 tipsId 累积）；第一次调用承担「最后一批上报 → currentTips」
+   * 的沉降，后续调用直接发。未显式调用过时 `finish()` 用 `setInvalidatedTips`
+   * 的清单补发一次（缺省空数组——v1 行为）。
    */
   reportCurrentTips(args?: { readonly invalidatedTips: readonly InvalidatedTip[] }): Promise<TaskCallResult>;
   /** 预登记失效清单（`finish()` 补发时使用）；必须在 currentTips 之前调用 */
@@ -70,7 +71,8 @@ export function createFullRepoLifecycle(
 ): FullRepoLifecycle {
   const { tasks, taskId, settleMs, now, sleep, log } = options;
   let started = false;
-  let currentTips: TaskCallResult | undefined;
+  /** 是否已经发过至少一次 currentTips（后续批次调用不再付第一次沉降） */
+  let currentTipsSent = false;
   let finished: SettledTaskResult | undefined;
   let invalidatedTips: readonly InvalidatedTip[] = NO_INVALIDATED_TIPS;
 
@@ -85,12 +87,9 @@ export function createFullRepoLifecycle(
   };
 
   const sendCurrentTips = async (): Promise<TaskCallResult> => {
-    if (currentTips !== undefined) {
-      return currentTips;
-    }
     const result = await tasks.reportCurrentTips({ taskId, invalidatedTips });
     // 与既有口径一致：只要调用发生过，就视为该边界已跨过（失败也不例外）
-    currentTips = result;
+    currentTipsSent = true;
     return result;
   };
 
@@ -115,10 +114,11 @@ export function createFullRepoLifecycle(
       if (args !== undefined) {
         invalidatedTips = args.invalidatedTips;
       }
-      if (currentTips !== undefined) {
-        return currentTips;
+      // 只有第一次调用承担「最后一批上报 → currentTips」的沉降；后续批次
+      // 直接发，避免每批都等 5s。
+      if (!currentTipsSent) {
+        await settle("fullRepoReportReviewResult → fullRepoFilerCurrentTips");
       }
-      await settle("fullRepoReportReviewResult → fullRepoFilerCurrentTips");
       return sendCurrentTips();
     },
     async finish() {
@@ -130,7 +130,7 @@ export function createFullRepoLifecycle(
         return finished;
       }
       let waitedMs = 0;
-      if (currentTips === undefined) {
+      if (!currentTipsSent) {
         waitedMs += await settle(
           "fullRepoReportReviewResult → fullRepoFilerCurrentTips",
         );

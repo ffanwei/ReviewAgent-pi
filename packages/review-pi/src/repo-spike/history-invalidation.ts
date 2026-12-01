@@ -154,9 +154,25 @@ export interface CreateHistoryInvalidationInput {
   readonly readText?: ReadRepoText;
 }
 
+export interface HistoryBatchHandle {
+  /**
+   * 本批新增的失效条目（只含本进程本批判定的 tipsId，不含续跑缓存）。
+   * 裁决队列可能是异步的，调用方按需 await；`finalize` 也会 drain 全队列。
+   */
+  readonly done: Promise<readonly InvalidationReportItem[]>;
+  /**
+   * 上报成功后登记，避免 `finalize` 的收尾补发重复带上同一批。
+   * 失败不要调用——收尾补发会兜底再试一次。
+   */
+  markReported(items: readonly InvalidationReportItem[]): void;
+}
+
 export interface HistoryInvalidationRunner {
-  /** 随组入队：矩阵同步判定（规则层即刻定案），LLM 候选进队列异步跑 */
-  enqueueBatch(batch: RepoReviewedBatch): Promise<void>;
+  /**
+   * 随组入队：矩阵同步判定（规则层即刻定案），LLM 候选进队列异步跑。
+   * 返回本批句柄；调用方可在 `done` 后上报该批新增的失效条目。
+   */
+  enqueueBatch(batch: RepoReviewedBatch): HistoryBatchHandle;
   /**
    * 收尾：drain 队列 → end-sweep（file-removed / not-reached / 续跑组复用或
    * 补判）→ 合并 → 落盘 sidecar → 返回上报条目 + 摘要。
@@ -176,9 +192,20 @@ class BoundedTaskPool {
 
   constructor(private readonly concurrency: number) {}
 
-  submit(task: () => Promise<void>): void {
-    this.pending.push(task);
+  submit(task: () => Promise<void>): Promise<void> {
+    let resolveDone: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    this.pending.push(async () => {
+      try {
+        await task();
+      } finally {
+        resolveDone();
+      }
+    });
     this.pump();
+    return done;
   }
 
   private pump(): void {
@@ -245,6 +272,12 @@ export function createHistoryInvalidationRunner(
     }
   }
   const decided = new Map<number, InvalidationDecisionRecord>();
+  /** 本进程内新判定的 tipsId（续跑缓存复用不算）——批次上报只报这些 */
+  const decidedThisRun = new Set<number>();
+  /** 已随批次成功上报的 tipsId；收尾补发按此去重 */
+  const reported = new Set<number>();
+  /** 已入队批次的本批完成 promise；finalize 先等它们把裁决任务排进池 */
+  const batchDone: Promise<unknown>[] = [];
   const batchedFiles = new Set<string>();
   const readText = input.readText ?? defaultReadText;
   const usageScope = createDetachedUsageScope("history-verdict");
@@ -272,8 +305,11 @@ export function createHistoryInvalidationRunner(
     }
   }
 
-  function record(value: InvalidationDecisionRecord): void {
+  function record(value: InvalidationDecisionRecord, options?: { readonly cached?: boolean }): void {
     decided.set(value.tipsId, value);
+    if (options?.cached !== true) {
+      decidedThisRun.add(value.tipsId);
+    }
   }
 
   function bumpVerdict(verdict: string): void {
@@ -286,8 +322,8 @@ export function createHistoryInvalidationRunner(
     fileLines: readonly string[],
     candidates: readonly VerdictCandidate[],
     findings: readonly Finding[],
-  ): void {
-    pool.submit(async () => {
+  ): Promise<void> {
+    return pool.submit(async () => {
       try {
         const outcome: VerdictBatchOutcome = await judgeFileVerdicts({
           llm: { ...input.llm, usageScope },
@@ -388,14 +424,14 @@ export function createHistoryInvalidationRunner(
     filePath: string,
     findings: readonly Finding[],
     persist: boolean,
-  ): Promise<void> {
+  ): Promise<Promise<void>[]> {
     const fileEntries = entriesByFile.get(filePath);
     if (fileEntries === undefined) {
-      return;
+      return [];
     }
     const fileLines = await readRepoLines(filePath);
     if (fileLines === null) {
-      return;
+      return [];
     }
     const findingViews = findings.map(toFindingForMatch);
     const candidates: VerdictCandidate[] = [];
@@ -422,7 +458,7 @@ export function createHistoryInvalidationRunner(
       if (persist) {
         await persistCache();
       }
-      return;
+      return [];
     }
     if (!input.limits.semanticVerdict.enabled) {
       for (const candidate of candidates) {
@@ -436,9 +472,9 @@ export function createHistoryInvalidationRunner(
       if (persist) {
         await persistCache();
       }
-      return;
+      return [];
     }
-    enqueueVerdict(filePath, fileLines, candidates, findings);
+    return [enqueueVerdict(filePath, fileLines, candidates, findings)];
   }
 
   // ---- 判定缓存（原子写；成功结果才落盘，失败不写 → 续跑重试） ----
@@ -471,18 +507,53 @@ export function createHistoryInvalidationRunner(
   }
 
   // ---- 随组入口（onGroupReviewed 缝；异常防御壳） ----
-  async function enqueueBatchImpl(batch: RepoReviewedBatch): Promise<void> {
-    try {
-      for (const file of batch.files) {
-        batchedFiles.add(file);
-        const findings = batch.findings.filter((finding) => finding.file === file);
-        await judgeFile(file, findings, false);
+  function enqueueBatchImpl(batch: RepoReviewedBatch): HistoryBatchHandle {
+    const files = new Set(batch.files);
+    const pending: Promise<void>[] = [];
+    const done = (async (): Promise<readonly InvalidationReportItem[]> => {
+      try {
+        for (const file of batch.files) {
+          batchedFiles.add(file);
+          const findings = batch.findings.filter((finding) => finding.file === file);
+          pending.push(...(await judgeFile(file, findings, false)));
+        }
+        await persistCache();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        input.log(`review-pi: 历史意见判定异常（${message}，继续检视）\n`);
+      } finally {
+        // 本批的 LLM 裁决跑完才返回，批次上报才能拿到完整结论。
+        await Promise.allSettled(pending);
+        await persistCache();
       }
-      await persistCache();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      input.log(`review-pi: 历史意见判定异常（${message}，继续检视）\n`);
+      return collectBatchInvalidations(files);
+    })();
+    batchDone.push(done);
+    return {
+      done,
+      markReported(items) {
+        for (const item of items) {
+          reported.add(item.tipsId);
+        }
+      },
+    };
+  }
+
+  /** 本批新增且尚未随批上报的失效条目（续跑缓存不算本批） */
+  function collectBatchInvalidations(
+    files: ReadonlySet<string>,
+  ): readonly InvalidationReportItem[] {
+    const items: InvalidationReportItem[] = [];
+    for (const [tipsId, item] of decided) {
+      if (item.outcome !== "invalidate" || !files.has(item.filePath)) {
+        continue;
+      }
+      if (!decidedThisRun.has(tipsId) || reported.has(tipsId)) {
+        continue;
+      }
+      items.push({ tipsId, reason: item.reason ?? "(missing)" });
     }
+    return items;
   }
 
   // ---- 收尾 ----
@@ -491,6 +562,7 @@ export function createHistoryInvalidationRunner(
     readonly findings: readonly Finding[];
   }): Promise<InvalidationFinalOutcome> {
     const coverageFiles = result.coverage.files;
+    await Promise.allSettled(batchDone);
     await pool.drain();
     await persistChain;
 
@@ -542,7 +614,7 @@ export function createHistoryInvalidationRunner(
         for (const entry of undecided) {
           const cached = cache.get(entry.tipsId);
           if (cached !== undefined) {
-            record(cached);
+            record(cached, { cached: true });
           }
         }
         if (undecided.some((entry) => !decided.has(entry.tipsId))) {
@@ -607,10 +679,14 @@ export function createHistoryInvalidationRunner(
         `（${reasonText}；裁决调用 ${String(verdictCalls)} 次）\n`,
     );
     return {
-      report: invalidated.map((item) => ({
-        tipsId: item.tipsId,
-        reason: item.reason ?? "(missing)",
-      })),
+      // 收尾补发：只带尚未随批成功上报的条目（含 end-sweep、续跑缓存、
+      // 上报失败的批次）；已上报的批次不重复。
+      report: invalidated
+        .filter((item) => !reported.has(item.tipsId))
+        .map((item) => ({
+          tipsId: item.tipsId,
+          reason: item.reason ?? "(missing)",
+        })),
       summary,
     };
   }

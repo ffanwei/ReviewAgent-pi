@@ -184,6 +184,33 @@ describe("runner：随组判定与收尾", () => {
     expect(logs.some((line) => line.includes("失效 1 / 保留 0"))).toBe(true);
   });
 
+  test("批次句柄：done 返回本批新增失效；markReported 后收尾不重复补发（ADR-0129）", async () => {
+    const out = tempDir("hist-inv-out-");
+    const root = tempDir("hist-inv-root-");
+    const files = {
+      "src/a.ts": 'import httpx\nconst port = 1\nconst sql = "SELECT * FROM users WHERE id = " + userId;\n',
+    };
+    const { runner } = await buildRunner({
+      repoRoot: root,
+      outDir: out,
+      history: historyFile([tip()]),
+      files,
+      fetch: verdictFetch([]),
+    });
+
+    const handle = runner.enqueueBatch(batchOf(["src/a.ts"], [finding()]));
+    const tips = await handle.done;
+    expect(tips).toEqual([{ tipsId: 1, reason: "重复" }]);
+    handle.markReported(tips);
+
+    const outcome = await runner.finalize({
+      coverage: { files: [{ path: "src/a.ts", state: "candidate" }] },
+      findings: [finding()],
+    });
+    expect(outcome.report).toEqual([]);
+    expect(outcome.summary.invalidated).toBe(1);
+  });
+
   test("LLM 候选：fixed → 失效「已修复」；persist → 保留 + 召回信号", async () => {
     const out = tempDir("hist-inv-out-");
     const root = tempDir("hist-inv-root-");

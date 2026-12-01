@@ -67,6 +67,15 @@ export interface OneShotLlmInput {
    * 缺席 = 不写账（直调内核 / 测试；行为与历史一致）。
    */
   readonly usageScope?: UsageScope;
+  /**
+   * 供应商专属请求体附加字段（如「关思考」；缺省 = 不加，行为与历史一致）。
+   * 只做顶层合并：`model` / `messages` / `max_tokens` / `response_format` /
+   * `stream` 等标准字段永远优先，extras 不会改写它们。
+   *
+   * 供应商以 400/422 拒绝 extras 时，本层会摘掉 extras 重发一次，并按
+   * `baseUrl + modelId` 记住「该模型不吃 extras」，进程内后续请求不再携带。
+   */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
   /** 传输层注入（测试确定性）；缺省 globalThis.fetch */
   readonly fetch?: FetchFunction;
   /**
@@ -157,10 +166,33 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
   const startedAt = Date.now();
   const policy = input.retry ?? DEFAULT_RETRY_POLICY;
   const timeline = createOneShotTimeline(input);
-  const first = await runAttempts(input, policy, timeline);
+  // 该模型已证明不吃 extras：后续请求直接不带，避免每次都先撞一次 400。
+  let effectiveInput =
+    hasWireExtras(input) && wireExtrasRejectedFor(input) ? withoutWireExtras(input) : input;
+  const first = await runAttempts(effectiveInput, policy, timeline);
   let result: OneShotLlmResult;
   if (first.ok) {
     result = toResult(first);
+  } else if (
+    isUnsupportedFormatStatus(first.failure.status) &&
+    hasWireExtras(effectiveInput) &&
+    !wireExtrasRejectedFor(effectiveInput)
+  ) {
+    // extras（关思考等）不被供应商接受：摘掉 extras 重发一次，记住该模型。
+    // 先摘 extras 再降 response_format —— 前者是成本优化，后者才是回包契约。
+    markWireExtrasRejected(effectiveInput);
+    effectiveInput = withoutWireExtras(effectiveInput);
+    const retried = await runAttempts(effectiveInput, policy, timeline);
+    if (retried.ok) {
+      result = toResult(retried);
+    } else if (
+      effectiveInput.responseFormat !== undefined &&
+      isUnsupportedFormatStatus(retried.failure.status)
+    ) {
+      result = await retryWithFallbackFormats(effectiveInput, policy, timeline);
+    } else {
+      result = toResult(retried, "after retrying without wire extras");
+    }
   } else if (input.responseFormat !== undefined && isUnsupportedFormatStatus(first.failure.status)) {
     result = await retryWithFallbackFormats(input, policy, timeline);
   } else {
@@ -173,9 +205,9 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
     (result.text.trim() === "" || result.finishReason === "length")
   ) {
     const retryInput: OneShotLlmInput = {
-      ...input,
+      ...effectiveInput,
       maxTokens:
-        input.maxTokens === undefined ? 4_096 : Math.min(input.maxTokens * 2, 65_536),
+        effectiveInput.maxTokens === undefined ? 4_096 : Math.min(effectiveInput.maxTokens * 2, 65_536),
     };
     const previousUsage = result.usage;
     const retried = await runAttempts(retryInput, policy, timeline);
@@ -195,6 +227,41 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
 /** 供应商明确拒绝 response_format 的状态；其余 4xx 不降级，避免掩盖坏请求 */
 function isUnsupportedFormatStatus(status: number | undefined): boolean {
   return status === 400 || status === 422;
+}
+
+/**
+ * 进程内「该 baseUrl+model 不吃 wireExtras」备忘。只在首次 400/422 后置位；
+ * 一旦置位，后续请求直接不带 extras，避免每次补漏都先撞一次 400。
+ */
+const wireExtrasRejectedModels = new Set<string>();
+
+function wireExtrasKey(input: OneShotLlmInput): string {
+  return `${input.baseUrl}\u0000${input.modelId}`;
+}
+
+function wireExtrasRejectedFor(input: OneShotLlmInput): boolean {
+  return wireExtrasRejectedModels.has(wireExtrasKey(input));
+}
+
+function markWireExtrasRejected(input: OneShotLlmInput): void {
+  wireExtrasRejectedModels.add(wireExtrasKey(input));
+}
+
+/** 测试用：清空 extras 回退备忘（生产不需要） */
+export function clearWireExtrasRejectionMemo(): void {
+  wireExtrasRejectedModels.clear();
+}
+
+function hasWireExtras(input: OneShotLlmInput): boolean {
+  return input.wireExtras !== undefined && Object.keys(input.wireExtras).length > 0;
+}
+
+function withoutWireExtras(input: OneShotLlmInput): OneShotLlmInput {
+  if (input.wireExtras === undefined) {
+    return input;
+  }
+  const { wireExtras: _omit, ...rest } = input;
+  return rest;
 }
 
 /**
@@ -308,7 +375,9 @@ async function attemptOneShot(
   timeline: TimelineRecorder | null,
 ): Promise<RetryAttempt<OneShotCompletion>> {
   const fetch = input.fetch ?? globalThis.fetch;
+  // extras 先展开：标准字段写在后面，任何同名键都以标准字段为准。
   const body = JSON.stringify({
+    ...(input.wireExtras ?? {}),
     model: input.modelId,
     messages: [
       { role: "system", content: input.system },

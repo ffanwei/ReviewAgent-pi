@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import { DEFAULT_LIMITS } from "./config-limits.js";
 import {
   filterGenericSuggestions,
   mergeGenericReviewSuppressions,
@@ -44,6 +45,25 @@ test("categories 为空 = 只按 severity 压；severities 为空 = 不过滤", 
   );
   expect(off.kept).toEqual([{ id: "A", severity: "P3", category: "可维护" }]);
   expect(off.suppression).toBeUndefined();
+});
+
+test("缺省策略压 P2/P3 三软类别，P1 及以上保留（ADR-0128）", () => {
+  const out = filterGenericSuggestions(
+    [
+      { id: "A", severity: "P3", category: "可维护" },
+      { id: "B", severity: "P2", category: "可读性" },
+      { id: "C", severity: "P2", category: "可测试性" },
+      { id: "D", severity: "P1", category: "可维护" },
+      { id: "E", severity: "P2", category: "可靠性" },
+    ],
+    DEFAULT_LIMITS.genericReview,
+  );
+  expect(out.kept.map((item) => item.id)).toEqual(["D", "E"]);
+  expect(out.suppressed.map((item) => item.id)).toEqual(["A", "B", "C"]);
+  expect(out.suppression).toMatchObject({
+    dropped: 3,
+    bySeverity: { P2: 2, P3: 1 },
+  });
 });
 
 test("多轮 / 补漏留痕可合并", () => {

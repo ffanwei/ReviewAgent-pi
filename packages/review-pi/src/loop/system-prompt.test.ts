@@ -7,6 +7,15 @@ import { SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT } from "./system-prompt.js";
 // 保留的是「可安全装配进请求」这一独立性质，而不是内容复述：
 // 非空、首尾无游离空白（messages[0].content 原样上 wire）、六阶段名全部点名
 // （提示词与阶段机不能各说各话）。
+test("两份系统提示都带 tips 通俗表达口径（ADR-0127）", () => {
+  for (const prompt of [SYSTEM_PROMPT, SCAN_SYSTEM_PROMPT]) {
+    expect(prompt).toContain("## 意见表达（给提交者看）");
+    expect(prompt).toContain("刚接触这段代码的同事也能看懂");
+    expect(prompt).toContain("第一句说清哪里有问题、会导致什么后果");
+    expect(prompt).toContain("不写「存在隐患」「不够健壮」这类没有信息量的抽象结论");
+  }
+});
+
 test("SYSTEM_PROMPT 可安全装配（非空、无首尾空白、点名六阶段）", () => {
   expect(SYSTEM_PROMPT.trim().length).toBeGreaterThan(0);
   expect(SYSTEM_PROMPT).toBe(SYSTEM_PROMPT.trim());

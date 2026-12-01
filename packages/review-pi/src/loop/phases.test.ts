@@ -34,6 +34,17 @@ test("每条指令都要求以单个 JSON 对象回复（ADR-0090 中文措辞�
   }
 });
 
+test("Phase 5（MR / repo）都要求 tips 用简单直白的中文（ADR-0127）", () => {
+  for (const instruction of [
+    PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+    SCAN_PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+  ]) {
+    expect(instruction).toContain("用简单直白的中文");
+    expect(instruction).toContain("先一句话说清");
+    expect(instruction).toContain("不堆术语");
+  }
+});
+
 test("Phase 5 示例演示两条候选的数组边界", () => {
   for (const instruction of [
     PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],

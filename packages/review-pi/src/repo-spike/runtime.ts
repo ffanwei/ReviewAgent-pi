@@ -61,8 +61,9 @@ export function buildSpikeRuntime(
         ...limits.loop,
         maxRounds: Math.max(1, Math.floor(maxRounds)),
       },
-      // 全仓组多，单次请求最坏 180s × 3 次重试会让一个组卡 9 分钟；
-      // 探针把单次上界压到 90s、重试压到 1 次，失败组显式记 failed。
+      // 全仓组多，固定「180s × 3」会让一个组卡 9 分钟；这里把单请求上界压到
+      // 90s，但恢复请求级重试：首次 + 3 次重试（总尝试 4 次），流断开同样
+      // 重放 4 次，重放预算 180s。组级仍有墙钟预算（run.ts）兜住最坏情况。
       timeouts: {
         ...limits.timeouts,
         reviewTurnMs: 90_000,
@@ -70,8 +71,9 @@ export function buildSpikeRuntime(
       },
       retry: {
         ...limits.retry,
-        reviewTurnAttempts: 1,
-        streamAttempts: 1,
+        reviewTurnAttempts: 4,
+        streamAttempts: 4,
+        streamReplayBudgetMs: 180_000,
       },
       testFiles: {
         ...limits.testFiles,
@@ -110,6 +112,7 @@ export function buildSpikeRuntime(
         maxReadsPerFile: 1,
         maxConsecutiveEmptySearches: 2,
         maxReadCharsPerRun: 120_000,
+        diffOnly: false,
       },
     },
   };

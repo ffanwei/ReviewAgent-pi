@@ -1,5 +1,10 @@
 # 0122. 仓级检视的历史意见失效上报（fullRepoFilerCurrentTips 落地）
 
+> **后续修订（[ADR-0129](0129-repo-current-tips-per-batch.md)，2026-12-01）**：
+> `currentTips` 改为**按批次上报本批新增失效**（服务端允许同一 `taskId` 多次调用、
+> 按 `tipsId` 累积）；`finalize` 只补发尚未上报的条目。下文「单次全量上报
+> （不分批）」与「收尾 drain → 单次 currentTips」按此修订。
+
 **状态**：已接受（2026-11-28）
 **关联**：[ADR-0117](0117-full-repo-mcp-reporting.md)（全仓上报四工具——本 ADR 填它的 currentTips v1 空位）、[ADR-0113](0113-stage-compression.md)（Structured Output 既有）、ADR-0086（生命周期 facade 模式）
 **范围**：只影响 `repo-review`；MR / PR 路径零改动（PR 四工具没有失效上报位）。

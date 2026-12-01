@@ -283,10 +283,15 @@ export function usageTotal(usage: LlmUsage | undefined): number {
 /** 429 / 5xx / 超时 / 网络类错误可重试；4xx / 配置 / 鉴权不重试。 */
 export function isTransientError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  if (/401|403|400|404|invalid|unauthorized|forbidden|api key|config/i.test(message)) {
+  if (/401|403|400|404|invalid|unauthorized|forbidden|api key|config|context length|too many tokens|maximum context/i.test(message)) {
     return false;
   }
-  return /429|5\d\d|timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|connection|fetch failed|socket|network/i.test(
+  // 空错误信息（provider 只给了 stopReason=error）按临时失败处理：宁可重试一次，
+  // 也不要把一次未知的网络/网关抖动直接记成组失败。
+  if (message.trim() === "") {
+    return true;
+  }
+  return /429|5\d\d|timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENOTFOUND|connection|fetch failed|socket|network|overloaded|rate limit|premature close|empty response|检视回合失败/i.test(
     message,
   );
 }
