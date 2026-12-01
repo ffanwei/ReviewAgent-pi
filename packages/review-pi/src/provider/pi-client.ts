@@ -1,4 +1,5 @@
 import type {
+  Api,
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStream,
@@ -8,19 +9,19 @@ import type {
   OpenAICompletionsOptions,
   TextContent,
 } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, isContextOverflow } from "@earendil-works/pi-ai";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { LlmUsage, ToolSchema, WireMessage } from "../contracts/llm.js";
 import {
+  createTimelineRecorder,
   describeThrownError,
-  emitRequestTimeline,
   hasRequestTimelineSink,
-  hostOfBaseUrl,
-  pickTimelineHeaders,
+  nextTimelineRequestId,
   truncateTimelineMessage,
   type TimelineError,
-  type TimelineScope,
+  type TimelineRecorder,
   type TimelineShard,
 } from "../observability/request-timeline.js";
 import {
@@ -73,71 +74,7 @@ export interface WireCapture {
   readonly wireBody: string;
 }
 
-export interface ReviewTurnInput {
-  readonly context: Context;
-  readonly apiKey: string;
-  /**
-   * 网关 base URL 覆盖（#4）：经 model.baseUrl 展开缝注入（openai-completions
-   * 以 model.baseUrl 为 SDK baseURL），vendored pi 源码零改动。缺省官方
-   * api.deepseek.com；企业网关（配置 `reviewer.baseUrl`）需自带 /v1——SDK
-   * 只追加 /chat/completions。
-   */
-  readonly baseUrl?: string;
-  /**
-   * 模型 id 覆盖（#45 自由 id 语义）：任意非空 id 均可发。序列化画像：
-   * id 命中 deepseek 目录 → 该 id 自身画像；目录外 id → 钉住的评审模型
-   * 画像作模板（见 reviewModelOf）。缺省钉住的评审模型。
-   */
-  readonly modelId?: string;
-  /** 输出预算（ADR-0025：`reviewer.maxOutputTokens`；null/缺席 = 按接入点自动判档） */
-  readonly maxOutputTokens?: number | null;
-  /** 请求建立阶段最多重试次数（pi-ai 语义：0 = 不重试；2 = 共 3 次尝试） */
-  readonly maxRetries?: number;
-  /** 服务端 Retry-After 上限毫秒数（pi-ai `maxRetryDelayMs`） */
-  readonly maxRetryDelayMs?: number;
-  /** 单次请求（流开始前）超时毫秒数 */
-  readonly timeoutMs?: number;
-  /** 传输层注入；缺省线上 global fetch（离线测试恒注入 fake 适配器） */
-  readonly fetch?: FetchFunction;
-}
-
-export interface ReviewTurnOutcome {
-  readonly message: AssistantMessage;
-  readonly wire: WireCapture;
-}
-
 const WIRE_ROLES: readonly string[] = ["system", "user", "assistant", "tool"];
-
-export async function runReviewTurn(input: ReviewTurnInput): Promise<ReviewTurnOutcome> {
-  const model = reviewModelOf(input.modelId, input.baseUrl);
-  // 网关档显式输出预算（官方直连不发，见 maxTokensFor）
-  const maxTokens = maxTokensFor(model.baseUrl, input.maxOutputTokens);
-  let wire: WireCapture | undefined;
-  const stream = deepseekProvider().stream(model, input.context, {
-    apiKey: input.apiKey,
-    ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
-    ...(maxTokens !== undefined ? { maxTokens } : {}),
-    reasoningEffort: LOCKED_REASONING_EFFORT,
-    ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
-    ...(input.maxRetryDelayMs !== undefined ? { maxRetryDelayMs: input.maxRetryDelayMs } : {}),
-    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-    onPayload: (payload) => {
-      wire = captureWire(payload);
-    },
-  });
-  const message = await stream.result();
-  // pi-ai 对 provider 错误不 reject：resolve 出 stopReason "error" 的 AssistantMessage，
-  // 缝必须显式拦截（错误永不静默成一次"成功"回合）。
-  if (message.stopReason === "error") {
-    throw new Error(
-      `review turn failed: ${message.errorMessage ?? "provider returned an error stop reason"}`,
-    );
-  }
-  if (wire === undefined) {
-    throw new Error("pi-ai did not reach the onPayload serialization point (wire capture missing)");
-  }
-  return { message, wire };
-}
 
 /** assistant 回复纯文本（content text 块按 "\n" 连接；与 DSH joinTextBlocks 同口径） */
 export function assistantText(message: AssistantMessage): string {
@@ -197,6 +134,61 @@ export function maxTokensFor(
   return isOfficialReviewerBaseUrl(baseUrl) ? undefined : GATEWAY_MAX_TOKENS;
 }
 
+/** 窗口判定安全余量（token）：覆盖估算误差与 provider 的隐藏开销 */
+const CONTEXT_SAFETY_TOKENS = 4_096;
+/** 收窄后的输出预算下限；低于此值说明输入本身已经逼近窗口 */
+const MIN_OUTPUT_TOKENS = 2_048;
+/**
+ * 上游估算器按 4 字符/token；ADR-0071 实测混合负载 3.2–3.9 字符/token，
+ * 对 char-based 的 trailing 部分乘保守系数（usage 锚定的前缀是精确值，不乘）。
+ */
+const TRAILING_ESTIMATE_FACTOR = 1.25;
+/** 上下文溢出 400 的降预算重试次数（独立于流重放次数，ADR-0102） */
+const MAX_CONTEXT_OVERFLOW_RETRIES = 2;
+
+interface OutputBudgetInput {
+  readonly model: Model<Api>;
+  readonly context: Context;
+  /** `maxTokensFor` 的结果；undefined = 官方直连且未配置输出预算 */
+  readonly requested: number | undefined;
+  readonly configuredWindow: number | null;
+}
+
+/**
+ * B（ADR-0102）：把输出预算压进「窗口 − 估算输入 − 安全余量」。
+ *
+ * - 窗口优先用 `reviewer.contextWindow`，否则用模型目录画像；
+ * - 输入估算 = 精确 usage 前缀 + 1.25 × 字符估算的 trailing 部分；
+ * - 余量低于 `MIN_OUTPUT_TOKENS` ⇒ 本地 fail fast（不发请求）；
+ * - 官方直连且未配置窗口时保持「不发 max_tokens」的字节纪律；
+ *   只有显式配置了窗口且默认输出预算会溢出时，才破例下发收窄值。
+ */
+function clampOutputBudgetToWindow(input: OutputBudgetInput): number | undefined {
+  const window = input.configuredWindow ?? input.model.contextWindow;
+  if (window === undefined || window <= 0) {
+    return input.requested;
+  }
+  const estimate = estimateContextTokens(input.context);
+  const estimatedInput = estimate.usageTokens + Math.ceil(estimate.trailingTokens * TRAILING_ESTIMATE_FACTOR);
+  const available = window - estimatedInput - CONTEXT_SAFETY_TOKENS;
+  if (available < MIN_OUTPUT_TOKENS) {
+    throw new Error(
+      `context window exceeded before request: estimated input ${String(estimatedInput)}` +
+        ` + safety ${String(CONTEXT_SAFETY_TOKENS)} + minimum output ${String(MIN_OUTPUT_TOKENS)}` +
+        ` > window ${String(window)}` +
+        (input.configuredWindow !== null ? " (reviewer.contextWindow)" : " (model catalog); set reviewer.contextWindow to the gateway's real window and reduce tool reads / shard size"),
+    );
+  }
+  if (input.requested !== undefined) {
+    return Math.min(input.requested, available);
+  }
+  // 官方直连：未配置窗口 = 保持原有 wire（不发 max_tokens）。
+  if (input.configuredWindow === null) {
+    return undefined;
+  }
+  return input.model.maxTokens > available ? available : undefined;
+}
+
 /**
  * 评审流函数（Agent 驱动面单源）：真 provider + 锁档 effort + 注入的传输层。
  * 主会话与 skill 会话共用同一构造，保证「同一 Zone A + 同一序列化画像」。
@@ -227,6 +219,8 @@ export function reviewStreamFn(input: {
   readonly apiKey: string;
   readonly fetch?: FetchFunction;
   readonly maxOutputTokens?: number | null;
+  /** 模型真实上下文窗口（ADR-0102）；缺席 = 用内核模型目录画像 */
+  readonly contextWindow?: number | null;
   /** 请求建立阶段最多重试次数（pi-ai 语义：0 = 不重试；2 = 共 3 次尝试） */
   readonly maxRetries?: number;
   /** 服务端 Retry-After 上限毫秒数（pi-ai `maxRetryDelayMs`） */
@@ -245,12 +239,20 @@ export function reviewStreamFn(input: {
   /** 流中断重放（ADR-0077）；缺席 = 单次尝试（今天的零漂移行为） */
   readonly replay?: StreamReplayPolicy;
 }): StreamFn {
-  // 主会话 / skill 会话各自一个 StreamFn 实例 → requestId 天然按会话自增
-  let requestSeq = 0;
+  // requestId 由 request-timeline 的进程级计数器分配（ADR-0089）：同一 JSONL
+  // 内 agent 与 one-shot 不撞号。
   return (model, context, options) => {
     // model.baseUrl 由 reviewModelOf 落值（目录缺省 = 官方直连），网关档在此
     // 注入显式输出预算——两类会话共用本构造，改一处即覆盖两会话。
-    const maxTokens = maxTokensFor(model.baseUrl, input.maxOutputTokens);
+    const requestedMaxTokens = maxTokensFor(model.baseUrl, input.maxOutputTokens);
+    // B（ADR-0102）：发送前按窗口余量收窄输出预算。窗口优先取显式配置，
+    // 否则用模型目录画像（目录外 id 借用 flash 的 1M，可能不准；A 兜底）。
+    const maxTokens = clampOutputBudgetToWindow({
+      model,
+      context,
+      requested: requestedMaxTokens,
+      configuredWindow: input.contextWindow ?? null,
+    });
     const providerOptions: OpenAICompletionsOptions = {
       ...options,
       apiKey: input.apiKey,
@@ -269,18 +271,16 @@ export function reviewStreamFn(input: {
     const typedModel = model as Model<"openai-completions">;
     const baseFetch = input.fetch ?? (globalThis.fetch as FetchFunction);
 
-    requestSeq += 1;
     const params: StreamDriveParams = {
       model: typedModel,
       context,
       providerOptions,
       replay,
       now: input.timeline?.now ?? Date.now,
-      requestId: requestSeq,
+      requestId: nextTimelineRequestId(),
       scope: input.timeline?.scope(),
       baseFetch,
     };
-
     // 零漂移：无观测器且不重放 → 原样返回 provider 流
     if (!observing && replay.attempts <= 1) {
       return deepseekProvider().stream(typedModel, context, providerOptions);
@@ -318,56 +318,81 @@ function normalizeReplayPolicy(policy: StreamReplayPolicy | undefined): StreamRe
 
 /** 单次尝试（真流式）：覆盖 `push` 旁挂时间线，事件原样转发。 */
 function driveSingleAttempt(params: StreamDriveParams): AssistantMessageEventStream {
-  const state = createTimelineState({
-    requestId: params.requestId,
-    replay: 0,
-    scope: params.scope ?? { site: "main" },
-    model: params.model.id,
-    baseUrl: params.model.baseUrl,
-    now: params.now,
-  });
+  const recorder = createRecorder(params, 0);
   const options: OpenAICompletionsOptions = {
     ...params.providerOptions,
-    fetch: wrapFetchWithTimeline(params.baseFetch, state),
+    fetch: wrapFetchWithTimeline(params.baseFetch, recorder),
   };
   let stream: AssistantMessageEventStream;
   try {
     stream = deepseekProvider().stream(params.model, params.context, options);
   } catch (error) {
     // 同步失败（如缺 key）：逻辑请求行照样要有一条，否则失败现场是空白
-    finishTimelineRequest(state, describeThrownError(error, "provider"));
+    recorder.finish({ error: describeThrownError(error, "provider") });
     throw error;
   }
   const originalPush = stream.push.bind(stream);
   stream.push = (event: AssistantMessageEvent): void => {
-    observeTimelineEvent(state, event);
+    observeTimelineEvent(recorder, event);
     originalPush(event);
   };
   return stream;
 }
 
+import { replayDelayMs, withinReplayBudget } from "./stream-replay-policy.js";
+
+/**
+ * 干净 EOF 截断（ADR-0101）：流已建立（收到 `start`），但始终没收到 provider
+ * 的 `finish_reason`，HTTP body 却正常读到结束——`reader.read()` 返回 done，
+ * 因此 `recorder.bodyError` 为 null，ADR-0077 的旧判定不会重放。
+ *
+ * 只认结构化信号，不匹配错误文案：
+ * - `rawStopReason === undefined`：没有任何 finish_reason 到达；
+ * - `content_filter` / `network_error` 等确定性拦截会落 `rawStopReason`，排除；
+ * - 建连 / HTTP 4xx 不会推 `start`，排除（不会盲目重试确定性请求错误）。
+ */
+function isTruncatedStreamEnd(
+  terminal: AssistantMessageEvent | null,
+  events: readonly AssistantMessageEvent[],
+): boolean {
+  return (
+    terminal !== null &&
+    terminal.type === "error" &&
+    terminal.reason !== "aborted" &&
+    terminal.error.rawStopReason === undefined &&
+    events.some((event) => event.type === "start")
+  );
+}
+
 /**
  * 缓冲重放（ADR-0077）：每次尝试的事件只进本地缓冲；失败则丢弃并重发，
  * 成功（或重放耗尽）才把该次事件原样推给消费者。
+ *
+ * A（ADR-0102）：上下文溢出 400 时，按 `maxTokens` 减半降预算重试（独立于
+ * 流重放次数）；输入本身超窗时最多试 `MAX_CONTEXT_OVERFLOW_RETRIES` 次后失败。
  */
 function driveWithReplay(params: StreamDriveParams): AssistantMessageEventStream {
   const out = createAssistantMessageEventStream();
   void (async (): Promise<void> => {
     const startedAt = params.now();
-    for (let replay = 0; ; replay += 1) {
-      const state = createTimelineState({
-        requestId: params.requestId,
+    let replay = 0;
+    let overflowRetries = 0;
+    let maxTokens = params.providerOptions.maxTokens;
+    for (;;) {
+      const recorder = createRecorder(
+        params,
         replay,
-        scope: params.scope ?? { site: "main" },
-        model: params.model.id,
-        baseUrl: params.model.baseUrl,
-        now: params.now,
-      });
+        overflowRetries > 0 ? overflowRetries : undefined,
+      );
+      // 流重放必须重新走「建连 + 流」，但 onPayload / onResponse 只该在首次触发
+      // （ADR-0077）。降预算重试（A）是新的物理请求、wire 已不同，因此照常记录；
+      // 它不增加 replay，审计里体现为同 requestId 的另一条 request。
       const options: OpenAICompletionsOptions = {
         ...(replay === 0
           ? params.providerOptions
           : withoutProviderCallbacks(params.providerOptions)),
-        fetch: wrapFetchWithObservedBody(params.baseFetch, state),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        fetch: wrapFetchWithObservedBody(params.baseFetch, recorder),
       };
 
       const events: AssistantMessageEvent[] = [];
@@ -384,7 +409,7 @@ function driveWithReplay(params: StreamDriveParams): AssistantMessageEventStream
         const ended = new Promise<void>((resolve) => {
           inner!.push = (event: AssistantMessageEvent): void => {
             events.push(event);
-            observeTimelineEvent(state, event);
+            observeTimelineEvent(recorder, event);
             if (event.type === "done" || event.type === "error") {
               resolve();
             }
@@ -396,23 +421,48 @@ function driveWithReplay(params: StreamDriveParams): AssistantMessageEventStream
 
       if (syncError !== null) {
         const error = describeThrownError(syncError, "provider");
-        finishTimelineRequest(state, error);
+        recorder.finish({ error });
         out.end(syntheticErrorMessage(params.model, syncError));
         return;
       }
 
       const failed =
         terminal !== null && terminal.type === "error" && terminal.reason !== "aborted";
-      // 只有「响应体真的读失败」才重放：确定性 provider 拦截（content_filter）
-      // 走同一条 error 事件，但 body 是正常读完的。
+
+      // A（ADR-0102）：上下文溢出 400 先于流重放处理——把输出预算减半再发。
+      // 400 发生在 start 之前，失败尝试没有任何事件交给 agent，重试无副作用。
+      if (
+        failed &&
+        terminal !== null &&
+        terminal.type === "error" &&
+        isContextOverflow(terminal.error) &&
+        overflowRetries < MAX_CONTEXT_OVERFLOW_RETRIES &&
+        maxTokens !== undefined &&
+        withinReplayBudget(startedAt, params.replay.budgetMs, params.now)
+      ) {
+        const next = Math.max(MIN_OUTPUT_TOKENS, Math.floor(maxTokens / 2));
+        if (next < maxTokens) {
+          overflowRetries += 1;
+          maxTokens = next;
+          continue;
+        }
+      }
+
+      // 两类可重放失败（ADR-0077 / ADR-0101）：
+      // 1. 响应体真的读失败（bodyError 有值）——脏断流；
+      // 2. 干净 EOF：流已建立（收到 start），但始终没收到 provider 的
+      //    finish_reason，HTTP body 却正常读到结束（bodyError 为 null）。
+      //    确定性 provider 拦截（content_filter / network_error）有
+      //    rawStopReason，会被排除；建连 / 4xx 没有 start，也会被排除。
       const shouldReplay =
         failed &&
-        state.bodyError !== null &&
+        (recorder.bodyError !== null || isTruncatedStreamEnd(terminal, events)) &&
         replay + 1 < params.replay.attempts &&
         withinReplayBudget(startedAt, params.replay.budgetMs, params.now);
 
       if (shouldReplay) {
         await sleep(replayDelayMs(params.replay, replay));
+        replay += 1;
         continue;
       }
 
@@ -440,15 +490,6 @@ function withoutProviderCallbacks(options: OpenAICompletionsOptions): OpenAIComp
     onResponse?: unknown;
   };
   return rest;
-}
-
-function withinReplayBudget(startedAt: number, budgetMs: number, now: () => number): boolean {
-  return budgetMs <= 0 || now() - startedAt < budgetMs;
-}
-
-function replayDelayMs(policy: StreamReplayPolicy, replay: number): number {
-  const exponential = policy.baseDelayMs * 2 ** Math.max(0, replay);
-  return Math.max(0, Math.min(exponential, policy.maxDelayMs));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -483,66 +524,21 @@ function syntheticErrorMessage(
   };
 }
 
-interface TimelineState {
-  readonly requestId: number;
-  readonly replay: number;
-  readonly scope: TimelineScope;
-  readonly now: () => number;
-  sentAt: number;
-  headersAt: number | null;
-  attempts: number;
-  streamStartedAt: number | null;
-  firstDeltaAt: number | null;
-  lastDeltaAt: number | null;
-  deltaCount: number;
-  deltaChars: number;
-  /** 响应体实际收到字节数；null = 未观察 body（单次尝试路径） */
-  bytes: number | null;
-  /** body 读取失败的原始归因（流中断的结构化信号） */
-  bodyError: TimelineError | null;
-  stopReason: string | null;
-  error: TimelineError | null;
-  usage: LlmUsage | undefined;
-  finished: boolean;
-}
-
-function createTimelineState(input: {
-  readonly requestId: number;
-  readonly replay: number;
-  readonly scope: StreamTimelineScope;
-  readonly model: string;
-  readonly baseUrl: string | undefined;
-  readonly now: () => number;
-}): TimelineState {
-  return {
-    requestId: input.requestId,
-    replay: input.replay,
-    scope: {
-      ...input.scope,
-      model: input.model,
-      baseUrlHost: baseUrlHostOf(input.baseUrl),
-    },
-    now: input.now,
-    sentAt: 0,
-    headersAt: null,
-    attempts: 0,
-    streamStartedAt: null,
-    firstDeltaAt: null,
-    lastDeltaAt: null,
-    deltaCount: 0,
-    deltaChars: 0,
-    bytes: null,
-    bodyError: null,
-    stopReason: null,
-    error: null,
-    usage: undefined,
-    finished: false,
-  };
-}
-
-/** 只取 host：绝不把 path / query（可能含凭据）写进时间线 */
-function baseUrlHostOf(baseUrl: string | undefined): string {
-  return hostOfBaseUrl(baseUrl);
+/** 一次逻辑请求的 recorder（重放/降预算重试每次一条，requestId 相同） */
+function createRecorder(
+  params: StreamDriveParams,
+  replay: number,
+  overflowRetry?: number,
+): TimelineRecorder {
+  return createTimelineRecorder({
+    scope: params.scope ?? { site: "main" },
+    model: params.model.id,
+    ...(params.model.baseUrl !== undefined ? { baseUrl: params.model.baseUrl } : {}),
+    replay,
+    ...(overflowRetry !== undefined ? { overflowRetry } : {}),
+    now: params.now,
+    requestId: params.requestId,
+  });
 }
 
 /**
@@ -555,23 +551,20 @@ function baseUrlHostOf(baseUrl: string | undefined): string {
  */
 function wrapFetchWithTimeline(
   underlying: FetchFunction,
-  state: TimelineState,
+  recorder: TimelineRecorder,
 ): FetchFunction {
   return async (input, init) => {
-    state.attempts += 1;
-    const attempt = state.attempts;
-    const sentAt = state.now();
-    if (state.sentAt === 0) {
-      state.sentAt = sentAt;
-    }
+    const probe = recorder.beginAttempt();
     try {
       const response = await underlying(input, init);
-      const headersAt = state.now();
-      state.headersAt = headersAt;
-      emitAttemptLine(state, attempt, sentAt, headersAt, response, null);
+      recorder.endAttempt(probe, {
+        headersAt: recorder.now(),
+        status: response.status,
+        responseHeaders: response.headers,
+      });
       return response;
     } catch (error) {
-      emitAttemptLine(state, attempt, sentAt, null, null, describeThrownError(error));
+      recorder.endAttempt(probe, { error: describeThrownError(error) });
       throw error;
     }
   };
@@ -584,65 +577,31 @@ function wrapFetchWithTimeline(
  */
 function wrapFetchWithObservedBody(
   underlying: FetchFunction,
-  state: TimelineState,
+  recorder: TimelineRecorder,
 ): FetchFunction {
   return async (input, init) => {
-    state.attempts += 1;
-    const attempt = state.attempts;
-    const sentAt = state.now();
-    if (state.sentAt === 0) {
-      state.sentAt = sentAt;
-    }
+    const probe = recorder.beginAttempt();
     let response: Response;
     try {
       response = await underlying(input, init);
     } catch (error) {
-      emitAttemptLine(state, attempt, sentAt, null, null, describeThrownError(error));
+      recorder.endAttempt(probe, { error: describeThrownError(error) });
       throw error;
     }
-    const headersAt = state.now();
-    state.headersAt = headersAt;
-    emitAttemptLine(state, attempt, sentAt, headersAt, response, null);
-    return observeResponseBody(response, state);
+    recorder.endAttempt(probe, {
+      headersAt: recorder.now(),
+      status: response.status,
+      responseHeaders: response.headers,
+    });
+    return observeResponseBody(response, recorder);
   };
 }
 
-function emitAttemptLine(
-  state: TimelineState,
-  attempt: number,
-  sentAt: number,
-  headersAt: number | null,
-  response: Response | null,
-  error: TimelineError | null,
-): void {
-  const headers = response !== null ? pickTimelineHeaders(response.headers) : undefined;
-  const endedAt = state.now();
-  emitRequestTimeline({
-    v: 1,
-    ts: endedAt,
-    kind: "attempt",
-    runId: null,
-    replay: state.replay,
-    ...state.scope,
-    requestId: state.requestId,
-    attempt,
-    sentAt,
-    headersAt,
-    status: response !== null ? response.status : null,
-    ...(headers !== undefined ? { headers } : {}),
-    error,
-    durationMs: Math.max(0, (headersAt ?? endedAt) - sentAt),
-  });
-}
-
 /** 响应体计数 + 错误捕获（回压由 `pull` 保留；不改传输语义） */
-function observeResponseBody(response: Response, state: TimelineState): Response {
+function observeResponseBody(response: Response, recorder: TimelineRecorder): Response {
   const body = response.body;
   if (body === null) {
     return response;
-  }
-  if (state.bytes === null) {
-    state.bytes = 0;
   }
   const reader = body.getReader();
   const counted = new ReadableStream<Uint8Array>({
@@ -654,11 +613,11 @@ function observeResponseBody(response: Response, state: TimelineState): Response
           return;
         }
         if (chunk.value !== undefined) {
-          state.bytes = (state.bytes ?? 0) + chunk.value.byteLength;
+          recorder.markBytes(chunk.value.byteLength);
           controller.enqueue(chunk.value);
         }
       } catch (error) {
-        state.bodyError = describeThrownError(error);
+        recorder.markBodyError(describeThrownError(error));
         controller.error(error);
       }
     },
@@ -673,41 +632,37 @@ function observeResponseBody(response: Response, state: TimelineState): Response
   });
 }
 
-function observeTimelineEvent(state: TimelineState, event: AssistantMessageEvent): void {
+function observeTimelineEvent(
+  recorder: TimelineRecorder,
+  event: AssistantMessageEvent,
+): void {
   switch (event.type) {
     case "start": {
-      state.streamStartedAt = state.now();
+      recorder.markStreamStarted();
       return;
     }
     case "text_delta":
     case "thinking_delta":
     case "toolcall_delta": {
-      const at = state.now();
-      if (state.firstDeltaAt === null) {
-        state.firstDeltaAt = at;
-      }
-      state.lastDeltaAt = at;
-      state.deltaCount += 1;
-      state.deltaChars += event.delta.length;
+      recorder.markDelta(event.delta.length);
       return;
     }
     case "done": {
-      state.stopReason = event.reason;
-      state.usage = piUsageToLlmUsage(event.message.usage);
-      finishTimelineRequest(state, null);
+      recorder.setUsage(piUsageToLlmUsage(event.message.usage));
+      recorder.finish({ stopReason: event.reason });
       return;
     }
     case "error": {
-      state.stopReason = event.reason;
-      finishTimelineRequest(
-        state,
-        event.reason === "aborted"
-          ? { kind: "timeout", message: "request aborted" }
-          : (state.bodyError ?? {
-              kind: "provider",
-              message: truncateTimelineMessage(event.error.errorMessage),
-            }),
-      );
+      recorder.finish({
+        stopReason: event.reason,
+        error:
+          event.reason === "aborted"
+            ? { kind: "timeout", message: "request aborted" }
+            : (recorder.bodyError ?? {
+                kind: "provider",
+                message: truncateTimelineMessage(event.error.errorMessage),
+              }),
+      });
       return;
     }
     default: {
@@ -715,37 +670,6 @@ function observeTimelineEvent(state: TimelineState, event: AssistantMessageEvent
     }
   }
 }
-
-function finishTimelineRequest(state: TimelineState, error: TimelineError | null): void {
-  if (state.finished) {
-    return;
-  }
-  state.finished = true;
-  const endedAt = state.now();
-  emitRequestTimeline({
-    v: 1,
-    ts: endedAt,
-    kind: "request",
-    runId: null,
-    replay: state.replay,
-    ...state.scope,
-    requestId: state.requestId,
-    sentAt: state.sentAt === 0 ? endedAt : state.sentAt,
-    headersAt: state.headersAt,
-    streamStartedAt: state.streamStartedAt,
-    firstDeltaAt: state.firstDeltaAt,
-    lastDeltaAt: state.lastDeltaAt,
-    endedAt,
-    stopReason: state.stopReason,
-    deltaCount: state.deltaCount,
-    deltaChars: state.deltaChars,
-    ...(state.bytes !== null ? { bytes: state.bytes } : {}),
-    attempts: Math.max(1, state.attempts),
-    error,
-    ...(state.usage !== undefined ? { usage: state.usage } : {}),
-  });
-}
-
 
 /** 校验并投影 onPayload payload（边界校验 fail fast；扩展字段透传不裁剪）。
  * agentLoop 路径（#6 P3a）复用同一投影作为审计 requests[] 条目来源。 */

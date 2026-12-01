@@ -28,7 +28,7 @@ _Avoid_: 上下文缓存（与前缀缓存混淆）
 _Avoid_: 系统提示词（过窄，仅指角色描述）、Immutable Prefix
 
 **Zone B**:
-同一仓库的多次检视之间字节稳定的中层上下文：repo 身份、Repo Map、Symbol Index、项目规则。
+同一仓库的多次检视之间字节稳定的中层上下文：repo 身份、Repo Map、Symbol Index、项目规则。代码实现集中在 `src/analysis/`（ADR-0098 前的目录名 `zoneb/`）。
 _Avoid_: 半稳定上下文（语义模糊）
 
 **Repo Map**:
@@ -86,17 +86,31 @@ _Avoid_: 运行落盘根（那是产品 `review` 的任务目录）、评测报�
 检视会话运行时的全部行为：loop 策略、`review.*` 工具、C0–C3 上下文决策、缓存纪律、检视政策与 Evidence Gate；在 pi 内核上从 0 重写（`packages/review-pi`，ADR-0009）。
 _Avoid_: 通用 Coding Runtime 复用、把核内当插件树挂接点（DSH 线历史形态，已随内核移除）
 
+**中文原生检视（Chinese-Native Review）**:
+检视流程与最终产物的语言口径（ADR-0090）：提示词、候选 schema、`Finding` 自然语言字段、tips 语义块、审计人话与 stderr 诊断全部中文；`NON_ENGLISH` 拦截门已删除。结构化字段（id / severity / file / line / evidence 代码摘录 / rule / 工具 wire 名 / 配置键 / CLI 旗标）与代码标识符、专有名词保持英文。历史「英文产出 + 核外翻译」口径（ADR-0010）与「控制台恒英文 + 片级语义生成」（ADR-0065）均被取代。
+_Avoid_: 双语检视（不存在语言参数化缝）、把结构化字段的英文当作「未完成的翻译」
+
+**候选语义块（Finding.tips）**:
+候选阶段随十三字段契约直接产出的中文意见块（`review` / `suggestion` / `subcategory`）：`reviews_tips_zh.json` 的 12 键 tips 与 `mrReviewResult` 报文共用这一份语义，是**确定性投影**而非二次生成——报文组装零模型调用（ADR-0090）。归一化兜底：缺失时 `review ← description`、`suggestion ← ""`、`subcategory ← ""`，不丢候选。
+_代码面_: `contracts/finding.ts`（`FindingTips`）、`cli/report-payload.ts`（纯投影）、`cli/unified-tips.ts`。
+_Avoid_: 语义生成（那是被退役的第二次调用）、翻译（候选本来就是中文）
+
 **策略驱动器（Review Driver）**:
 核内 Review Runtime 中代码级强制六阶段骨架的组件：只有它能推进阶段（一阶段 = 一回合），回合边界执行 Evidence Gate 与轮次调度。
 _Avoid_: 自定义 Loop（替换内核 loop 的机制，DSH 线已否；pi 线以 agent-loop 钩子实现同等骨架）、提示词纪律（骨架不是提示词约定）
 
-**核外（呈现工具链，legacy）**:
-服务于呈现而非检视会话的层：中文翻译投影、分组意见映射与真引擎装配（`src/presentation/`）；普通库被 CLI 调用，不进内核。ADR-0065 起 CLI 不再调用这一层（控制台恒英文、中文 tips 由片级语义生成提供），代码与发行产物保留供外部消费方使用。
-_Avoid_: 实验插件、核内呈现（语言参数化缝不存在，ADR-0010）、把 legacy 模块当成现行运行时路径
+**核外（呈现工具链，已删除）**:
+历史形态：中文翻译投影、分组意见映射与真引擎装配（`src/presentation/`）。ADR-0065 起 CLI 不再调用，ADR-0090 起检视本体即中文（翻译无对象），ADR-0091 整层删除（源码、制品、`presentation.engine` 配置键、构建腿）。历史文献按当时记录读。
+_Avoid_: 把 legacy 模块当成现行运行时路径、期望 `presentation.engine` 配置键存在（已删，装载期未知键警告）
 
-**翻译投影（Translation Projection，legacy）**:
-核外呈现工具：消费检视产出的英文文档做中文呈现，仅译自然语言字段（findings 叙述、resultSummary），结构化字段字节直通；投影自带留痕（呈现语言、术语表版本、源 finding 关联）。检视输出恒英文——测量面冻结，语言是呈现配置而非实验自变量（ADR-0010）。**ADR-0065 起 CLI 不再调用它**：控制台 stdout 恒英文、没有 `presentation` 键；`presentation.engine` 仅保留为兼容配置键（动态 import 核外引擎的路径解析与校验行为不变）。需要中文时看 `reviews_tips_zh.json` 或 MCP 报文。legacy 行为：引擎加载/协议/超时失败时整次呈现降级英文源；ADR-0059 的单字段降级（`presentation.degradedFields` / `degradedReason`）也只存在于该模块。
-_Avoid_: 输出语言配置（暗示内核参数化缝）、双语内核（检视链整体留在已验证英文域）、把呈现引擎当作中文 tips 的生产者
+**交付（Delivery）**:
+`review` 命令在 `runReview` 返回或抛出之后、进程退出之前的唯一收尾阶段：变更文件覆盖补报、中文 tips 组装与落盘、总结上报、session 索引、收尾产物（mcp.json / lifecycle / trace）与 MCP flush/close。一个 CLI 级 module（`cli/delivery.ts` 的 `deliverReviewRun`）拥有这条链的**顺序不变量**；`main` 只保留组装、stdout 写出、两套运行账本与退出码。两条「跳过检视」路径（diff 超界 / 无可检视文件）不属它。ADR-0081。
+_代码面_: `cli/delivery.ts`、`cli/delivery.test.ts`。
+_Avoid_: 编排器（暗示可配置流程）、核内收尾（交付不进内核）、把两套运行账本算进交付（账本是整次进程运行的投影）
+
+**翻译投影（Translation Projection，已删除）**:
+历史核外呈现工具：消费英文文档做中文呈现，仅译自然语言字段，结构化字段字节直通。ADR-0010 设立（英文产出 + 核外翻译），ADR-0065 收窄（CLI 不调用），ADR-0090 失去对象（检视输出即中文），ADR-0091 删除。中文交付物 = `reviews_tips_zh.json` / MCP 报文（语义随候选产出）。
+_Avoid_: 把呈现引擎当作中文 tips 的生产者（候选才是）、在配置里找语言开关（不存在）
 
 **运行进度投影（Run Progress Projection）**:
 检视执行期的实时人读投影：把内核既有留痕（阶段推进、模型请求首尾、工具调用首尾、规则 Skill 会话首尾）写成 `stderr` 的追加事件行，TTY 下另有一行 `\r` 重画的状态行与收尾摘要行。**只投影不决策**：不改 wire 字节、不新增审计键、不改退出码，`stdout` 单 JSON 文档逐字节不变；工具参数摘要截断 80 字符、结果全文永不落地（只报行数/字符数）。开关 = **缺省打印** / `--no-progress` 关（ADR-0055，取代 ADR-0016 的 TTY 自动档；`--progress` 已移除）。**收尾总结行恒定打印**（与进度开关解耦，ADR-0030）：中文一行报耗时、token 三段（未命中输入 / 输出 / 缓存命中）、模型调用数、工具调用（主会话 + 规则 Skill 分列）、Context Ledger 命中数（重复读取返回引用、原文未重读）与成本；token / 工具数与审计同源，Ledger 命中与模型调用数只经返回值透传、不进审计字节。
@@ -117,7 +131,7 @@ _Avoid_: 回合（那是 agent 的一轮消息 + 工具）、轮次（那是六�
 _Avoid_: 字节数（记的是增量字符数）、token（增量 ≠ token）
 
 **MCP 上报（MCP Reporting）**:
-检视进程向外部 MCP 服务（HTTP + JSON-RPC，`mcp.servers` / `mcp.report` 配置）的外发能力，**两层语义**共用同一连接与握手：(1) **事件上报**（ADR-0037）——进度事件批量塞进单个 tool 的 `events` 数组，`(streamId, seq)` 幂等、可重试、背压丢最旧，字段白名单（正文/路径/秘密永不出进程）；(2) **业务调用**（ADR-0045）——`startTask` / `endTask` / `saveReviewSummary` / `mrReviewResult` 四个 tool 的任务生命周期与结果上报：片级 `mrReviewResult` 每片 findings 定型后就发（报文与 `reviews_tips_zh.json` **同源复用**——同一份统一生成的两个投影：报文 = 片级即发、结构字段从严；tips = 聚合落盘、12 键），总结在统一 tips 落盘后发；总结的输入口径 = `mrReviewResult` **实际成功上报**的意见集合（ADR-0057——未上报条目不进总结，零上报时发固定「未向平台上报任何检视意见」而不是「未发现缺陷」）；片级报文生成全量一次失败（超时 / 截断 / 非法 JSON）时按条数**二分重试**，最多两层、拆分批次单次尝试且串行（ADR-0058——成功批次照常上报，仍失败条目逐条留痕；正常路径零额外调用、提示词与报文字节不变）；`saveReviewSummary` 之前 diff 的**每个变更文件**都必须有一条 `mrReviewResult`（ADR-0061——无意见或报文生成失败的文件都发空 `reviewTips`；空包不登记 finding，总结仍按 ADR-0057 统计）。**变更文件全集取过滤前 diff**（ADR-0068）：被 `limits.testFiles.skip` / `limits.mrFilter.excludeGlobs` / lockfile / 生成物 / minified / binary 预过滤剔除的文件同样在收尾补报一条空 tips（stderr 一行 `已补报 N 个变更文件 / 0 条意见`），只有整个 diff 解析不出任何文件路径时才只打一行 stderr 不调用。两层共用的纪律：**旁路**（任何失败只落 stderr 一行、永不改退出码）；业务调用最多 3 次尝试（仅传输 / 超时 / HTTP 5xx 瞬时失败重试，ADR-0050），另受 `mcp.report.task`（缺省 `true`）开关。业务调用的**序列化**仍是严格串行（每个调用都 await）；为应对服务端异步处理导致前端回调乱序，`mrReviewResult` 全部结束后与 `saveReviewSummary` 结束后各加一段**固定 5 秒沉降**（ADR-0053；临时措施，不是顺序契约，服务端支持序号后删除，见 `docs/待优化维护清单.md`）。
+检视进程向外部 MCP 服务（HTTP + JSON-RPC，`mcp.servers` / `mcp.report` 配置）的外发能力，**两层语义**共用同一连接与握手：(1) **事件上报**（ADR-0037）——进度事件批量塞进单个 tool 的 `events` 数组，`(streamId, seq)` 幂等、可重试、背压丢最旧，字段白名单（正文/路径/秘密永不出进程）；(2) **业务调用**（ADR-0045）——`startTask` / `endTask` / `saveReviewSummary` / `mrReviewResult` 四个 tool 的任务生命周期与结果上报：片级 `mrReviewResult` 每片 findings 定型后就发（报文与 `reviews_tips_zh.json` **同源复用**——同一份统一生成的两个投影：报文 = 片级即发、结构字段从严；tips = 聚合落盘、12 键），总结在统一 tips 落盘后发；总结的输入口径 = `mrReviewResult` **实际成功上报**的意见集合（ADR-0057——未上报条目不进总结）；三种「零」共用四节结构与指标，但说明句 / 星级按事实区分：零上报写「未向平台上报任何检视意见」、无可检视文件写「无可检视文件，跳过检视」，两者都不作星级评价（ADR-0103）。；片级报文生成全量一次失败（超时 / 截断 / 非法 JSON）时按条数**二分重试**，最多两层、拆分批次单次尝试且串行（ADR-0058——成功批次照常上报，仍失败条目逐条留痕；正常路径零额外调用、提示词与报文字节不变）；`saveReviewSummary` 之前 diff 的**每个变更文件**都必须有一条 `mrReviewResult`（ADR-0061——无意见或报文生成失败的文件都发空 `reviewTips`；空包不登记 finding，总结仍按 ADR-0057 统计）。**变更文件全集取过滤前 diff**（ADR-0068）：被 `limits.testFiles.skip` / `limits.mrFilter.excludeGlobs` / lockfile / 生成物 / minified / binary 预过滤剔除的文件同样在收尾补报一条空 tips（stderr 一行 `已补报 N 个变更文件 / 0 条意见`），只有整个 diff 解析不出任何文件路径时才只打一行 stderr 不调用。两层共用的纪律：**旁路**（任何失败只落 stderr 一行、永不改退出码）；业务调用最多 3 次尝试（仅传输 / 超时 / HTTP 5xx 瞬时失败重试，ADR-0050），另受 `mcp.report.task`（缺省 `true`）开关。业务调用的**序列化**仍是严格串行（每个调用都 await）；为应对服务端异步处理导致前端回调乱序，`mrReviewResult` 全部结束后与 `saveReviewSummary` 结束后各加一段**固定 5 秒沉降**（ADR-0053；临时措施，不是顺序契约，服务端支持序号后删除，见 `docs/待优化维护清单.md`）。
 _Avoid_: 遥测（不上传指标）、把业务调用塞进事件批量通道（业务调用不可丢、要立刻知道结果）、双向 MCP（我们只是 client，不做 resources/prompts）
 
 **LLM 调用重试（LLM Call Retry）**:
@@ -125,13 +139,13 @@ _Avoid_: 遥测（不上传指标）、把业务调用塞进事件批量通道�
 _Avoid_: 全局重试开关（分层各有边界）、断线续传（流中断不重试）、把「重试次数」当配置口径（一律写总尝试次数）
 
 **流中断重放（Stream Replay）**:
-流已开始后响应体断开（`TypeError: terminated` 这类）时的恢复能力（ADR-0077）。做法是**缓冲本次响应的全部事件、不交付给消费者**；失败则丢弃缓冲并重发同一请求，只有成功那次的事件才交给 agent——因此失败响应里的 `toolCall` 从未执行，**重放按构造无副作用**（这正是它与 ADR-0051 拒绝的「整回合重放」的分界）。触发条件只看结构化信号：终止于 `error`、非 `aborted`、且响应体**确实读失败**（`content_filter` 这类 body 正常读完的确定性拦截不重放）。两个闸门：`limits.retry.streamAttempts`（总尝试次数含首次，缺省 13 = 1 + 12 次重放）与 `limits.retry.streamReplayBudgetMs`（总墙钟预算，缺省 120 s、含退避、0 = 不设上限），**先到者生效**；预算到点只停止「再发起一次」，已发出的尝试不被打断，故上界 = 预算 + 单次尝试时长。`onPayload` / `onResponse` 只在首次尝试触发，审计 `requests[]` 与进度计数不因重放而重复。代价：失去 token 级增量分发（当前无消费者）、响应事件全量进内存、失败尝试的 token 不计入 `usage`。
+流已开始后响应体断开（`TypeError: terminated` 这类）时的恢复能力（ADR-0077）。做法是**缓冲本次响应的全部事件、不交付给消费者**；失败则丢弃缓冲并重发同一请求，只有成功那次的事件才交给 agent——因此失败响应里的 `toolCall` 从未执行，**重放按构造无副作用**（这正是它与 ADR-0051 拒绝的「整回合重放」的分界）。触发条件只看结构化信号：终止于 `error`、非 `aborted`，且「响应体**确实读失败**」**或**「干净 EOF 截断」（收到过 `start`、但 `rawStopReason` 为空——ADR-0101）；`content_filter` 这类有 finish_reason 的确定性拦截不重放。两个闸门：`limits.retry.streamAttempts`（总尝试次数含首次，缺省 3 = 1 + 2 次重放）与 `limits.retry.streamReplayBudgetMs`（总墙钟预算，缺省 600 s、含退避、0 = 不设上限），**先到者生效**；预算到点只停止「再发起一次」，已发出的尝试不被打断，故上界 = 预算 + 单次尝试时长。`onPayload` / `onResponse` 只在首次尝试触发，审计 `requests[]` 与进度计数不因重放而重复。代价：失去 token 级增量分发（当前无消费者）、响应事件全量进内存、失败尝试的 token 不计入 `usage`。
 _代码面_: `provider/pi-client.ts`（`driveWithReplay` / `observeResponseBody` / `withoutProviderCallbacks`）。
 _Avoid_: 回合重放（修剪消息历史后重发 prompt——会重跑已执行的工具）、断线续传（不续读，是整条重发）、对确定性拦截重放（`content_filter` 不重试）
 
 **测量常量面（Measurement-Constant Face）**:
 内核跨版本 / 跨语言呈现改动时必须 byte / 行为一致的半边：Zone A 提示词、六阶段 Loop 语义、Finding/Evidence 契约；这些面由**结构性质 + 端到端能力断言**把守（ADR-0038 于 2026-11-04 退役了「对照 DSH 历史审计真源逐字节相等」的 golden 常量门；此前的一致性属历史记录，不再由测试机器验证）。
-运行期常量面（ADR-0025 收窄口径，ADR-0046 后）= **4 项死钉**：`maxToolCalls=100` / `toolResultBudgetChars=8000` / 呈现 `temperature=0` / `reasoningEffort=high`。检视轮次上限已移入配置面（`limits.loop.maxRounds`，缺省 3；最后一轮强制 complete，ADR-0046）。其余文本截断与资源上限（包头部字节、检索回显、调用链跳数、工具名/摘要截断、超时、并发、归档、MR 边界）是**可配项**，不再是本面的一部分——换一份 `~/.PiAgent/PiAgent.jsonc` 即可能改变请求体。
+运行期常量面（ADR-0025 收窄口径，ADR-0046 后）= **4 项死钉**：`maxToolCalls=100` / `toolResultBudgetChars=8000` / 呈现 `temperature=0` / `reasoningEffort=high`。检视轮次上限已移入配置面（`limits.loop.maxRounds`，缺省 3；最后一轮强制 complete，ADR-0046）。其余文本截断与资源上限（检索回显、调用链跳数、工具名/摘要截断、超时、并发、归档、MR 边界）是**可配项**，不再是本面的一部分——换一份 `~/.PiAgent/PiAgent.jsonc` 即可能改变请求体。
 _Avoid_: 不变层（过泛）、冻结面（与「仪器冻结」混淆）、「配置文件无关」（ADR-0025 后不成立）
 
 **内核变量面（Kernel-Variable Face）**:
@@ -147,7 +161,7 @@ _Avoid_: MR 文件（不区分形态）、patch（只指 hunk 正文）
 _Avoid_: 输入校验（过泛）、分片（那是「分片检视」的另一机制）、静默截断（违背零静默纪律）
 
 **MR 输入预过滤（Input Prefilter）**:
-内核入口在边界护栏之前对 diff 做的整块预处理：按 `diff --git` 文件块剔除 lockfile / 生成物 / minified / 二进制（绝不切 hunk）；另有**四类规则驱动**的跳过/限范围——`limits.testFiles.skip`（测试文件）、`limits.mrFilter.excludeGlobs`（glob 列表，如 `**/*.md`，ADR-0069），以及检视范围正则 `--include` / `--exclude`（CLI）与 `limits.mrFilter.includeRegex` / `excludeRegex`（配置，ADR-0078）：include 先选白名单、exclude 再从候选剔除（exclude 优先），命中 include 的块越过全部启发式，`binary` 恒剔；同类多条 = OR，CLI 出现即整体替换配置对应维度，传空值 = 清空该维度。过滤后的 diff 才进入模型、工具与边界度量。剔除清单写审计尾键 `mrFilter`（无剔除且未配范围规则时省键，`reasons` 恒含八类键，配置了范围规则时另记 `filters` 原文）并在 stderr 报一行——剔了必有账；被剔除文件仍在收尾补报空 `mrReviewResult`（ADR-0068）。过滤后一个文件块都不剩时跳过检视（不调模型，仍上报一次空意见 + 固定总结，exit 0）。同一入口还有**输入体积门** `limits.boundary.maxDiffChars`（缺省 100 万字符，`null` = 关闭；ADR-0071）：过滤后仍超限直接报人话错误，不把注定失败的请求发给模型。
+内核入口在边界护栏之前对 diff 做的整块预处理：按 `diff --git` 文件块剔除 lockfile / 生成物 / minified / 二进制（绝不切 hunk）；另有**四类规则驱动**的跳过/限范围——`limits.testFiles.skip`（测试文件，缺省不跳过，ADR-0092）、`limits.mrFilter.excludeGlobs`（glob 列表，缺省 lockfile / fixtures / snapshot，Markdown 已不再默认排除，ADR-0069 / ADR-0092），以及检视范围正则 `--include` / `--exclude`（CLI）与 `limits.mrFilter.includeRegex` / `excludeRegex`（配置，ADR-0078）：include 先选白名单、exclude 再从候选剔除（exclude 优先），命中 include 的块越过全部启发式，`binary` 恒剔；同类多条 = OR，CLI 出现即整体替换配置对应维度，传空值 = 清空该维度。过滤后的 diff 才进入模型、工具与边界度量。剔除清单写审计尾键 `mrFilter`（无剔除且未配范围规则时省键，`reasons` 恒含八类键，配置了范围规则时另记 `filters` 原文）并在 stderr 报一行——剔了必有账；被剔除文件仍在收尾补报空 `mrReviewResult`（ADR-0068）。过滤后一个文件块都不剩时跳过检视（不调模型，仍上报一次空意见 + 固定总结，exit 0）。同一入口还有**输入体积门** `limits.boundary.maxDiffChars`（缺省 100 万字符，`null` = 关闭；ADR-0071）：过滤后仍超限直接报人话错误，不把注定失败的请求发给模型。
 _Avoid_: 截断（预过滤是整块剔除，不是截行）、静默丢弃（无审计即违规）、把 range regex 说成 glob（两种方言并存，接口文案必须写明）
 
 **分片检视（Sharded Review）**:
@@ -155,7 +169,7 @@ _Avoid_: 截断（预过滤是整块剔除，不是截行）、静默丢弃（�
 _Avoid_: 切 hunk（破坏行号与证据链）、静默截断（截取必须留痕 `shardTruncation`）、并行分片（v1 串行）
 
 **代码智能语言（Code Intelligence Languages）**:
-符号 / 引用 / 调用链工具扫描的语言集合，由 `codeintel.languages` 决定（缺省 `"auto"` = 跟随本版本已实现的解析器，当前 `java` / `typescript` / `python` / `go` / `cpp`；数组 = 只启用列出语言；空数组 = 显式关闭）。注册表在 `codeintel/language-support.ts`（id / displayName / 语法变体 / 注释前缀 / extractor / 签名渲染 / 懒加载 `createParser`），未实现的条目**装载期告警并丢弃**。符号模型语言无关（`CodeSymbol` + `isCallableKind` + `owner`），每语言提取在 `zoneb/extractors/<lang>.ts`；`codeintel.excludeGlobs` 排除依赖与生成物（`--no-ignore` 的确定性要求）。检视本体不限语言——该开关只影响符号级工具；0 源文件时工具返回 `no supported source files detected …`（ADR-0040、ADR-0041、ADR-0042）。
+符号 / 引用 / 调用链工具扫描的语言集合，由 `codeintel.languages` 决定（缺省 `"auto"` = 跟随本版本已实现的解析器，当前 `java` / `typescript` / `python` / `go` / `cpp`；数组 = 只启用列出语言；空数组 = 显式关闭）。语言 id 清单在 `contracts/languages.ts`，注册表在 `analysis/language-support.ts`（id / displayName / 语法变体 / 注释前缀 / extractor / 签名渲染 / 懒加载 `createParser`），未实现的条目**装载期告警并丢弃**。符号模型语言无关（`CodeSymbol` + `isCallableKind` + `owner`），每语言提取在 `analysis/extractors/<lang>.ts`；`codeintel.excludeGlobs` 排除依赖与生成物（`--no-ignore` 的确定性要求）。检视本体不限语言——该开关只影响符号级工具；0 源文件时工具返回 `no supported source files detected …`（ADR-0040、ADR-0041、ADR-0042）。
 _Avoid_: 多语言检视（检视本来就全语言）、语言包（实际是解析器注册表）
 
 ### 产物
@@ -165,11 +179,11 @@ _Avoid_: 多语言检视（检视本来就全语言）、语言包（实际是�
 _Avoid_: session、会话记录（都与 pi 内核的 `Session` 子系统撞名）、日志（过泛）
 
 **检视意见导出（Review Findings Export）**:
-一次检视的 Finding 清单落盘成的对外消费产物：`reviews_en.json` 是英文真源口径（恒产），中文侧只有按文件分组的中文意见 `reviews_tips_zh.json`（有 finding 且有覆盖时**必产**）—两份都落在 `<tasks 根>/<taskId>/runs/`，同一次 run 覆盖重写，**不是**测量的第四个真源。`reviews_zh.json` 已停产（ADR-0022）；控制台 stdout 恒英文、无 `presentation` 键（ADR-0065）。进程 cwd 只放一份下游约定名副本 `review-result.json`（与真源逐字节相同，ADR-0027；另有隐藏的 session 索引，见「Session 索引」）。tips **只有一个生产者**（ADR-0065）：**片级语义生成**（与 `mrReviewResult` 同一份语义输出，12 键 = 10 键 + `id` + `level`，只增不删）。业务上报开启时由片级回调生成；业务上报关闭时收尾对过滤后的 findings 补一次同源生成（只登记语义、不发报文）。生成全灭时**不回落任何引擎**：有 finding 但零覆盖则不产文件并清陈旧；零 finding 或全被过滤则产 `[]`。字段口径（ADR-0052）：`severity` 四档（P0→Fatal / P1→Major / P2→Minor / P3→Suggestion，与 `level` 同值）；`confidence` 三档（≥0.7 High / ≥0.5 Medium / 其余 Low）；配置 `limits.confidence.min`（0–1，缺省 0.5）在生成前丢弃 `confidence < min` 的意见，**只作用于中文 tips**（`reviews_tips_zh.json` 与 `mrReviewResult.reviewTips`），`reviews_en.json` / stdout 恒全量；丢弃条数与阈值记入审计 / `run.json` 的 `tipsFilter`。另配 `limits.severity.min`（`P0`–`P3`，缺省 `P3` = 不过滤）按严重级过滤同一组产物（中文 tips + MCP 上报），英文真源恒全量，留痕键为 `severityFilter`。测试文件由 `limits.testFiles.skip`（缺省 `true`）在**检视输入阶段**按文件块整块剔除（不进 diff，因而不产 findings / tips / MCP 上报），留痕走 `mrFilter` 的 `test` 原因；同样在输入阶段生效的还有 `limits.mrFilter.excludeGlobs`（ADR-0069，glob 列表，留痕 `mrFilter` 的 `exclude` 原因）；它们与上述输出侧过滤不同，改变的是被检视的输入集合。检视意见的位置范围由 `limits.findingScope`（ADR-0064，缺省开启，默认 hunk ±10 行）在**候选拦截链**判定：文件不在本遍 diff 或落在变更 hunk 之外的意见按 `OUT_OF_SCOPE` 丢弃，只留审计 `rejections` / `rejectionCounts`，findings / tips / MCP 三处口径一致；关闭后不再构建位置范围。
+一次检视的 Finding 清单落盘成的对外消费产物：`reviews_all.json` 是全部意见的真源口径（ADR-0090 起中文自然语言 + 结构化英文，恒产；原名 `reviews_en.json` 已更名），中文侧另有按文件分组的中文意见 `reviews_tips_zh.json`（有 finding 且有覆盖时**必产**）—两份都落在 `<tasks 根>/<taskId>/runs/`，同一次 run 覆盖重写，**不是**测量的第四个真源。`reviews_zh.json` 已停产（ADR-0022）；控制台 stdout 与 `reviews_all.json` 同源中文、无 `presentation` 键（ADR-0065 / ADR-0090）。进程 cwd 只放一份下游约定名副本 `review-result.json`（与真源逐字节相同，ADR-0027；另有隐藏的 session 索引，见「Session 索引」）。tips **只有一个生产者**（ADR-0090）：**候选阶段直接产出的 `Finding.tips` 语义块**（`review` / `suggestion` / `subcategory` 随候选十三字段契约产出，12 键 = 10 键 + `id` + `level`，只增不删）——不再有任何「第二次语义生成」模型调用；MCP 报文与 tips 是同一份语义的确定性投影。业务开 / 关同一条路径。字段口径（ADR-0052）：`severity` 四档（P0→Fatal / P1→Major / P2→Minor / P3→Suggestion，与 `level` 同值）；`confidence` 三档（≥0.7 High / ≥0.5 Medium / 其余 Low）；配置 `limits.confidence.min`（0–1，缺省 0.5）在生成前丢弃 `confidence < min` 的意见，**只作用于中文 tips**（`reviews_tips_zh.json` 与 `mrReviewResult.reviewTips`），`reviews_all.json` / stdout 恒全量；丢弃条数与阈值记入审计 / `run.json` 的 `tipsFilter`。另配 `limits.severity.min`（`P0`–`P3`，缺省 `P3` = 不过滤）按严重级过滤同一组产物（中文 tips + MCP 上报），全部意见真源恒全量，留痕键为 `severityFilter`。测试文件由 `limits.testFiles.skip`（缺省 `false`，ADR-0092）控制：开启时在**检视输入阶段**按文件块整块剔除（不进 diff，因而不产 findings / tips / MCP 上报），留痕走 `mrFilter` 的 `test` 原因；同样在输入阶段生效的还有 `limits.mrFilter.excludeGlobs`（ADR-0069，glob 列表，留痕 `mrFilter` 的 `exclude` 原因）；它们与上述输出侧过滤不同，改变的是被检视的输入集合。检视意见的位置范围由 `limits.findingScope`（ADR-0064，缺省开启，默认 hunk ±10 行）在**候选拦截链**判定：文件不在本遍 diff 或落在变更 hunk 之外的意见按 `OUT_OF_SCOPE` 丢弃，只留审计 `rejections` / `rejectionCounts`，findings / tips / MCP 三处口径一致；关闭后不再构建位置范围。
 _Avoid_: reviews.json（单数形已废）、评论列表、检视报告（REPORT.md 是另一物）
 
 **运行落盘根（Runs Root）**:
-`--taskId` 决定的任务目录 `<tasks 根>/<taskId>/`（tasks 根缺省 `~/.PiAgent/tasks`，`--tasks-dir` 可覆盖），本次检视的全部留痕都在其下：`runs/`（`run.json` 记录 / `session-*.json` 转录 / `reviews_*.json` 意见导出 / `review-pi.log` CLI 运行日志）与 `audit/<ts>.json`（审计），规则包解压缓存在 `.cache/rule-skills/`。分片检视时每片的转录/审计/片内 `reviews_en.json` 落在 `runs/shards/attempt-<ts>/sNN/` 与 `audit/shards/attempt-<ts>/sNN/`，顶层只留聚合产物。一个任务目录就是一次 run 的输出根：没有 case / rep / source 目录层，`caseId` 只作为数据字段（ADR-0032、ADR-0033、ADR-0039）。
+`--taskId` 决定的任务目录 `<tasks 根>/<taskId>/`（tasks 根缺省 `~/.PiAgent/tasks`，`--tasks-dir` 可覆盖），本次检视的全部留痕都在其下：`runs/`（`run.json` 记录 / `session-*.json` 转录 / `reviews_*.json` 意见导出 / `review-pi.log` CLI 运行日志）与 `audit/<ts>.json`（审计），规则包解压缓存在 `.cache/rule-skills/`。分片检视时每片的转录/审计/片内 `reviews_all.json` 落在 `runs/shards/attempt-<ts>/sNN/` 与 `audit/shards/attempt-<ts>/sNN/`，顶层只留聚合产物。一个任务目录就是一次 run 的输出根：没有 case / rep / source 目录层，`caseId` 只作为数据字段（ADR-0032、ADR-0033、ADR-0039）。
 _Avoid_: 输出目录（泛指；本仓改称任务目录，旧 `--out` 已随 ADR-0033 移除）、runs 根（与历史 `runs/phase2-*` 实验目录混淆）
 
 **任务（taskId）**:
@@ -219,7 +233,7 @@ _Avoid_: 离线回放（那是不调模型的冻结复跑）、评测（ADR-0024
 _Avoid_: 六包自发布（ADR-0028 已废止）、单包 bundle（丢 `source` 条件与可调试性）、源码继续 vendor 但依赖声明上游名（开发与生产静默跑不同代码）
 
 **发布面（Publish Surface）**:
-一个包 tarball 里**应当**存在的东西：`dist`、类型声明、`bin`（`review-pi`）、`presentation` 制品、`THIRD-PARTY-NOTICES.md`、`README.md`；**不应**存在 `src/**/*.ts`。`review-pi` 的 `prepack` 从仓根复制履约文本并断言发布物在位——打包确定、离线，缺产物即人话报错。
+一个包 tarball 里**应当**存在的东西：`dist`、类型声明、`bin`（`review-pi`）、`THIRD-PARTY-NOTICES.md`、`README.md`（ADR-0091 后无 `presentation` 制品）；**不应**存在 `src/**/*.ts`。`review-pi` 的 `prepack` 从仓根复制履约文本并断言发布物在位——打包确定、离线，缺产物即人话报错。
 _Avoid_: 构建产物（包含 `src` 的仓内状态）、打包脚本（那是手段）
 
 **版本面（Version Surface）**:
@@ -248,8 +262,8 @@ _Avoid_: 项目规则（Zone B 稳定中层内的规则槽位，另一落点）�
 _Avoid_: 规则执行（暗示「跑脚本」这一实现手段）、规则包装载（只指 zip / 已解压目录的装载动作）
 
 **规则合并（Rule Merge）**:
-多个规则 Skill 的产出汇入同一条候选流、共用同一套证据纪律的合并语义；按传入先后执行，合并只做并置、不做语义裁决。
-_代码面_: `mergeSkillCandidates`（`gate/candidate-merge.ts`），去重键 = `(file, line, category)`。
+多个规则 Skill 的产出汇入同一条候选流、共用同一套证据纪律的合并语义；按传入先后执行，合并按同根因语义去重（同文件 / 同 category / ±5 行 + rule 或标题相似度），但不判定谁对；语义不同的意见并置。
+_代码面_: `mergeSkillCandidates`（`gate/candidate-merge.ts`），同根因键 = `finding/finding-key.ts`。
 _Avoid_: 结果聚合、取并集（都太泛）、规则裁决（合并不判定谁对）
 
 **规则技能执行器（Rule Skill Executor）**:
@@ -264,15 +278,21 @@ _Avoid_: 规则包自动发现、约定目录（历史 ADR-0012/0014 的旧口�
 ### 模型接入
 
 **检视模型（reviewer）**:
-执行检视的 LLM：model id 走请求参数（CLI `--model <id>`；pi 内核线接缝见 ADR-0009），无 model 环境变量；url / key 来自用户级配置文件 `~/.PiAgent/PiAgent.jsonc`（`reviewer.baseUrl` / `reviewer.apiKey`；`--config` 可换文件，env 层已不再读取，ADR-0025）；进审计留痕（model + baseUrl，绝不记 key，ADR-0008），并在审计 `config` 快照里留全量生效值与 `digest`。自定义网关换端点/模型先跑 `review-pi smoke` 双探针自证。
-_Avoid_: 被测模型（实验自变量语义已随评测层废止）、白名单模型（准入白名单已由画像表取代）、model 走环境变量（model 走请求参数、秘密走配置文件）
+执行检视的 LLM：model id **只取用户级配置文件的 `model.default`**（必须显式给出，ADR-0093 阶段 1；`--model` 已废弃并忽略），无 model 环境变量；url / key 同来自 `~/.PiAgent/PiAgent.jsonc`（`reviewer.baseUrl` / `reviewer.apiKey`；`--config` 可换文件，env 层已不再读取，ADR-0025）；进审计留痕（model + baseUrl，绝不记 key，ADR-0008），并在审计 `config` 快照里留全量生效值与 `digest`。自定义网关换端点/模型先跑 `review-pi smoke` 双探针自证（smoke 的 `--model` 是唯一保留的探针目标覆盖）。
+_Avoid_: 被测模型（实验自变量语义已随评测层废止）、白名单模型（准入白名单已由画像表取代）、model 走环境变量（model 走配置文件、秘密也走配置文件）、`--model` 覆盖检视模型（ADR-0093 阶段 1 起已废弃）
+
+**生效模型（effective model）**:
+一次 run 真正发往网关的模型 id：`modelIdForGateway(model.default, stripModelPrefix)` 的结果。审计 / `run.json` / 参数回显 / wire 记的都是这个值；一次 run 只有一个。
+
+**展示模型（presentation model）**:
+只用于收尾总结等一次性调用的模型槽：`model.presentation` 非 `null` 时用它，否则跟随生效模型（ADR-0021；ADR-0093 阶段 1 起链为 `model.presentation` → `model.default`）。
 
 **模型降级（model fallback）**:
-`--model` 被网关明确判为 model not found 时，按部署开关改用配置文件 `model.default` 继续检视的**一次性决策**（ADR-0080）。决策发生在任何检视请求之前，事后整次 run 只有一个生效模型；替换痕迹在 stderr、审计与平台总结可见。默认关闭——它改变的是「这次检视是谁做的」这一事实，不是路由优化。
-_Avoid_: 重试（重试是同一模型再试，降级是换模型）、自动选模型（不做模型选择，只在两个已声明 id 之间二选一）
+ADR-0080 定义的「`--model` 被网关判为 model not found 时改用 `model.default`」一次性决策。**ADR-0093 阶段 1 起失效**：`--model` 的值不再参与，`reviewer.modelFallback` 键只保留装载期废弃告警、生效值恒 `off`；阶段 2 删除该键与代码。
+_Avoid_: 重试（重试是同一模型再试，降级是换模型）、自动选模型（不做模型选择）
 
 **参数画像（Provider Profile）**:
-模型 id → wire 序列化策略（thinking 字段 / completion 信封）+ usage 能力声明的查表面。pi 线**当前不按 id 分派**：恒 `deepseek` provider、恒发 `thinking{type:"enabled"}` + `reasoning_effort:"high"`（`provider/pi-client.ts` 的 `LOCKED_REASONING_EFFORT`），自由 id 只换字符串、借用 `deepseek-v4-flash` 的模型元数据；模型元数据（contextWindow / maxTokens / cost / compat）来自内核四包自带的模型目录（ADR-0035）。ADR-0008 的「按 id pattern 查画像表」在 pi 线从未接线，若要恢复多模型分派，按新功能另立项。
+模型 id → wire 序列化策略（thinking 字段 / completion 信封）+ usage 能力声明的查表面。pi 线**当前不按 id 分派**：恒 `deepseek` provider、恒发 `thinking{type:"enabled"}` + `reasoning_effort:"high"`（`provider/pi-client.ts` 的 `LOCKED_REASONING_EFFORT`），自由 id 只换字符串、借用 `deepseek-v4-flash` 的模型元数据；模型元数据（contextWindow / maxTokens / cost / compat）来自内核四包自带的模型目录（ADR-0035）。网关真实窗口可用 `reviewer.contextWindow` 显式给出；发送前按它收窄输出预算，溢出 400 时降预算重试（ADR-0102）。ADR-0008 的「按 id pattern 查画像表」在 pi 线从未接线，若要恢复多模型分派，按新功能另立项。
 _Avoid_: 画像当 endpoint 配置（「怎么说话」与「连到哪」两轴正交）、把 review-llm 的 `profileOf` 当既有实现（ADR-0035 已删该包）
 
 ### 基准

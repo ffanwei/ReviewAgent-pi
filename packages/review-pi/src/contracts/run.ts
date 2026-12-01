@@ -1,6 +1,7 @@
 // run 级留痕契约（测量常量面：审计投影的形状与 DSH 线一致，
 // 冻结 analyze 脚本据此消费 pi RunRecord）。随模块落地逐步补齐。
 
+import type { CoverageLedger, DroppedHunkRange } from "./coverage.js";
 import type { Finding } from "./finding.js";
 import type { LedgerEntry } from "./ledger.js";
 import type { LlmUsage, ToolSchema, WireMessage } from "./llm.js";
@@ -34,6 +35,12 @@ export interface PhaseRecord {
   readonly note?: string;
   /** 解析失败的可机读留痕（只在失败时出现；CLI 据此在 stderr 报一行） */
   readonly parseFailure?: PhaseParseFailure;
+  /** 同一阶段因解析失败追加的模型请求次数（缺省 = 未重试） */
+  readonly parseRetries?: number;
+  /** 经历恢复后是否解析成功（仅在发生过恢复/失败时出现） */
+  readonly parseRecovered?: boolean;
+  /** 解析恢复来源：同会话重试 / 离线 salvage / 短窗口 LLM 修复 */
+  readonly parseRecovery?: "retry" | "offline" | "short-llm";
 }
 
 /** 一次工具调用的留痕 */
@@ -52,14 +59,15 @@ export interface CandidateRejection {
 }
 
 /**
- * 拦截阶段顺序：Schema 校验 → 语言检查 → 证据检查 → 验证裁决 → 位置范围 → 重复 id。
+ * 拦截阶段顺序：Schema 校验 → 证据检查 → 验证裁决 → 位置范围 → 重复 id。
  * `OUT_OF_SCOPE` 由 `limits.findingScope` 控制（缺省开启）：意见必须落在本遍
  * diff 的变更 hunk（含前后 `contextLines` 行）内。
+ * ADR-0090：`NON_ENGLISH` 已随中文原生检视退役。
  */
 export type RejectionStage =
   | "SCHEMA_INVALID"
-  | "NON_ENGLISH"
   | "NO_EVIDENCE"
+  | "EVIDENCE_UNGROUNDED"
   | "VERIFICATION_FAILED"
   | "OUT_OF_SCOPE"
   | "DUPLICATE_ID";
@@ -256,6 +264,12 @@ export interface ShardTruncationRecord {
   readonly keptHunks: number;
   /** 丢弃的完整 hunk 数（= hunks - keptHunks） */
   readonly droppedHunks: number;
+  /**
+   * 被丢弃 hunk 的区间与文件内 1-based 序号（ADR-0070）。
+   * 覆盖账本据此把丢弃区间接回分母并标 `not-reached(truncated)`；
+   * diff 前置块（path = ""）不产生区间。
+   */
+  readonly dropped: readonly DroppedHunkRange[];
   /** 被丢弃 hunk 里的新增行数 */
   readonly droppedAdded: number;
   /** 被丢弃 hunk 里的删除行数 */
@@ -308,7 +322,54 @@ export interface ModelFallbackRecord {
   readonly reason: "model-not-found";
 }
 
+/**
+ * Skill 包检视留痕：本次 diff 命中的 skill 根、命中的文档文件，以及按
+ * 「整文件放行」处理的位置门集合。无命中时整键缺席（零漂移）。
+ *
+ * 识别是确定性的：从变更文件向上找最近的 `SKILL.md` / `skill.md`；
+ * `roots` / `docFiles` / `wholeFilePaths` 均按 diff 首见序去重。
+ */
+export interface SkillReviewRecord {
+  readonly roots: readonly string[];
+  readonly docFiles: readonly string[];
+  readonly wholeFilePaths: readonly string[];
+  /** 确定性引用核对：扫描到的相对引用总数（存在 + 缺失） */
+  readonly checkedReferences?: number;
+  /** 缺失引用（`manifest:line target` 形态）；无缺失时省键 */
+  readonly missingReferences?: readonly string[];
+}
+
 /** 循环运行期的审计累积面（AuditFileContent 与 AuditLight 的共同来源） */
+/**
+ * 证据接地审计（F-04）：只记计数，不复制 evidence 正文。
+ * - `checked` = 进入核对的候选数；
+ * - `grounded` / `unverified` / `unverifiable` 为三态计数；
+ * - `dropped` = drop 模式下因 unverified 被拒绝的候选数。
+ */
+export interface EvidenceGroundingAudit {
+  readonly mode: "warn" | "drop";
+  readonly checked: number;
+  readonly grounded: number;
+  readonly unverified: number;
+  readonly unverifiable: number;
+  readonly dropped: number;
+}
+
+/**
+ * 检索预算留痕（F-08b）：只在 `limits.retrieval` 任一上限 > 0 时出现。
+ * 计数器覆盖整个 pass（分片路径按片独立）。
+ */
+export interface RetrievalBudgetAudit {
+  readonly maxReadsPerFile: number;
+  readonly maxConsecutiveEmptySearches: number;
+  readonly maxReadCharsPerRun: number;
+  readonly reads: number;
+  readonly readSkips: number;
+  readonly searchSkips: number;
+  readonly emptySearches: number;
+  readonly readChars: number;
+}
+
 export interface RunAudit {
   readonly requests: readonly WireRequest[];
   readonly toolCallLog: readonly ToolCallRecord[];
@@ -341,11 +402,71 @@ export interface RunAudit {
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
   /** 候选拦截链阶段计数（只在有拦截时在场） */
   readonly rejectionCounts?: CandidateRejectionCounts;
+  /** 证据接地计数（F-04；只在 mode 非 off 且检查过候选时在场） */
+  readonly evidenceGrounding?: EvidenceGroundingAudit;
+  /** 检索预算计数（F-08b）：只在配置了上限时出现 */
+  readonly retrievalBudget?: RetrievalBudgetAudit;
+  /** Skill 包检视留痕：本次 diff 未命中任何 skill 根时省键 */
+  readonly skillReview?: SkillReviewRecord;
   /**
    * 模型替换留痕（ADR-0080）：只在真发生降级时在场；无替换整键缺席。
    * 聚合审计记一次；分片审计不重复该键（`model` 已是生效值）。
    */
   readonly modelFallback?: ModelFallbackRecord;
+  /**
+   * 覆盖账本（F-01a）：本遍 / 聚合的文件 × hunk 三态。
+   * 只在 pass 审计携带；聚合审计由各片合并。
+   */
+  readonly coverage?: CoverageLedger;
+  /**
+   * 覆盖缺口补漏（F-01b）：只在启用 `limits.coverage.repair.enabled` 时在场；
+   * 关闭时整键缺席（零漂移）。
+   */
+  readonly coverageRepair?: CoverageRepairAudit;
+}
+
+/**
+ * 补漏候选的独立验证（v3）：在候选门之前再做一次证伪判断。
+ * - `accepted` / `rejected` 是验证器给出 pass / reject 的候选数；
+ * - 验证请求失败时 fail-open，候选保留并计入 `unverified`，`failedRequests` 留痕；
+ * - `usage` 是验证器自身的 one-shot 用量。
+ */
+export interface CoverageRepairVerificationAudit {
+  readonly requests: number;
+  readonly failedRequests: number;
+  readonly accepted: number;
+  readonly rejected: number;
+  readonly unverified: number;
+  readonly usage: LlmUsage;
+}
+
+/**
+ * 覆盖缺口补漏的审计投影（F-01b）。
+ *
+ * - `requests` 是实际发出的补漏请求数；`failedRequests` 是调用 / 解析失败数；
+ * - `hunksSent` 是请求里携带的未覆盖 hunk 数；`hunksCovered` 是收到有效回执
+ *   （candidate 或 no-issue）的 hunk 数；
+ * - `candidates` 是回执里的候选条数；`acceptedFindings` 是通过候选门后的条数；
+ * - `rejectedCandidates` 是候选门拒绝 + 回执结构非法的条数；
+ * - `skippedByBudget` 是因 `maxRequests` / `maxChars` 未发出的缺口 hunk 数；
+ * - `usage` 是补漏相关 one-shot 的总用量（生成 + 验证）。审计根 `usage`
+ *   只含 Agent 内调用（ADR-0066），任何“本次运行 token 总量”的汇总都必须
+ *   把两者相加；验证器用量同时记在 `verification.usage` 作为分项。
+ */
+export interface CoverageRepairAudit {
+  readonly enabled: boolean;
+  readonly requests: number;
+  readonly failedRequests: number;
+  readonly hunksSent: number;
+  readonly hunksCovered: number;
+  readonly noIssue: number;
+  readonly candidates: number;
+  readonly acceptedFindings: number;
+  readonly rejectedCandidates: number;
+  readonly skippedByBudget: number;
+  readonly usage: LlmUsage;
+  /** v3 独立证伪门；只在真有补漏候选并执行验证时在场 */
+  readonly verification?: CoverageRepairVerificationAudit;
 }
 
 /** 六阶段循环一次完整运行的结果（审计投影的输入） */
@@ -358,6 +479,11 @@ export interface RunResult {
   readonly toolCalls: number;
   readonly audit: RunAudit;
   readonly auditPath?: string;
+  /**
+   * 单遍主转录路径（绝对路径；ADR-0088）。分片路径缺席——每片路径在
+   * `record.shards[].transcriptFile`；旧记录缺席（export 走 legacy shim）。
+   */
+  readonly transcriptPath?: string;
   /**
    * 域外显式降级标注（#12 MR 边界护栏）：超界 / 不可度量时在场
    * （生产化方案 §3.1 原文案或 boundary-unmeasurable 语义文案），

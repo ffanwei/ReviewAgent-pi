@@ -7,6 +7,7 @@ import type { SemanticTipEntry } from "./report-payload.js";
 import {
   assembleUnifiedTips,
   countTips,
+  filterFindingsForTips,
   filterTipsDocumentByConfidence,
   filterTipsDocumentBySeverity,
   UNKNOWN_UNCOVERED_REASON,
@@ -14,7 +15,7 @@ import {
 } from "./unified-tips.js";
 
 // 统一 tips 组装（ADR-0045）：语义登记按合并键 join 回 merged findings，
-// 12 键（10 键 + id + level，只增不删）；(file,line) 去重沿用 ADR-0023。
+// 12 键（10 键 + id + level，只增不删）；同行不再去重（ADR-0106）。
 
 function finding(overrides: Partial<Finding> = {}): Finding {
   return {
@@ -72,8 +73,8 @@ test("12 键形态：10 键全保留 + id + level；severity 四档与 level 同
   expect(tip).toEqual({
     id: "F001",
     code: "redirect(target);",
-    review: "[安全] 未校验的重定向。影响评估：钓鱼跳转。",
-    suggestion: "[重构思路] 白名单校验。代码示例：```…```",
+    review: "[安全] 未校验的重定向。\n\n影响评估：钓鱼跳转。",
+    suggestion: "[重构思路] 白名单校验。\n\n代码示例：\n```…```",
     category: "安全",
     subcategory: "URL 注入",
     severity: "Major", // P1 → 四档 Major（ADR-0052）
@@ -149,7 +150,7 @@ test("未覆盖原因透传：片级失败 / 逐条被拒的原因按合并键�
   ]);
 });
 
-test("同文件同 line 去重只留首条（ADR-0023）；被去重者不算 uncovered", async () => {
+test("同文件同 line 不再去重：所有有语义的意见都保留（ADR-0106）", async () => {
   const merged = [
     finding({ line: 10 }),
     finding({ id: "F002", line: 10, title: "another view of the same line" }),
@@ -157,13 +158,12 @@ test("同文件同 line 去重只留首条（ADR-0023）；被去重者不算 un
   ];
   const outcome = assembleUnifiedTips({
     mergedFindings: merged,
-    // F002 无条目——它被去重丢弃，不产生 uncovered
-    semanticByMergeKey: semanticMap(merged, [entry(), undefined, entry()]),
+    semanticByMergeKey: semanticMap(merged, [entry(), entry(), entry()]),
     codeByFinding: {},
   });
   const tips = outcome.tips[0]?.reviewTips ?? [];
-  expect(tips.map((tip) => tip.lineNum)).toEqual([10, 20]);
-  expect(tips.map((tip) => tip.id)).toEqual(["F001", "F003"]);
+  expect(tips.map((tip) => tip.lineNum)).toEqual([10, 10, 20]);
+  expect(tips.map((tip) => tip.id)).toEqual(["F001", "F002", "F003"]);
   expect(outcome.uncovered).toEqual([]);
 });
 
@@ -288,7 +288,7 @@ test("minConfidence 缺席 = 不过滤（内核直调 / 单测形态）", () => 
   expect(outcome.droppedByConfidence).toBe(0);
 });
 
-test("置信度过滤先于同行去重：低置信首条不占行位", () => {
+test("置信度过滤：同行低置信条目被丢，高置信条目保留（不再有同行去重）", () => {
   const merged = [
     finding({ id: "F001", line: 10, confidence: 0.3, title: "low confidence view" }),
     finding({ id: "F002", line: 10, confidence: 0.9, title: "high confidence view" }),
@@ -572,4 +572,45 @@ test("filterTipsDocumentBySeverity：join 不上时用 tip 自身 severity 判",
   const filtered = filterTipsDocumentBySeverity(doc, [], "P2");
   expect(filtered.tips).toEqual([]);
   expect(filtered.dropped).toBe(1);
+});
+
+// 取数过滤（ADR-0052）：置信度先判、严重级后判；等于阈值保留。
+
+test("filterFindingsForTips：置信度先于严重级计数，等于阈值保留", () => {
+  const findings = [
+    finding({ id: "F1", confidence: 0.4, severity: "P0" }),
+    finding({ id: "F2", confidence: 0.5, severity: "P2" }),
+    finding({ id: "F3", confidence: 0.9, severity: "P3" }),
+    finding({ id: "F4", confidence: 0.9, severity: "P0" }),
+  ];
+
+  const outcome = filterFindingsForTips(findings, {
+    minConfidence: 0.5,
+    minSeverity: "P2",
+  });
+
+  expect(outcome.kept.map((item) => item.id)).toEqual(["F2", "F4"]);
+  expect(outcome.droppedByConfidence).toBe(1);
+  expect(outcome.droppedBySeverity).toBe(1);
+});
+
+test("filterFindingsForTips：阈值缺席 = 不过滤", () => {
+  const findings = [finding({ id: "F1", confidence: 0.1, severity: "P3" })];
+
+  const outcome = filterFindingsForTips(findings, {});
+
+  expect(outcome.kept).toEqual(findings);
+  expect(outcome.droppedByConfidence).toBe(0);
+  expect(outcome.droppedBySeverity).toBe(0);
+});
+
+test("filterFindingsForTips：同时低于两阈值时只记置信度", () => {
+  const outcome = filterFindingsForTips(
+    [finding({ id: "F1", confidence: 0.1, severity: "P3" })],
+    { minConfidence: 0.5, minSeverity: "P1" },
+  );
+
+  expect(outcome.kept).toEqual([]);
+  expect(outcome.droppedByConfidence).toBe(1);
+  expect(outcome.droppedBySeverity).toBe(0);
 });

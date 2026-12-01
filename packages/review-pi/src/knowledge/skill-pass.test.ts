@@ -6,17 +6,21 @@ import { DEFAULT_REVIEW_RUNTIME } from "../shared/review-runtime.js";
 import { createInertContextLedger } from "../tools/ledger.js";
 import { reviewToolSchemas } from "../tools/registry.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
-import { SYSTEM_PROMPT } from "../zonea/system-prompt.js";
+import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import type { RuleSkill } from "./rule-skill.js";
 import { runSkillPass } from "./skill-pass.js";
 
 // 单个 skill 检视会话（ADR-0014 决策 3/4/6/11）：
 // - 独立 Agent，种子 = 主会话 Phase 5 末 messages 快照；
-// - 工具面 = 七检视工具 + bash；
+// - 工具面 = 可见检视工具（空语料下 6 个）+ bash；
 // - 失败三态：ok / empty / failed（带 failureStage）；
 // - 独立转录原料（写盘在 run 层）。
 
 const PACK_ROOT = "C:\\cache\\deadbeef\\sample-rule";
+
+const VISIBLE_SCHEMAS = reviewToolSchemas().filter(
+  (schema) => schema.name !== "review.search_rule" && schema.name !== "review.search_history",
+);
 
 const SKILL: RuleSkill = {
   name: "sample-rule",
@@ -57,7 +61,7 @@ function scriptedFetch(replies: readonly FakeReply[]): {
 
 function stubToolkit(executed: string[] = []): ReviewToolkit {
   return {
-    schemas: reviewToolSchemas(),
+    schemas: VISIBLE_SCHEMAS,
     ledger: createInertContextLedger(),
     micro: DEFAULT_REVIEW_RUNTIME.limits.micro,
     executeTool: async (name) => {
@@ -100,7 +104,7 @@ function baseOptions(overrides: Partial<Parameters<typeof runSkillPass>[0]> = {}
   };
 }
 
-test("独立会话：复用 system prompt、种子历史原样、八工具、真实 pack 路径、独立转录", async () => {
+test("独立会话：复用 system prompt、种子历史原样、可见工具面、真实 pack 路径、独立转录", async () => {
   const script = scriptedFetch([candidatesReply([candidate("S1", "sample-rule")])]);
   const outcome = await runSkillPass(baseOptions({ fetch: script.fetch }));
 
@@ -119,19 +123,23 @@ test("独立会话：复用 system prompt、种子历史原样、八工具、真
   expect(text).toContain(`<skill name="sample-rule" location="${PACK_ROOT}\\SKILL.md">`);
   expect(text).toContain(`References are relative to ${PACK_ROOT}.`);
   expect(text).toContain(SKILL.content);
-  expect(text).toContain('"rule" field to the id of the specific rule from this skill\'s rules/');
-  expect(text).toContain('Use "sample-rule" only when the finding does not map to any single rule');
-  // 工具面 = 七检视工具 + bash
+  expect(text).toContain('"rule" 字段填该意见违反的本 skill rules/ 里具体规则的 frontmatter id');
+  expect(text).toContain('只有无法对应到单条规则时才用 "sample-rule"');
+  // 工具面 = 空语料下的可见检视工具 + bash
   expect((body.tools ?? []).map((tool) => tool.function?.name)).toEqual([
     "review_get_diff",
     "review_get_symbol",
     "review_get_file",
     "review_find_references",
     "review_get_call_chain",
-    "review_search_rule",
-    "review_search_history",
+    "review_search_code",
     "bash",
   ]);
+  // ADR-0107：只改 skill 会话的 get_file 描述，告知可读包内文件
+  const getFileTool = (body.tools ?? []).find(
+    (tool) => tool.function?.name === "review_get_file",
+  ) as { function?: { description?: string } } | undefined;
+  expect(getFileTool?.function?.description).toContain("skill://<包内相对路径>");
 
   expect(outcome.record).toMatchObject({
     round: 1,
@@ -155,6 +163,18 @@ test("独立会话：复用 system prompt、种子历史原样、八工具、真
   expect(transcript.capture.firstRequestAt).toBeInstanceOf(Date);
 });
 
+test("docMode：skill 会话的通用契约改用文档证据口径", async () => {
+  const script = scriptedFetch([candidatesReply([candidate("S1", "sample-rule")])]);
+  await runSkillPass(baseOptions({ fetch: script.fetch, docMode: true }));
+
+  const body = script.bodies[0] as { messages: { role: string; content: unknown }[] };
+  const invocation = body.messages.at(-1)?.content as { type: string; text?: string }[];
+  const text = invocation.map((block) => block.text ?? "").join("");
+  expect(text).toContain("检查本次变更文件（代码与文档）");
+  expect(text).toContain("文档用引文 + 目标文件:行 + review.get_file 的结果");
+  expect(text).toContain("若本 skill 的 SKILL.md 对证据、示例或严重级有更具体规定，以其为准");
+});
+
 test("跑通 0 候选 = empty（合法，不是失败；也没有 degradedReason）", async () => {
   const script = scriptedFetch([candidatesReply([])]);
   const outcome = await runSkillPass(baseOptions({ fetch: script.fetch }));
@@ -171,17 +191,47 @@ test("跑通 0 候选 = empty（合法，不是失败；也没有 degradedReason
 });
 
 test("解析失败 = failed/parse（带 degradedReason，候选为空）", async () => {
-  const script = scriptedFetch([{ text: "I could not decide.", usage: ZERO }]);
+  // 第一次失败后会在同一会话内重试一次（ADR-0108）；这里两次都不合契约。
+  const script = scriptedFetch([
+    { text: "I could not decide.", usage: ZERO },
+    { text: "still not the candidate JSON", usage: ZERO },
+  ]);
   const outcome = await runSkillPass(baseOptions({ fetch: script.fetch }));
 
   expect(outcome.record).toMatchObject({
     status: "failed",
     failureStage: "parse",
     candidateCount: 0,
+    requestCount: 2,
   });
   expect(String(outcome.record.degradedReason)).toContain("JSON");
+  expect(String(outcome.record.degradedReason)).toContain("已重试 1 次");
   expect(outcome.candidates).toEqual([]);
   expect(outcome.transcript?.complete).toBe(false);
+});
+
+test("解析失败后同会话重试成功（ADR-0108）：只追加格式提醒，不重跑检索", async () => {
+  const script = scriptedFetch([
+    { text: JSON.stringify({ findings: [] }), usage: ZERO },
+    candidatesReply([candidate("S1", "sample-rule")]),
+  ]);
+  const outcome = await runSkillPass(baseOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", candidateCount: 1, requestCount: 2 });
+  expect(outcome.record.degradedReason).toBeUndefined();
+  expect(outcome.candidates).toHaveLength(1);
+  expect(outcome.transcript?.complete).toBe(true);
+  // 第二次请求的末条消息是重试提醒，且原有种子/工具结果仍在
+  const retryBody = script.bodies[1] as {
+    messages: { role: string; content: { type: string; text?: string }[] }[];
+  };
+  const last = retryBody.messages.at(-1);
+  expect(last?.role).toBe("user");
+  expect(last?.content.map((block) => block.text ?? "").join("")).toContain(
+    "上一次回复无法解析为规则 Skill 的候选清单",
+  );
+  const firstBody = script.bodies[0] as { messages: unknown[] };
+  expect(retryBody.messages.length).toBeGreaterThan(firstBody.messages.length);
 });
 
 test("会话异常 = failed/session（provider/fetch 抛错不穿透 run）", async () => {
@@ -209,7 +259,7 @@ test("会话超时 = failed/session（10 min 上界可注入）", async () => {
   expect(String(outcome.record.degradedReason)).toContain("timed out");
 });
 
-test("工具回合：七工具经 executeTool 执行并回填，toolCallCount 记数", async () => {
+test("工具回合：可见工具经 executeTool 执行并回填，toolCallCount 记数", async () => {
   const executed: string[] = [];
   const script = scriptedFetch([
     {

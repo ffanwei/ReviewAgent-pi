@@ -1,6 +1,9 @@
-import type { Finding } from "../contracts/finding.js";
+import type { Finding, FindingTips } from "../contracts/finding.js";
+import { isReviewCategory } from "../contracts/finding.js";
 import { findingMergeKey } from "../run/findings-merge.js";
-import { severityRankOf } from "../shared/severity-filter.js";
+import { isSeverityBelow, severityRankOf } from "../shared/severity-filter.js";
+import { isConfidenceBelow } from "../shared/tips-filter.js";
+import { formatTipReview, formatTipSuggestion } from "./tip-format.js";
 import type { ReviewTipsDocumentLike, ReviewTipLike } from "./presentation-projection.js";
 import { LEVEL_BY_SEVERITY, type SemanticTipEntry } from "./report-payload.js";
 
@@ -15,14 +18,15 @@ import { LEVEL_BY_SEVERITY, type SemanticTipEntry } from "./report-payload.js";
  *   finding 原文、`severity` 四档（ADR-0052，与 `level` 同值）。
  *
  * 确定性纪律（与 ADR-0017 `buildReviewTipsDocument` 同口径，本模块是包内
- * 独立实现——根仓 `src/presentation/tips.ts` 不进包）：
+ * 独立实现（ADR-0090 后根仓 presentation 层已删除）：
  * - **置信度过滤（ADR-0052）**：`finding.confidence < limits.confidence.min`
- *   的意见在去重前丢弃（有意丢弃，不算 uncovered）；
+ *   的意见在组装前丢弃（有意丢弃，不算 uncovered）；
  * - **严重级过滤**：`finding.severity` 低于 `limits.severity.min` 的意见同样
- *   在去重前丢弃；两者只作用于中文 tips / MCP 上报，英文 findings 恒全量；
- * - 同文件同 `line` 去重只留首条（ADR-0023；merged findings 已按
- *   文件→行号→严重度→title 排序，首见即确定）；
- * - 顶层数组按 finding 首见序建文件组，组内按 lineNum 升序（稳定）；
+ *   在组装前丢弃；两者只作用于中文 tips / MCP 上报，英文 findings 恒全量；
+ * - **不再按同文件同行去重（ADR-0106）**：同一行有多条 eligible 意见时全部保留
+ *   （规则意见、普通意见一视同仁）；给下游按 `(file, line)` 聚合的空间；
+ * - 顶层数组按 finding 首见序建文件组，组内按 finding 顺序（单遍 = 候选序，
+ *   分片 = merged 排序；均稳定）；
  * - `severity` / `confidence` 沿用 ADR-0017 单源映射；`source` / `ruleId`
  *   来自片级登记（聚合重编号后无法重推）。
  */
@@ -103,6 +107,44 @@ export interface UnifiedTipsOutcome {
 /** tips 文档里的意见总条数（覆盖面判定：「全灭」= 有 findings 但计数为 0） */
 export function countTips(tips: ReviewTipsDocumentLike): number {
   return tips.reduce((total, file) => total + file.reviewTips.length, 0);
+}
+
+/** 中文 tips 的取数过滤结果（ADR-0052；英文 findings / stdout 恒全量） */
+export interface TipsEligibleFindings {
+  /** 过滤后保留的 findings（保持原顺序） */
+  readonly kept: readonly Finding[];
+  /** 因置信度低于阈值被丢弃的条数（先于严重级判定） */
+  readonly droppedByConfidence: number;
+  /** 因严重级低于阈值被丢弃的条数 */
+  readonly droppedBySeverity: number;
+}
+
+/**
+ * 中文 tips 的取数过滤（ADR-0052）：置信度先判、严重级后判，一条只记一次丢弃。
+ * 与 `assembleUnifiedTips` 的内部过滤同源——调用方与组装器不再各写一遍谓词。
+ */
+export function filterFindingsForTips(
+  findings: readonly Finding[],
+  options: {
+    readonly minConfidence?: number;
+    readonly minSeverity?: Finding["severity"];
+  },
+): TipsEligibleFindings {
+  const kept: Finding[] = [];
+  let droppedByConfidence = 0;
+  let droppedBySeverity = 0;
+  for (const finding of findings) {
+    if (isConfidenceBelow(finding.confidence, options.minConfidence)) {
+      droppedByConfidence += 1;
+      continue;
+    }
+    if (isSeverityBelow(finding.severity, options.minSeverity)) {
+      droppedBySeverity += 1;
+      continue;
+    }
+    kept.push(finding);
+  }
+  return { kept, droppedByConfidence, droppedBySeverity };
 }
 
 /**
@@ -260,38 +302,44 @@ function confidenceBucketDropped(bucket: string, minConfidence: number): boolean
   return ceiling !== undefined && ceiling <= minConfidence;
 }
 
+/**
+ * `Finding.tips` → 语义登记（ADR-0090 兜底）：片级未登记时直接取候选产出。
+ * `source` / `ruleId` 按 id 前缀推导（分片合并重编号后不可推导——与旧
+ * 「业务关闭」口径一致，回落 common-reviewer / 空串）。
+ */
+function tipsEntryOf(finding: Finding): SemanticTipEntry | undefined {
+  const tips: FindingTips | undefined = finding.tips;
+  if (tips === undefined || tips.review.trim() === "") {
+    return undefined;
+  }
+  const isRuleSession = finding.id.startsWith("RULE-CHECK@");
+  return {
+    review: tips.review,
+    suggestion: tips.suggestion,
+    category: isReviewCategory(finding.category) ? finding.category : "可维护",
+    subcategory: tips.subcategory.trim() !== "" ? tips.subcategory : "未细分",
+    source: isRuleSession ? "rule-reviewer" : "common-reviewer",
+    ruleId: isRuleSession && finding.rule.trim() !== "" ? finding.rule : "",
+  };
+}
+
 export function assembleUnifiedTips(input: AssembleUnifiedTipsInput): UnifiedTipsOutcome {
   const groups = new Map<string, ReviewTipLike[]>();
   const uncovered: UncoveredFinding[] = [];
-  let droppedByConfidence = 0;
-  let droppedBySeverity = 0;
-  // ADR-0023：同文件同 line 去重只留首条（finding 源序——merged 顺序已确定）；
-  // 被去重掉的 finding 不算 uncovered（是故意丢弃，不是生成失败）。
-  // ADR-0052：置信度过滤在去重前——低置信的那条不占行位，同行更高置信条目可见。
-  const seenLines = new Map<string, Set<number>>();
-  for (const finding of input.mergedFindings) {
-    if (input.minConfidence !== undefined && finding.confidence < input.minConfidence) {
-      droppedByConfidence += 1;
-      continue;
-    }
-    if (
-      input.minSeverity !== undefined &&
-      severityRankOf(finding.severity) > severityRankOf(input.minSeverity)
-    ) {
-      droppedBySeverity += 1;
-      continue;
-    }
-    let lines = seenLines.get(finding.file);
-    if (lines === undefined) {
-      lines = new Set<number>();
-      seenLines.set(finding.file, lines);
-    }
-    if (lines.has(finding.line)) {
-      continue;
-    }
-    lines.add(finding.line);
+  // ADR-0052：取数过滤与调用方同源（`filterFindingsForTips`），组装器与 main 不再各写谓词。
+  const eligible = filterFindingsForTips(input.mergedFindings, {
+    ...(input.minConfidence !== undefined ? { minConfidence: input.minConfidence } : {}),
+    ...(input.minSeverity !== undefined ? { minSeverity: input.minSeverity } : {}),
+  });
+  const droppedByConfidence = eligible.droppedByConfidence;
+  const droppedBySeverity = eligible.droppedBySeverity;
+  // ADR-0106：不再按 (file,line) 去重——同一行的不同判据全部保留，是否重复
+  // 交给上游候选门 / 合并层（确定性键）与下游按行聚合。
+  for (const finding of eligible.kept) {
     const mergeKey = findingMergeKey(finding);
-    const entry = input.semanticByMergeKey.get(mergeKey);
+    // ADR-0090：片级登记优先（source / ruleId 在片级捕获更准）；
+    // 未登记（业务关闭 / 片级未跑）时直接用 Finding.tips。
+    const entry = input.semanticByMergeKey?.get(mergeKey) ?? tipsEntryOf(finding);
     if (entry === undefined) {
       uncovered.push({
         label: `${finding.file}:${String(finding.line)} (${finding.id})`,
@@ -323,8 +371,8 @@ function toUnifiedTip(
   return {
     id: finding.id,
     code,
-    review: entry.review,
-    suggestion: entry.suggestion,
+    review: formatTipReview(entry.review),
+    suggestion: formatTipSuggestion(entry.suggestion),
     category: entry.category,
     subcategory: entry.subcategory,
     severity: TIP_SEVERITY_BY_CODE[finding.severity],

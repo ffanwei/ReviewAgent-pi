@@ -7,18 +7,24 @@
 // 纪律：本文件只做 re-export，零逻辑；新增导出需先过 package.json
 // exports map 与 dist 构建验证（types 链到 vendored pi-ai dist d.ts）。
 
-export { runReview, type ReviewRunInput, type ReviewRunResult } from "./run/review-run.js";
+export {
+  runReview,
+  runReviewOutcome,
+  type ReviewRunInput,
+  type ReviewRunOutcome,
+  type ReviewRunResult,
+  type ReviewSkip,
+} from "./run/review-run.js";
 export type {
   AuditLight,
   RunRecord,
   RunSnapshot,
   ExperimentSource,
   VerifierMode,
-} from "./experiment/run-record.js";
+} from "./run/run-record.js";
 export type { Finding } from "./contracts/finding.js";
 export type { ModelFallbackRecord, RunResult, ToolCallRecord } from "./contracts/run.js";
 export { resolveReviewerEndpoint, type ReviewerEndpoint } from "./provider/reviewer-endpoint.js";
-export type { PresentationRuntime } from "./cli/presentation-projection.js";
 export {
   DEFAULT_RETRY_POLICY,
   SINGLE_ATTEMPT_POLICY,

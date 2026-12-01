@@ -9,12 +9,13 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
 import { VUL4J_1_ISSUE, vul4j1Corpus } from "../testing/vul4j1-script.js";
-import { SYSTEM_PROMPT } from "../zonea/system-prompt.js";
+import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import {
   DOMAIN_WARNING_OUT_OF_BOUNDARY,
   DOMAIN_WARNING_UNMEASURABLE,
   domainWarningFor,
   guardMrBoundary,
+  measureDiffScale,
   measureMrBoundary,
   type MrBoundaryMetrics,
 } from "./mr-boundary-guard.js";
@@ -136,6 +137,19 @@ test("度量：golden vul4j-1.diff（真实数据集 diff）——与 root 数�
     removedLines: 1,
     changedLines: 2,
   });
+});
+
+test("变更规模：与边界度量共用同一解析器，额外报 hunk 数（收尾总结口径）", () => {
+  expect(measureDiffScale(SINGLE_FILE_DIFF)).toEqual({ files: 1, hunks: 1, changedLines: 2 });
+  expect(measureDiffScale(GIT_STYLE_TWO_FILE_DIFF)).toEqual({
+    files: 2,
+    hunks: 2,
+    changedLines: 4,
+  });
+  expect(measureDiffScale(multiFileDiff(3))).toEqual({ files: 3, hunks: 3, changedLines: 6 });
+  // 不可度量 = null（调用方渲染 "—"）
+  expect(measureDiffScale("not a unified diff")).toBeNull();
+  expect(measureDiffScale("")).toBeNull();
 });
 
 test("度量：git 风格双文件（新增/删除文件 + /dev/null + mode/index 噪音行）——文件与增删各计 2", () => {
@@ -310,6 +324,8 @@ function runtimeWithoutScope(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      // 六阶段手写脚本：显式钉 off（默认已切 compact，ADR-0113）。
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
       findingScope: { enabled: false, contextLines: 10 },
     },
   };
@@ -418,6 +434,7 @@ test("全链边界内零漂移：护栏键全缺席 + req0 消息面逐字节断
     fetch: script.fetch,
     runsRoot,
     rep: 1,
+    runtime: runtimeWithoutScope(),
     ruleSkillLoader: async () => [],
   });
 
@@ -428,7 +445,7 @@ test("全链边界内零漂移：护栏键全缺席 + req0 消息面逐字节断
   const audit = readAudit(auditPath);
   expect("mrBoundary" in audit).toBe(false);
 
-  // 请求字节面：req0 = Zone A + MR + Phase-1 三条（E 无全仓注入），七工具面在场
+  // 请求字节面：req0 = Zone A + MR + Phase-1 三条（E 无全仓注入），可见工具面在场
   const req0 = JSON.parse(audit.requests[0].wireBody) as {
     messages: { role: string; content: string }[];
     tools?: { function: { name: string } }[];
@@ -445,8 +462,7 @@ test("全链边界内零漂移：护栏键全缺席 + req0 消息面逐字节断
     "review_get_file",
     "review_find_references",
     "review_get_call_chain",
-    "review_search_rule",
-    "review_search_history",
+    "review_search_code",
   ]);
   // E 恒投影 ledger 键（零工具 → 空数组）
   expect(record.baseline.audit.ledger).toEqual([]);

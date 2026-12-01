@@ -31,7 +31,6 @@ node .agents/skills/real-defect-url-injection/scripts/run.mjs
 | 参数 | 说明 |
 |---|---|
 | `--case VUL4J-38` | 换一条 `materialized-cases.json` 里的案例（需已有 `.cache` 快照） |
-| `--model <id>` | 覆盖 `PiAgent.jsonc` 的 `model.default` |
 | `--out <dir>` | 覆盖归档目录（默认仓根 `repo-diff-skill-result/...`） |
 | `--rule-skill <dir>` | 额外装载规则包（默认不装，测纯检视） |
 | `--dry-run` | 只构造 diff 和真值，不调用模型 |
@@ -63,7 +62,7 @@ repo-diff-skill-result/real-defect-url-injection/<YYYYMMDD-HHmmss>/
   stdout.json          # review-pi stdout（JSON 文档）
   stderr.log           # 进度 / 诊断（不含 API key）
   result/
-    runs/reviews_en.json       # 英文 findings（真源）
+    runs/reviews_all.json      # 英文 findings（真源；历史名 reviews_en.json）
     runs/reviews_tips_zh.json  # 中文建议（若配置了呈现引擎）
     runs/run.json              # RunRecord
     runs/session-*.json        # 转录

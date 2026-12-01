@@ -1,5 +1,5 @@
 import { Agent } from "@earendil-works/pi-agent-core";
-import type { AgentMessage, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, FetchFunction } from "@earendil-works/pi-ai";
 import type { Finding } from "../contracts/finding.js";
 import type { LedgerEntry } from "../contracts/ledger.js";
@@ -18,13 +18,14 @@ import type {
   WireRequest,
 } from "../contracts/run.js";
 import type { AgentTranscriptCapture } from "../export/transcript.js";
-import { applyCandidateGate } from "../gate/candidate-gate.js";
+import { applyCandidateGate, type EvidenceGateOptions } from "../gate/candidate-gate.js";
 import type { TimelineShard } from "../observability/request-timeline.js";
 import { normalizeCandidates } from "../gate/candidate-normalize.js";
 import { mergeSkillCandidates, type SkillCandidateBatch } from "../gate/candidate-merge.js";
 import type { DiffScope } from "../gate/diff-scope.js";
 import { validateFinding } from "../finding/finding-schema.js";
 import { assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
+import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { addUsage, piUsageToLlmUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { classifyCacheBreaks } from "./cache-break.js";
@@ -34,22 +35,24 @@ import {
   TRUNCATION_MODEL_LENGTH,
   TRUNCATION_TOOL_BUDGET,
 } from "./constants.js";
-import { parseCandidatesReply, parseVerificationReply, type VerificationVerdict } from "./parse.js";
+import { parseCandidatesReply, parseVerificationReply, type VerificationVerdict } from "../shared/parse.js";
+import { MAX_SALVAGE_INPUT_CHARS, salvageCandidatesReply, salvageVerificationReply } from "./json-salvage.js";
 import {
   CANDIDATES_PHASE_INDEX,
   PHASE_COUNT,
   PHASE_ORDER,
-  buildPhaseInstruction,
+  buildStageInstruction,
 } from "./phases.js";
-import { createRequestProgress } from "./request-progress.js";
+import { createRequestProgress } from "../shared/request-progress.js";
 import type { CandidateRepairFn } from "./candidate-repair.js";
-import { fromWireToolName, toWireToolName } from "../tools/registry.js";
-import { knownArgumentKeys, stripUnknownArguments } from "../tools/tool-arguments.js";
-import { summarizeDetailLine, withToolProgress } from "../tools/tool-progress.js";
+import { fromWireToolName } from "../tools/registry.js";
+import { buildAgentTools } from "../tools/tool-adapter.js";
+import { summarizeDetailLine } from "../tools/tool-progress.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
 import type { RuleSkill } from "../knowledge/rule-skill.js";
 import { runSkillPass, type SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { buildSkillCandidatesBrief } from "../knowledge/skill-pass-brief.js";
+import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
 
 // agentLoop 钩子驱动循环（#6 P3a）：六阶段 + 工具子循环跑在
 // pi-agent-core Agent 上，三个预定缝承载 review 语义——
@@ -60,7 +63,7 @@ import { buildSkillCandidatesBrief } from "../knowledge/skill-pass-brief.js";
 //   或下一轮 phase-1 指令；complete / 轮次上界即停；
 // - transformContext 不设（恒等透传）：消息前缀 append-only，Zone A/B/C
 //   稳定前缀由内核时序直接保证；
-// - state.tools = 七工具 AgentTool（name = wire 下划线名直达 wire function.name；
+// - state.tools = 八工具 AgentTool（name = wire 下划线名直达 wire function.name；
 //   prepareArguments 剥未知键对齐 DSH 容忍语义——pi-ai 严格校验缝的方言对冲）。
 //
 // 工具预算与审计在 execute 包装层：成功执行计数跨轮不重置（失败也计入），
@@ -76,11 +79,17 @@ import { buildSkillCandidatesBrief } from "../knowledge/skill-pass-brief.js";
 // 各 skill 的独立检视会话（`knowledge/skill-pass.ts`）。skill 回合不进
 // `phaseLog`（两者并列），候选在候选门之前跨 skill 去重，Phase 6 一次裁定。
 
+/** 短窗口阶段回复修复注入缝（测试确定性；缺省走 completeOneShot）。 */
+export type PhaseReplyRepairFn = (input: {
+  readonly raw: string;
+  readonly phase: string;
+}) => Promise<string | undefined>;
+
 export interface AgentReviewLoopInputs {
   readonly systemPrompt: string;
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
-  /** 七工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
+  /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
   readonly toolkit: ReviewToolkit;
   readonly apiKey: string;
   /** 网关 base URL 覆盖（配置 `reviewer.baseUrl`；缺省官方接入点） */
@@ -106,17 +115,29 @@ export interface AgentReviewLoopInputs {
    * 裁决前发起至多一次模型修复。缺省 = 不修复（现有测试 / 直调零漂移）。
    */
   readonly candidateRepair?: CandidateRepairFn;
+  /** 短窗口 Phase 5/6 回复修复；缺省使用真实 one-shot 调用。 */
+  readonly phaseReplyRepair?: PhaseReplyRepairFn;
   /**
    * 非 diff 区域过滤（`limits.findingScope`）：由 run 层按本遍 diff 构建。
    * 缺省 undefined = 不过滤（内核直调 / 单测零漂移）。
    */
   readonly scope?: DiffScope;
   /**
+   * 证据接地（F-04）：缺省 undefined = 不核对（零行为变化）。
+   */
+  readonly evidenceGrounding?: EvidenceGateOptions;
+  /**
    * 运行进度投影（ADR-0016）：缺省不注入 = 零输出、零行为变化。事件只投影既有
    * 留痕（阶段推进 / 请求首尾 / 工具首尾 / skill 会话首尾），不改 wire 字节、
    * 不进审计、不影响退出码。
    */
   readonly onProgress?: RunProgressSink;
+  /**
+   * 阶段附加段（Phase 5/6 等）：返回 undefined / 纯空白 = 不追加。
+   * 只改阶段 user 消息文本，不改阶段语义、wire 工具面或 Finding schema；
+   * 与测试文件提示、skill 候选清单同序追加在基础指令之后。
+   */
+  readonly phaseBrief?: (index: number) => string | undefined;
   /**
    * 分片标签（ADR-0076 请求时间线）：多片路径由 run 层传入，单片路径缺席。
    * 只进时间线行，不进审计 / wire 字节。
@@ -129,10 +150,19 @@ export interface SkillPassRequest {
   /** 已装载的规则 Skill（CLI 顺序；降级包不跑会话） */
   readonly skills: readonly RuleSkill[];
   /**
-   * 按 Phase-5 ledger 快照分叉七工具 toolkit。每个 skill 调用一次：skill 之间
-   * 互不可见，且 skill 会话的读取不会污染主账本。
+   * 按 Phase-5 ledger 快照分叉八工具 toolkit。每个 skill 调用一次：skill 之间
+   * 互不可见，且 skill 会话的读取不会污染主账本。`skill` 供实现方注入
+   * `skillPackRoot`（review.get_file 的包内回退根）。
    */
-  readonly toolkitFor: (seedLedgerSnapshot: readonly LedgerEntry[]) => ReviewToolkit;
+  readonly toolkitFor: (
+    seedLedgerSnapshot: readonly LedgerEntry[],
+    skill: RuleSkill,
+  ) => ReviewToolkit;
+  /**
+   * 本次 diff 命中 skill / 文档：skill 会话的通用输出契约改用模态中性证据口径。
+   * 缺省 = 代码口径（既有 trace 逐字节不变）。
+   */
+  readonly docMode?: boolean;
 }
 
 export interface AgentReviewLoopOutcome {
@@ -169,6 +199,10 @@ export interface AgentReviewLoopOutcome {
 
 /** 深解析阶段（0-based 指令下标）：候选与裁决的解析点 */
 const VERIFICATION_PHASE_INDEX = 5;
+/** Phase 5/6 解析失败时，同一会话内最多追加一次请求 */
+const MAX_PHASE_PARSE_RETRIES = 1;
+/** 离线 salvage 后仍失败时，短窗口 LLM 修复的 run 级上限 */
+const MAX_SHORT_REPAIRS_PER_RUN = 2;
 
 /** 有界候选修复（P1 步骤 3）：整个 run 最多 2 次调用，单次最多 8 条候选 */
 const MAX_REPAIR_CALLS_PER_RUN = 2;
@@ -190,19 +224,33 @@ export async function runAgentReviewLoop(
   let phaseIndex = 0;
   let phaseRequestCount = 0;
   let phaseSkippedToolCalls = 0;
+  let phaseParseRetries = 0;
+  let shortRepairCalls = 0;
   let roundCandidates: readonly unknown[] = [];
   let roundVerdicts: ReadonlyMap<string, VerificationVerdict> = new Map();
   let roundComplete = false;
+  // Phase 5 六项镜头二次扫描（limits.loop.phase5Sweep）：主候选产出后再发一次
+  // 补漏请求，新增候选按 (file, line, category) 与主候选合并，主候选永不被丢弃。
+  let phase5SweepState: "idle" | "requested" | "completed" = "idle";
+  let phase5SweepCandidates: readonly unknown[] = [];
   let emittedIds: ReadonlySet<string> = new Set();
   let emittedContentKeys: ReadonlySet<string> = new Set();
+  let emittedRootKeys: ReadonlySet<string> = new Set();
   const candidateNormalizations: CandidateNormalizationRecord[] = [];
   const rejectionCounts: Record<RejectionStage, number> = {
     SCHEMA_INVALID: 0,
-    NON_ENGLISH: 0,
     NO_EVIDENCE: 0,
+    EVIDENCE_UNGROUNDED: 0,
     VERIFICATION_FAILED: 0,
     OUT_OF_SCOPE: 0,
     DUPLICATE_ID: 0,
+  };
+  const evidenceGroundingCounts = {
+    checked: 0,
+    grounded: 0,
+    unverified: 0,
+    unverifiable: 0,
+    dropped: 0,
   };
   let repairCalls = 0;
   let truncated = false;
@@ -222,62 +270,147 @@ export async function runAgentReviewLoop(
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
   const maxRounds = runtime.limits.loop.maxRounds;
+  // 阶段压缩（ADR-0113）：compact = Phase 1+2 合并为一次请求、Phase 3 无额外
+  // 上下文需求时跳过 Phase 4。缺省 off，路径与历史逐请求一致。
+  const compactStages = runtime.limits.loop.stageCompression === "compact";
+  // Phase 3 的 neededContext：null = 未解析/不可用 → fail-open，不跳过 Phase 4。
+  let phase3NeededContext: readonly string[] | null = null;
+  let phase1RiskClass: string | undefined;
   // DISP 微限（ADR-0025）：进度行只在开进度时有意义；缺省值与历史行为一致
   const progressLimits = {
     argumentsSummaryChars: runtime.limits.micro.argumentsSummaryChars,
     progressDetailChars: runtime.limits.micro.progressDetailChars,
   };
 
-  const agentTools: AgentTool[] = inputs.toolkit.schemas.map((schema) => {
-    const parameters = JSON.parse(schema.parametersJson) as Record<string, unknown>;
-    const knownKeys = knownArgumentKeys(parameters);
-    const tool: AgentTool = {
-      name: toWireToolName(schema.name),
-      label: schema.name,
-      description: schema.description,
-      parameters,
-      prepareArguments: (args) => stripUnknownArguments(args, knownKeys),
-      execute: async (_toolCallId, params) => {
-        const args = params as Record<string, unknown>;
-        const argumentsJson = JSON.stringify(args);
-        if (executedToolCalls >= MAX_TOOL_CALLS) {
-          phaseSkippedToolCalls += 1;
-          appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
-          toolCallLog.push({
-            name: schema.name,
-            argumentsJson,
-            resultSummary: TOOL_BUDGET_EXHAUSTED_SUMMARY,
-          });
-          return { content: [{ type: "text", text: TOOL_BUDGET_EXHAUSTED_SUMMARY }], details: {} };
-        }
-        // 预算预约同步于检查（批内调用序即预约序）；失败不退还（防失败死循环）
-        executedToolCalls += 1;
-        try {
-          const result = await inputs.toolkit.executeTool(schema.name, args);
-          toolCallLog.push({ name: schema.name, argumentsJson, resultSummary: result });
-          return { content: [{ type: "text", text: result }], details: {} };
-        } catch (error) {
-          // t-series 真源字节：失败前缀 "Error: "（VUL4J-16/E/rep-3 实证：
-          // "Error: review.get_file: file …"——工具错误消息自带工具名前缀）
-          const summary = `Error: ${errorMessage(error)}`;
-          toolCallLog.push({ name: schema.name, argumentsJson, resultSummary: summary });
-          return { content: [{ type: "text", text: summary }], details: {} };
-        }
-      },
-    };
+  // 检索预算（F-08b）：工具层确定性护栏；上限全 0 = 关闭（默认）。
+  const retrievalLimits = runtime.limits.retrieval;
+  const retrievalState = {
+    readsByPath: new Map<string, number>(),
+    reads: 0,
+    readSkips: 0,
+    searchSkips: 0,
+    emptySearches: 0,
+    consecutiveEmptySearches: 0,
+    readChars: 0,
+  };
+  const retrievalEnabled =
+    retrievalLimits.maxReadsPerFile > 0 ||
+    retrievalLimits.maxConsecutiveEmptySearches > 0 ||
+    retrievalLimits.maxReadCharsPerRun > 0;
+
+  /** 返回 undefined = 放行；否则为回给模型的跳过文本（并计数）。 */
+  function retrievalSkip(call: { readonly name: string; readonly argumentsJson: string }): string | undefined {
+    if (!retrievalEnabled) {
+      return undefined;
+    }
+    if (call.name === "review.get_file") {
+      let path = "";
+      try {
+        const args = JSON.parse(call.argumentsJson) as { path?: unknown };
+        path = typeof args.path === "string" ? args.path : "";
+      } catch {
+        return undefined;
+      }
+      if (path === "") {
+        return undefined;
+      }
+      const count = retrievalState.readsByPath.get(path) ?? 0;
+      if (retrievalLimits.maxReadsPerFile > 0 && count >= retrievalLimits.maxReadsPerFile) {
+        retrievalState.readSkips += 1;
+        return `Retrieval budget: review.get_file for "${path}" already read ${String(count)} time(s) (limit ${String(retrievalLimits.maxReadsPerFile)}). Use the content already returned, or proceed with current evidence.`;
+      }
+      if (
+        retrievalLimits.maxReadCharsPerRun > 0 &&
+        retrievalState.readChars >= retrievalLimits.maxReadCharsPerRun
+      ) {
+        retrievalState.readSkips += 1;
+        return `Retrieval budget: total get_file content limit (${String(retrievalLimits.maxReadCharsPerRun)} chars) reached. Proceed with current evidence.`;
+      }
+      retrievalState.readsByPath.set(path, count + 1);
+      retrievalState.reads += 1;
+      return undefined;
+    }
+    if (call.name === "review.search_code") {
+      if (
+        retrievalLimits.maxConsecutiveEmptySearches > 0 &&
+        retrievalState.consecutiveEmptySearches >= retrievalLimits.maxConsecutiveEmptySearches
+      ) {
+        retrievalState.searchSkips += 1;
+        return `Retrieval budget: ${String(retrievalState.consecutiveEmptySearches)} consecutive searches returned no matches. Stop searching and proceed with current evidence.`;
+      }
+    }
+    return undefined;
+  }
+
+  function noteRetrievalResult(call: { readonly name: string }, result: string): void {
+    if (!retrievalEnabled) {
+      return;
+    }
+    if (call.name === "review.get_file") {
+      retrievalState.readChars += result.length;
+      return;
+    }
+    if (call.name === "review.search_code") {
+      if (result.includes(": no matches.")) {
+        retrievalState.emptySearches += 1;
+        retrievalState.consecutiveEmptySearches += 1;
+      } else {
+        retrievalState.consecutiveEmptySearches = 0;
+      }
+    }
+  }
+
+  const agentTools = buildAgentTools(inputs.toolkit, {
+    beforeExecute: (call) => {
+      if (executedToolCalls >= MAX_TOOL_CALLS) {
+        phaseSkippedToolCalls += 1;
+        appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: TOOL_BUDGET_EXHAUSTED_SUMMARY,
+        });
+        return { kind: "skip", text: TOOL_BUDGET_EXHAUSTED_SUMMARY };
+      }
+      const skippedByRetrieval = retrievalSkip(call);
+      if (skippedByRetrieval !== undefined) {
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: skippedByRetrieval,
+        });
+        return { kind: "skip", text: skippedByRetrieval };
+      }
+      // 预算预约同步于检查（批内调用序即预约序）；失败不退还（防失败死循环）
+      executedToolCalls += 1;
+      return { kind: "run" };
+    },
+    onResult: (call, result) => {
+      noteRetrievalResult(call, result);
+      toolCallLog.push({
+        name: call.name,
+        argumentsJson: call.argumentsJson,
+        resultSummary: result,
+      });
+    },
+    onError: (call, text) => {
+      // t-series 真源字节：失败前缀 "Error: " 由适配器统一产出。
+      toolCallLog.push({
+        name: call.name,
+        argumentsJson: call.argumentsJson,
+        resultSummary: text,
+      });
+    },
     // 进度包装（ADR-0016）：名用点分审计名；成功/失败判据与 skill 会话同源
-    return withToolProgress(tool, schema.name, emitProgress, progressLimits);
+    progress: { emit: emitProgress, limits: progressLimits },
   });
 
   const streamFn: StreamFn = reviewStreamFn({
     apiKey: inputs.apiKey,
     ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     maxOutputTokens: runtime.maxOutputTokens,
-    // ADR-0051：请求建立阶段的次数 / 超时（pi-ai maxRetries 是重试次数，
-    // 配置面是总尝试次数，故 -1）。流开始后断开不在该层重试。
-    maxRetries: Math.max(0, runtime.limits.retry.reviewTurnAttempts - 1),
-    maxRetryDelayMs: runtime.limits.retry.maxRetryAfterMs,
-    timeoutMs: runtime.limits.timeouts.reviewTurnMs,
+    ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
+    ...reviewTurnStreamOptions(runtime),
     // ADR-0076：请求时间线作用域（阶段 / 轮次在请求发出时求值）
     timeline: {
       scope: () => ({
@@ -287,13 +420,6 @@ export async function runAgentReviewLoop(
         phase: phaseNameOf(phaseIndex),
         phaseIndex: phaseIndex + 1,
       }),
-    },
-    // ADR-0077：流中断重放（总次数含首次；预算到点即停止再发起）
-    replay: {
-      attempts: runtime.limits.retry.streamAttempts,
-      budgetMs: runtime.limits.retry.streamReplayBudgetMs,
-      baseDelayMs: runtime.limits.retry.baseDelayMs,
-      maxDelayMs: runtime.limits.retry.maxDelayMs,
     },
   });
 
@@ -354,7 +480,7 @@ export async function runAgentReviewLoop(
   );
   if (failed !== undefined) {
     throw new Error(
-      `review turn failed: ${failed.errorMessage ?? "provider returned an error stop reason"}`,
+      `检视回合失败：${failed.errorMessage ?? "provider 返回 error 停因"}`,
     );
   }
 
@@ -370,6 +496,26 @@ export async function runAgentReviewLoop(
     ...(inputs.skillPass !== undefined ? { skillPassLog } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
     ...(totalRejections(rejectionCounts) > 0 ? { rejectionCounts } : {}),
+    ...(inputs.evidenceGrounding !== undefined && evidenceGroundingCounts.checked > 0
+      ? {
+          evidenceGrounding: {
+            mode: inputs.evidenceGrounding.mode,
+            ...evidenceGroundingCounts,
+          },
+        }
+      : {}),
+    ...(retrievalEnabled
+      ? {
+          retrievalBudget: {
+            ...retrievalLimits,
+            reads: retrievalState.reads,
+            readSkips: retrievalState.readSkips,
+            searchSkips: retrievalState.searchSkips,
+            emptySearches: retrievalState.emptySearches,
+            readChars: retrievalState.readChars,
+          },
+        }
+      : {}),
   };
   if (firstRequestAt === undefined) {
     throw new Error("internal error: agent review loop finished without a model request");
@@ -400,30 +546,150 @@ export async function runAgentReviewLoop(
     followUp: (message: AgentMessage) => void,
     seedMessages: readonly AgentMessage[],
   ): Promise<boolean> {
-    const parsed = parsePhaseReply(replyText);
+    let parsed = parsePhaseReply(replyText);
+    let recovery: PhaseRecord["parseRecovery"];
+    // 第 1 层：离线 salvage（0 token）。只修 JSON 语法，严格验收；有损恢复直接拒绝。
+    if (parsed.parseFailure !== undefined && parsed.parseFailure.kind !== "truncated") {
+      const salvaged = salvagePhaseReply(replyText);
+      if (salvaged !== undefined) {
+        parsed = parsePhaseReply(salvaged);
+        if (parsed.parseFailure === undefined) {
+          recovery = "offline";
+        }
+      }
+    }
+    // 第 2 层：同会话短提示重试一次；不重发阶段指令、不重跑工具检索。
+    if (
+      parsed.parseFailure !== undefined &&
+      parsed.parseFailure.kind !== "truncated" &&
+      phaseParseRetries < MAX_PHASE_PARSE_RETRIES
+    ) {
+      phaseParseRetries += 1;
+      followUp(parseRetryMessage(phaseIndex, parsed.note));
+      return false;
+    }
+    // 第 3 层：短窗口 LLM 修复（只发畸形回复 + schema，不带会话/diff）。
+    if (
+      parsed.parseFailure !== undefined &&
+      parsed.parseFailure.kind !== "truncated" &&
+      shortRepairCalls < MAX_SHORT_REPAIRS_PER_RUN &&
+      replyText.length <= MAX_SALVAGE_INPUT_CHARS
+    ) {
+      shortRepairCalls += 1;
+      const repaired = await shortRepairReply(replyText);
+      if (repaired !== undefined) {
+        parsed = parsePhaseReply(repaired);
+        if (parsed.parseFailure === undefined) {
+          recovery = "short-llm";
+        }
+      }
+    }
+    const recoverySource =
+      recovery ??
+      (phaseParseRetries > 0 && parsed.parseFailure === undefined ? "retry" : undefined);
     const notes: string[] = [];
     if (phaseSkippedToolCalls > 0) {
-      notes.push(`${phaseSkippedToolCalls} tool call(s) skipped: budget exhausted`);
+      notes.push(`跳过 ${String(phaseSkippedToolCalls)} 次工具调用：预算耗尽`);
     }
     if (parsed.note !== undefined) {
       notes.push(parsed.note);
     }
-    phaseLog.push({
-      round,
-      phase: phaseNameOf(phaseIndex),
-      requestCount: phaseRequestCount,
-      ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
-      ...(parsed.parseFailure !== undefined ? { parseFailure: parsed.parseFailure } : {}),
-    });
+    const isSweepReply =
+      phaseIndex === CANDIDATES_PHASE_INDEX && phase5SweepState === "requested";
+    if (isSweepReply) {
+      // 二次扫描不新增 PhaseRecord：请求数与备注并入本轮的 Deep Reasoning 记录。
+      const previous = phaseLog.at(-1);
+      if (previous !== undefined) {
+        phaseLog[phaseLog.length - 1] = {
+          ...previous,
+          requestCount: phaseRequestCount,
+          ...(parsed.parseFailure !== undefined ? { parseFailure: parsed.parseFailure } : {}),
+          ...(notes.length > 0
+            ? {
+                note: [previous.note, ...notes]
+                  .filter((part): part is string => part !== undefined && part.length > 0)
+                  .join("; "),
+              }
+            : {}),
+        };
+      }
+    } else {
+      phaseLog.push({
+        round,
+        phase: phaseNameOf(phaseIndex),
+        requestCount: phaseRequestCount,
+        ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
+        ...(parsed.parseFailure !== undefined ? { parseFailure: parsed.parseFailure } : {}),
+        ...(recoverySource !== undefined || parsed.parseFailure !== undefined
+          ? {
+              ...(phaseParseRetries > 0 ? { parseRetries: phaseParseRetries } : {}),
+              parseRecovered: parsed.parseFailure === undefined,
+              ...(recoverySource !== undefined ? { parseRecovery: recoverySource } : {}),
+            }
+          : {}),
+      });
+    }
+
+    if (isSweepReply) {
+      if (parsed.parseFailure === undefined) {
+        const merged = mergeSkillCandidates({
+          primary: roundCandidates,
+          batches: [{ skill: "phase5-sweep", candidates: phase5SweepCandidates }],
+        });
+        const mergedCount = merged.mergedCounts[0] ?? 0;
+        const added = phase5SweepCandidates.length - mergedCount;
+        roundCandidates = merged.candidates;
+        phase5SweepCandidates = [];
+        phase5SweepState = "completed";
+        const previous = phaseLog.at(-1);
+        if (previous !== undefined) {
+          phaseLog[phaseLog.length - 1] = {
+            ...previous,
+            note: [
+              previous.note,
+              `六项镜头二次扫描新增 ${String(added)} 条（合并重复 ${String(mergedCount)} 条）`,
+            ]
+              .filter((part): part is string => part !== undefined && part.length > 0)
+              .join("; "),
+          };
+        }
+      } else {
+        // 扫描回复最终仍不可解析：不再卡住阶段机，按无新增继续。
+        phase5SweepCandidates = [];
+        phase5SweepState = "completed";
+      }
+    }
 
     // Phase 5 之后、Phase 6 指令之前：顺序跑 skill 检视会话（ADR-0014）。
     // 种子 = 主会话此刻的 messages 快照；每个 skill 分叉自己的 history 与 ledger。
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
+      if (runtime.limits.loop.phase5Sweep && phase5SweepState === "idle") {
+        phase5SweepState = "requested";
+        followUp(phase5SweepMessage());
+        return false;
+      }
       await runRoundSkillPasses(seedMessages);
     }
 
     if (phaseIndex < PHASE_COUNT - 1) {
-      phaseIndex += 1;
+      let next = phaseIndex + 1;
+      if (compactStages && phaseIndex === 0) {
+        recordSkippedPhase(
+          1,
+          `阶段压缩：Phase 2 并入 Phase 1${phase1RiskClass !== undefined ? `（riskClass=${phase1RiskClass}）` : ""}`,
+        );
+        next = 2;
+      }
+      if (
+        compactStages &&
+        phaseIndex === 2 &&
+        phase3NeededContext !== null &&
+        phase3NeededContext.length === 0
+      ) {
+        recordSkippedPhase(3, "阶段压缩：Phase 3 无额外上下文需求，跳过 Phase 4");
+        next = 4;
+      }
+      phaseIndex = next;
       resetPhaseCounters();
       emitPhase(phaseIndex);
       followUp(phaseMessage(phaseIndex));
@@ -437,9 +703,18 @@ export async function runAgentReviewLoop(
       verdicts: roundVerdicts,
       emittedIds,
       emittedContentKeys,
+      emittedRootKeys,
       round,
       ...(inputs.scope !== undefined ? { scope: inputs.scope } : {}),
+      ...(inputs.evidenceGrounding !== undefined
+        ? { evidence: inputs.evidenceGrounding }
+        : {}),
     });
+    if (gate.evidenceGrounding !== undefined) {
+      for (const key of ["checked", "grounded", "unverified", "unverifiable", "dropped"] as const) {
+        evidenceGroundingCounts[key] += gate.evidenceGrounding[key];
+      }
+    }
     findings.push(...gate.findings);
     rejections.push(...gate.rejections);
     for (const rejection of gate.rejections) {
@@ -447,6 +722,7 @@ export async function runAgentReviewLoop(
     }
     emittedIds = gate.emittedIds;
     emittedContentKeys = gate.emittedContentKeys;
+    emittedRootKeys = gate.emittedRootKeys;
     complete = roundComplete;
     if (complete) {
       return true;
@@ -460,7 +736,11 @@ export async function runAgentReviewLoop(
     round += 1;
     phaseIndex = 0;
     resetPhaseCounters();
+    phase3NeededContext = null;
+    phase1RiskClass = undefined;
     roundCandidates = [];
+    phase5SweepState = "idle";
+    phase5SweepCandidates = [];
     roundVerdicts = new Map();
     roundComplete = false;
     roundSkillBatches = [];
@@ -494,13 +774,14 @@ export async function runAgentReviewLoop(
         skill,
         systemPrompt: inputs.systemPrompt,
         seedMessages,
-        toolkit: request.toolkitFor(ledgerSnapshot),
+        toolkit: request.toolkitFor(ledgerSnapshot, skill),
         apiKey: inputs.apiKey,
         ...(inputs.baseUrl !== undefined ? { baseUrl: inputs.baseUrl } : {}),
         ...(inputs.modelId !== undefined ? { modelId: inputs.modelId } : {}),
         ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
         runtime,
         onProgress: emitProgress,
+        ...(request.docMode !== undefined ? { docMode: request.docMode } : {}),
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
       });
       emitProgress({
@@ -624,15 +905,48 @@ export async function runAgentReviewLoop(
     roundCandidates = next;
   }
 
+  /**
+   * 阶段压缩的附带解析（ADR-0113）：
+   * - Phase 1：取出合并回复里的 riskClass（只写审计 note，v1 不驱动预算）；
+   * - Phase 3：取出 neededContext；缺失/非法 = null（fail-open，不跳过 Phase 4）。
+   */
+  function parseCompactSupport(replyText: string): void {
+    if (!compactStages) {
+      return;
+    }
+    if (phaseIndex === 0) {
+      const parsed = extractJsonObject(replyText);
+      if (isRecord(parsed) && typeof parsed.riskClass === "string") {
+        phase1RiskClass = parsed.riskClass;
+      }
+      return;
+    }
+    if (phaseIndex === 2) {
+      const parsed = extractJsonObject(replyText);
+      if (!isRecord(parsed) || !Array.isArray(parsed.neededContext)) {
+        phase3NeededContext = null;
+        return;
+      }
+      phase3NeededContext = parsed.neededContext.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      );
+    }
+  }
+
   function parsePhaseReply(replyText: string): {
     readonly note?: string;
     readonly parseFailure?: PhaseParseFailure;
   } {
+    parseCompactSupport(replyText);
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
       candidateNormalizations.push(...normalized.records);
-      roundCandidates = normalized.candidates;
+      if (phase5SweepState === "requested") {
+        phase5SweepCandidates = normalized.candidates;
+      } else {
+        roundCandidates = normalized.candidates;
+      }
       return {
         ...(parsed.note !== undefined ? { note: parsed.note } : {}),
         ...(parsed.failure !== undefined
@@ -657,6 +971,85 @@ export async function runAgentReviewLoop(
   function resetPhaseCounters(): void {
     phaseRequestCount = 0;
     phaseSkippedToolCalls = 0;
+    phaseParseRetries = 0;
+  }
+
+  /** 被压缩跳过的阶段：保留阶段名与顺序，requestCount 记 0，原因写 note。 */
+  function recordSkippedPhase(index: number, note: string): void {
+    phaseLog.push({
+      round,
+      phase: phaseNameOf(index),
+      requestCount: 0,
+      note,
+    });
+  }
+
+  /** 解析失败回灌：只补一条短提示，阶段指令与已检索证据仍在会话里。 */
+  function parseRetryMessage(index: number, note: string | undefined): AgentMessage {
+    const format =
+      index === CANDIDATES_PHASE_INDEX
+        ? '{"candidates":[<候选对象>]}'
+        : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
+    return {
+      role: "user",
+      content: [
+        `上一次回复无法解析为本阶段要求的 JSON（${note ?? "解析失败"}）。`,
+        "请只重新输出完整 JSON，不要解释，不要 Markdown 围栏。",
+        `格式：${format}`,
+      ].join("\n"),
+      timestamp: Date.now(),
+    };
+  }
+
+  /** 离线 salvage：把修复后的候选/裁决重新拼成阶段 JSON，走同一解析链。 */
+  function salvagePhaseReply(text: string): string | undefined {
+    if (phaseIndex === CANDIDATES_PHASE_INDEX) {
+      const candidates = salvageCandidatesReply(text);
+      return candidates === undefined ? undefined : JSON.stringify({ candidates });
+    }
+    if (phaseIndex === VERIFICATION_PHASE_INDEX) {
+      const verdicts = salvageVerificationReply(text);
+      return verdicts === undefined
+        ? undefined
+        : JSON.stringify({ verdicts: verdicts.entries, complete: verdicts.complete });
+    }
+    return undefined;
+  }
+
+  /** 短窗口 LLM 修复：只带畸形回复与 schema，不带会话/diff/工具证据。 */
+  async function shortRepairReply(raw: string): Promise<string | undefined> {
+    if (inputs.phaseReplyRepair !== undefined) {
+      return inputs.phaseReplyRepair({ raw, phase: phaseNameOf(phaseIndex) });
+    }
+    const format =
+      phaseIndex === CANDIDATES_PHASE_INDEX
+        ? '{"candidates":[<候选对象>]}'
+        : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
+    const result = await completeOneShot({
+      baseUrl: model.baseUrl,
+      apiKey: inputs.apiKey,
+      modelId: model.id,
+      system:
+        "你是 JSON 语法修复器。只修复 JSON 语法错误，不改变字段值、不增删候选。" +
+        "只输出修复后的 JSON 对象，不要解释，不要 Markdown 围栏。",
+      user: `阶段：${phaseNameOf(phaseIndex)}。
+目标格式：${format}
+
+待修复回复：
+${raw}`,
+      timeoutMs: runtime.limits.timeouts.oneShotMs,
+      maxTokens: Math.min(runtime.maxOutputTokens ?? 16_000, 16_000),
+      responseFormat: "json_object",
+      purpose: "reply-repair",
+      ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
+    });
+    if (!result.ok) {
+      return undefined;
+    }
+    if (result.usage !== undefined) {
+      usage = addUsage(usage, result.usage);
+    }
+    return result.text;
   }
 
   /** 阶段推进投影（ADR-0016）：入参 0-based，事件里给 1-based 序号（含轮次） */
@@ -680,8 +1073,15 @@ export async function runAgentReviewLoop(
   function phaseMessage(index: number): AgentMessage {
     const skillBrief =
       index === VERIFICATION_PHASE_INDEX ? buildSkillCandidatesBrief(roundSkillBatches) : undefined;
-    const instruction = buildPhaseInstruction(index, runtime.limits.testFiles.skip);
-    const content = skillBrief === undefined ? instruction : `${instruction}\n\n${skillBrief}`;
+    const instruction = buildStageInstruction(
+      index,
+      runtime.limits.testFiles.skip,
+      runtime.limits.loop.stageCompression,
+    );
+    const strategyBrief = inputs.phaseBrief?.(index);
+    const content = [instruction, strategyBrief, skillBrief]
+      .filter((part): part is string => part !== undefined && part.trim().length > 0)
+      .join("\n\n");
     return {
       role: "user",
       content,
@@ -689,6 +1089,43 @@ export async function runAgentReviewLoop(
       // timestamp 不进 wire，字节门不受影响）
       timestamp: Date.now(),
     };
+  }
+
+  /**
+   * Phase 5 六项镜头补漏扫描（`limits.loop.phase5Sweep`）。
+   *
+   * 独立请求而不是并入主 Phase 5 指令：实测把检查项塞进同一次生成会挤掉
+   * 主候选（注意力置换）。这里只要求「新增」，已有候选原样保留。
+   */
+  function phase5SweepMessage(): AgentMessage {
+    const existing = roundCandidates
+      .map((candidate) => {
+        if (!isRecord(candidate)) {
+          return undefined;
+        }
+        const file = typeof candidate.file === "string" ? candidate.file : "";
+        const line = typeof candidate.line === "number" ? candidate.line : 0;
+        const title = typeof candidate.title === "string" ? candidate.title : "";
+        return `${file}:${String(line)} ${title}`.trim();
+      })
+      .filter((line): line is string => line !== undefined && line.length > 0)
+      .join("\n");
+    const content = [
+      "Phase 5 补漏扫描（六项缺陷镜头）。不要重复已有候选，只输出你新发现、且尚未列出的候选。",
+      existing.length > 0 ? `已有候选：\n${existing}` : "已有候选：无",
+      [
+        "对每个新增/修改 hunk 依次检查：",
+        "1. 空值/缺失键：新解引用、下标、字段访问是否可能为空或不存在；",
+        "2. 边界/off-by-one：新增的分页、循环、切片、长度计算在 0、1、整除、超限时的行为；",
+        "3. 类型/字节序/精度：新增的 cast、跨语言边界、格式化参数是否匹配；",
+        "4. 错误路径：新增的异常/返回 null/日志分支是否丢失错误信息；",
+        "5. 资源与生命周期：新增的句柄、内存、锁、连接是否所有分支都释放；",
+        "6. 顺序/并发/幂等：新增的去重、集合遍历、异步改写是否破坏顺序或幂等。",
+        "本次变更新写或重写的代码路径，即使旧代码已有 TODO 或已知缺口，也要把新实现中缺失的校验/分支视为本次引入的问题。",
+      ].join("\n"),
+      '只回一个 JSON 对象：{"candidates":[...]}；没有新增就回 {"candidates":[]}。',
+    ].join("\n\n");
+    return { role: "user", content, timestamp: Date.now() };
   }
 }
 
@@ -755,8 +1192,4 @@ function appendReason(reasons: string[], reason: string): void {
   if (!reasons.includes(reason)) {
     reasons.push(reason);
   }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

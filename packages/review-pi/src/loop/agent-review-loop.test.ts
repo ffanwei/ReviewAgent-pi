@@ -106,16 +106,39 @@ function singleRoundScript(): readonly FakeReply[] {
   ];
 }
 
+
+/** 六阶段手写脚本的运行时：显式钉 off（默认已切 compact，ADR-0113）。 */
+function sixPhaseRuntime(): ReviewRuntime {
+  return {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+    },
+  };
+}
+
 function scriptedLoop(
   replies: readonly FakeReply[],
   initial = INITIAL,
   runtime?: ReviewRuntime,
+  phaseReplyRepair?: (input: { raw: string; phase: string }) => Promise<string | undefined>,
+  phaseBrief?: (index: number) => string | undefined,
 ): ScriptedRun {
   const script = fakeFetch([...replies]);
   const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
   // 单元测试固定单次流尝试（ADR-0077）：默认 13 次重放会让「注入一次流错误」的
   // 用例真的重放十几轮并把脚本耗尽；重放行为本身另有用例覆盖。
-  const base = runtime ?? DEFAULT_REVIEW_RUNTIME;
+  // 本文件的脚本文本按六阶段手写；默认运行时已切到 compact（ADR-0113），
+  // 这里显式钉住 off，保持逐请求契约用例的原意。compact 行为另有用例覆盖。
+  const base: ReviewRuntime =
+    runtime ?? {
+      ...DEFAULT_REVIEW_RUNTIME,
+      limits: {
+        ...DEFAULT_REVIEW_RUNTIME.limits,
+        loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+      },
+    };
   const singleAttempt: ReviewRuntime = {
     ...base,
     limits: {
@@ -131,6 +154,8 @@ function scriptedLoop(
       apiKey: "test-key",
       fetch: script.fetch,
       runtime: singleAttempt,
+      ...(phaseReplyRepair !== undefined ? { phaseReplyRepair } : {}),
+      ...(phaseBrief !== undefined ? { phaseBrief } : {}),
     });
   return { run, requestUrls: script.requests.map((request) => request.url) };
 }
@@ -139,7 +164,7 @@ function scriptedLoop(
 function runtimeWith(maxRounds: number): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
-    limits: { ...DEFAULT_REVIEW_RUNTIME.limits, loop: { maxRounds } },
+    limits: { ...DEFAULT_REVIEW_RUNTIME.limits, loop: { maxRounds, phase5Sweep: false, stageCompression: "off" } },
   };
 }
 
@@ -147,6 +172,34 @@ test("循环常量与 DSH 线一致（工具预算 + 截断原因 + 预算耗尽
   expect(MAX_TOOL_CALLS).toBe(100);
   expect(TRUNCATION_TOOL_BUDGET).toBe("TOOL_BUDGET_EXHAUSTED");
   expect(TOOL_BUDGET_EXHAUSTED_SUMMARY).toBe("Error: tool call budget exhausted");
+});
+
+test("phaseBrief：只在 Phase 5/6 追加，其余阶段保持基础指令", async () => {
+  const replies = Array.from({ length: 6 }, (_, index) => textReply(phaseText(index), index));
+  const { run } = scriptedLoop(
+    replies,
+    INITIAL,
+    undefined,
+    undefined,
+    (index) =>
+      index === 4 ? "PHASE5-OVERRIDE" : index === 5 ? "PHASE6-OVERRIDE" : undefined,
+  );
+  const outcome = await run();
+
+  const phaseContent = (requestIndex: number): string => {
+    const body = JSON.parse(outcome.audit.requests[requestIndex]!.wireBody) as {
+      messages: { content: string }[];
+    };
+    return body.messages.at(-1)?.content ?? "";
+  };
+
+  for (const index of [0, 1, 2, 3]) {
+    expect(phaseContent(index)).toBe(PHASE_INSTRUCTIONS[index]);
+  }
+  expect(phaseContent(4).startsWith(PHASE_INSTRUCTIONS[4])).toBe(true);
+  expect(phaseContent(4)).toContain("PHASE5-OVERRIDE");
+  expect(phaseContent(5).startsWith(PHASE_INSTRUCTIONS[5])).toBe(true);
+  expect(phaseContent(5)).toContain("PHASE6-OVERRIDE");
 });
 
 test("单轮直驱 + 工具子循环：phase-2 执行 get_diff 后 recall 收尾，审计齐备", async () => {
@@ -187,12 +240,92 @@ test("单轮直驱 + 工具子循环：phase-2 执行 get_diff 后 recall 收尾
   expect(outcome.audit.truncationReasons).toEqual([]);
 });
 
-test("Zone A 稳定：七工具面跨请求字节恒定（审计点分名 / wire 下划线名），消息前缀 append-only", async () => {
+test("Phase 6 缺 complete：按完成处理，不开下一轮（ADR-0105）", async () => {
+  const replies = Array.from({ length: PHASE_COUNT }, (_, index) =>
+    textReply(
+      index === 5
+        ? '{"verdicts":[{"id":"F001","pass":true,"reason":"evidence supports"}]}'
+        : phaseText(index),
+      index,
+    ),
+  );
+  const { run } = scriptedLoop(replies);
+  const outcome = await run();
+
+  expect(outcome.rounds).toBe(1);
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.requests).toHaveLength(PHASE_COUNT);
+  expect(outcome.findings).toHaveLength(1);
+});
+
+test("Phase 6 显式 complete:false：仍按轮次上限续轮（ADR-0105）", async () => {
+  const replies: FakeReply[] = [];
+  for (let round = 1; round <= 2; round++) {
+    for (let phaseIndex = 0; phaseIndex < PHASE_COUNT; phaseIndex++) {
+      replies.push(
+        textReply(
+          phaseIndex === 5
+            ? '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"}],"complete":false}'
+            : phaseText(phaseIndex),
+          round * 10 + phaseIndex,
+        ),
+      );
+    }
+  }
+  const { run } = scriptedLoop(replies, INITIAL, runtimeWith(2));
+  const outcome = await run();
+
+  expect(outcome.rounds).toBe(2);
+  expect(outcome.audit.requests).toHaveLength(2 * PHASE_COUNT);
+  expect(outcome.complete).toBe(true);
+});
+
+test("Phase 5 二次扫描：新增候选并入主候选，PhaseRecord 仍为六条", async () => {
+  const sweepCandidate = {
+    ...VALID_CANDIDATE,
+    id: "F002",
+    line: 20,
+    title: "Second independent issue",
+    rule: "MAINTAINABILITY-002",
+  };
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      loop: { maxRounds: 3, phase5Sweep: true, stageCompression: "off" },
+    },
+  };
+  const replies = [
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(`{"candidates":[${JSON.stringify(VALID_CANDIDATE)}]}`, 4),
+    textReply(
+      `{"candidates":[${JSON.stringify(VALID_CANDIDATE)},${JSON.stringify(sweepCandidate)}]}`,
+      5,
+    ),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"F002","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, runtime);
+  const outcome = await run();
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", "F002"]);
+  expect(outcome.audit.phaseLog).toHaveLength(PHASE_COUNT);
+  expect(outcome.audit.phaseLog[4]?.requestCount).toBe(2);
+  expect(outcome.audit.phaseLog[4]?.note).toContain("六项镜头二次扫描新增 1 条");
+  expect(outcome.audit.phaseLog[4]?.note).toContain("合并重复 1 条");
+});
+
+test("Zone A 稳定：可见工具面跨请求字节恒定（审计点分名 / wire 下划线名），消息前缀 append-only", async () => {
   const { run } = scriptedLoop(singleRoundScript());
   const outcome = await run();
   const requests = outcome.audit.requests;
 
-  // 审计投影：七工具、点分名、顺序与注册表一致
+  // 审计投影：空语料下 6 个可见工具、点分名、顺序与注册表一致
   for (const request of requests) {
     expect(request.tools.map((tool) => tool.name)).toEqual([
       "review.get_diff",
@@ -200,8 +333,7 @@ test("Zone A 稳定：七工具面跨请求字节恒定（审计点分名 / wire
       "review.get_file",
       "review.find_references",
       "review.get_call_chain",
-      "review.search_rule",
-      "review.search_history",
+      "review.search_code",
     ]);
   }
   // wire 体：工具名为下划线形态
@@ -214,8 +346,7 @@ test("Zone A 稳定：七工具面跨请求字节恒定（审计点分名 / wire
     "review_get_file",
     "review_find_references",
     "review_get_call_chain",
-    "review_search_rule",
-    "review_search_history",
+    "review_search_code",
   ]);
   // 锁档：reasoning_effort high
   expect(JSON.parse(requests[0]!.wireBody).reasoning_effort).toBe(LOCKED_REASONING_EFFORT);
@@ -305,7 +436,7 @@ test("预算耗尽：第 7+ 次调用获 Error 应答、计数留痕、截断原
   // phase-2：3 请求 + 跳过计数 note
   const phase2 = outcome.audit.phaseLog[1];
   expect(phase2?.requestCount).toBe(3);
-  expect(phase2?.note).toBe(`${overflowCalls.length} tool call(s) skipped: budget exhausted`);
+  expect(phase2?.note).toBe(`跳过 ${String(overflowCalls.length)} 次工具调用：预算耗尽`);
 
   // 跳过批的工具应答进上下文（跳过批 recall 请求 requests[3] 里可见——
   // requests[2] 是携带溢出工具调用的请求本身）
@@ -382,7 +513,7 @@ test("provider 错误（stopReason error）：显式抛错，不静默成成功 
       throw new Error("expected the run to fail");
     },
     (error: unknown) => {
-      expect((error as Error).message).toMatch(/review turn failed/i);
+      expect((error as Error).message).toMatch(/检视回合失败/);
     },
   );
 });
@@ -435,6 +566,7 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
     toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
     apiKey: "test-key",
     fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
     skillPass: {
       skills: [skill],
       toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
@@ -483,25 +615,134 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   expect(outcome.toolCalls).toBe(0);
 });
 
-test("Phase 5 解析失败：phaseLog 留 parseFailure，本轮 0 候选继续推进（不重试）", async () => {
+test("Phase 5 解析失败：重试与短窗口修复均失败，留痕后本轮 0 候选继续推进", async () => {
   const { run } = scriptedLoop([
     textReply(phaseText(0), 0),
     textReply(phaseText(1), 1),
     textReply(phaseText(2), 2),
     textReply(phaseText(3), 3),
     textReply("not a JSON reply at all", 4),
-    textReply('{"verdicts":[],"complete":true}', 5),
-  ]);
+    textReply("still not a JSON reply", 5),
+    textReply('{"verdicts":[],"complete":true}', 6),
+  ], INITIAL, undefined, async () => undefined);
   const outcome = await run();
 
   expect(outcome.rounds).toBe(1);
   expect(outcome.findings).toEqual([]);
-  // 解析失败只留痕、不重试：整轮仍是 6 次请求
-  expect(outcome.audit.requests).toHaveLength(6);
+  // 失败后追加一次重发 + 一次短窗口修复；不无限重试
+  expect(outcome.audit.requests).toHaveLength(7);
   const phase5 = outcome.audit.phaseLog[4];
   expect(phase5?.parseFailure).toEqual({ expected: "candidates", kind: "not-json" });
+  expect(phase5?.parseRetries).toBe(1);
+  expect(phase5?.parseRecovered).toBe(false);
+  expect(phase5?.parseRecovery).toBeUndefined();
   expect(phase5?.note).toContain("JSON");
   expect(outcome.audit.phaseLog[5]?.parseFailure).toBeUndefined();
+});
+
+test("Phase 5 解析失败：同会话重试成功，候选恢复且审计留痕", async () => {
+  const { run } = scriptedLoop([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply("not a JSON reply at all", 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ]);
+  const outcome = await run();
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(outcome.audit.requests).toHaveLength(7);
+  // 回灌的是一条短提示，不重发阶段指令
+  expect(outcome.audit.requests[5]?.wireBody).toContain("上一次回复无法解析");
+  const phase5 = outcome.audit.phaseLog[4];
+  expect(phase5?.parseFailure).toBeUndefined();
+  expect(phase5?.parseRetries).toBe(1);
+  expect(phase5?.parseRecovered).toBe(true);
+  expect(phase5?.parseRecovery).toBe("retry");
+});
+
+test("Phase 5 解析失败：离线 salvage 成功，不发起重试", async () => {
+  const malformed =
+    '{"candidates":[{"id":"F001","severity":"P3","category":"MAINTAINABILITY","file":"src/main/java/Foo.java","line":10,"title":"Unused helper method","description":"uses "foo" here","evidence":["src/main/java/Foo.java:10 private void helper()"],"rule":"MAINTAINABILITY-001","confidence":0.7}]}';
+  const { run } = scriptedLoop([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(malformed, 4),
+    textReply(phaseText(5), 5),
+  ]);
+  const outcome = await run();
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(outcome.audit.requests).toHaveLength(6);
+  const phase5 = outcome.audit.phaseLog[4];
+  expect(phase5?.parseFailure).toBeUndefined();
+  expect(phase5?.parseRetries).toBeUndefined();
+  expect(phase5?.parseRecovered).toBe(true);
+  expect(phase5?.parseRecovery).toBe("offline");
+});
+
+test("Phase 5 解析失败：同会话重试失败后，短窗口修复成功", async () => {
+  const { run } = scriptedLoop([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply("not a JSON reply at all", 4),
+    textReply("still not a JSON reply", 5),
+    textReply(phaseText(5), 6),
+  ], INITIAL, undefined, async () => phaseText(4));
+  const outcome = await run();
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(outcome.audit.requests).toHaveLength(7);
+  const phase5 = outcome.audit.phaseLog[4];
+  expect(phase5?.parseFailure).toBeUndefined();
+  expect(phase5?.parseRetries).toBe(1);
+  expect(phase5?.parseRecovered).toBe(true);
+  expect(phase5?.parseRecovery).toBe("short-llm");
+});
+
+test("Phase 6 解析失败：同会话重试成功，裁决生效", async () => {
+  const { run } = scriptedLoop([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply("not verdict JSON", 5),
+    textReply(phaseText(5), 6),
+  ]);
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(outcome.audit.requests).toHaveLength(7);
+  const phase6 = outcome.audit.phaseLog[5];
+  expect(phase6?.parseFailure).toBeUndefined();
+  expect(phase6?.parseRetries).toBe(1);
+  expect(phase6?.parseRecovered).toBe(true);
+  expect(phase6?.parseRecovery).toBe("retry");
+});
+
+test("Phase 5 截断：不追加解析重试", async () => {
+  const { run } = scriptedLoop([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply('{"candidates":[', 4),
+    textReply('{"verdicts":[],"complete":true}', 5),
+  ]);
+  const outcome = await run();
+
+  expect(outcome.audit.requests).toHaveLength(6);
+  const phase5 = outcome.audit.phaseLog[4];
+  expect(phase5?.parseFailure).toEqual({ expected: "candidates", kind: "truncated" });
+  expect(phase5?.parseRetries).toBeUndefined();
 });
 
 test("Phase 5 宽松提取：示例对象在前、真候选在后，取真结果", async () => {
@@ -581,4 +822,148 @@ test("有界一次性修复：确定性归一化救不回的候选在 Phase 6 �
   const records = outcome.audit.candidateNormalizations ?? [];
   expect(records.some((record) => record.source === "one-shot")).toBe(true);
   expect(outcome.audit.rejectionCounts).toBeUndefined();
+});
+
+/** 阶段压缩运行时（F-07 / ADR-0113）：maxRounds 固定 1，其余沿用缺省。 */
+function compactRuntime(): ReviewRuntime {
+  return {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      loop: { maxRounds: 1, phase5Sweep: false, stageCompression: "compact" },
+    },
+  };
+}
+
+test("阶段压缩：合并 Phase 1+2，Phase 3 无需求时跳过 Phase 4（单轮 4 请求）", async () => {
+  const replies = [
+    textReply('{"summary":"改了 Foo","riskClass":"Medium","reason":"契约变更"}', 0),
+    textReply('{"neededContext":[],"reason":"diff 已足够"}', 1),
+    textReply(phaseText(4), 2),
+    textReply(phaseText(5), 3),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, compactRuntime());
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.requests).toHaveLength(4);
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  // 六阶段审计记录保留，跳过项 requestCount = 0 且有原因。
+  expect(outcome.audit.phaseLog.map((entry) => entry.phase)).toEqual([
+    "Change Understanding",
+    "Risk Classification",
+    "Context Decision",
+    "Context Retrieval",
+    "Deep Reasoning",
+    "Evidence Verification",
+  ]);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 0, 1, 0, 1, 1]);
+  expect(outcome.audit.phaseLog[1]?.note).toContain("Phase 2 并入 Phase 1");
+  expect(outcome.audit.phaseLog[1]?.note).toContain("riskClass=Medium");
+  expect(outcome.audit.phaseLog[3]?.note).toContain("跳过 Phase 4");
+});
+
+test("阶段压缩：Phase 3 有额外上下文需求时保留 Phase 4（单轮 5 请求）", async () => {
+  const replies = [
+    textReply('{"summary":"改了 Foo","riskClass":"High","reason":"错误路径"}', 0),
+    textReply('{"neededContext":["调用方 Bar"],"reason":"需要调用方"}', 1),
+    textReply(phaseText(3), 2),
+    textReply(phaseText(4), 3),
+    textReply(phaseText(5), 4),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, compactRuntime());
+  const outcome = await run();
+
+  expect(outcome.audit.requests).toHaveLength(5);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 0, 1, 1, 1, 1]);
+  expect(outcome.audit.phaseLog[3]?.note).toBeUndefined();
+});
+
+test("阶段压缩：Phase 3 回复缺 neededContext 时不跳过 Phase 4（fail-open）", async () => {
+  const replies = [
+    textReply('{"summary":"改了 Foo","riskClass":"Low","reason":"局部"}', 0),
+    textReply("garbage", 1),
+    textReply(phaseText(3), 2),
+    textReply(phaseText(4), 3),
+    textReply(phaseText(5), 4),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, compactRuntime());
+  const outcome = await run();
+
+  expect(outcome.audit.requests).toHaveLength(5);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 0, 1, 1, 1, 1]);
+});
+
+test("检索预算：同文件读取超限后返回跳过文本，计数进审计", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      retrieval: { maxReadsPerFile: 1, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0 },
+    },
+  };
+  const replies = [
+    textReply(phaseText(0), 0),
+    toolReply([{ id: "call-a", name: "review_get_file", args: { path: "README.md" } }], 1),
+    textReply(phaseText(1), 2),
+    textReply(phaseText(2), 3),
+    toolReply([{ id: "call-b", name: "review_get_file", args: { path: "README.md" } }], 4),
+    textReply(phaseText(3), 5),
+    textReply(phaseText(4), 6),
+    textReply(phaseText(5), 7),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, runtime);
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.retrievalBudget).toEqual({
+    maxReadsPerFile: 1,
+    maxConsecutiveEmptySearches: 0,
+    maxReadCharsPerRun: 0,
+    reads: 1,
+    readSkips: 1,
+    searchSkips: 0,
+    emptySearches: 0,
+    readChars: expect.any(Number),
+  });
+  expect(
+    outcome.audit.toolCallLog.some((entry) => entry.resultSummary.includes("Retrieval budget")),
+  ).toBe(true);
+});
+
+test("检索预算：连续空搜索达到上限后返回跳过文本", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 1, maxReadCharsPerRun: 0 },
+    },
+  };
+  const replies = [
+    textReply(phaseText(0), 0),
+    toolReply(
+      [{ id: "call-a", name: "review_search_code", args: { query: "zzzz-not-present" } }],
+      1,
+    ),
+    textReply(phaseText(1), 2),
+    textReply(phaseText(2), 3),
+    toolReply(
+      [{ id: "call-b", name: "review_search_code", args: { query: "zzzz-not-present" } }],
+      4,
+    ),
+    textReply(phaseText(3), 5),
+    textReply(phaseText(4), 6),
+    textReply(phaseText(5), 7),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, runtime);
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.retrievalBudget?.emptySearches).toBe(1);
+  expect(outcome.audit.retrievalBudget?.searchSkips).toBe(1);
+  expect(
+    outcome.audit.toolCallLog.some((entry) => entry.resultSummary.includes("consecutive searches")),
+  ).toBe(true);
 });

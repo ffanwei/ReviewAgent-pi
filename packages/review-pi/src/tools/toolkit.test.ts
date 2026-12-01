@@ -10,7 +10,7 @@ import { repoFixturePath } from "../testing/repos.js";
 import { DEFAULT_REVIEW_RUNTIME } from "../shared/review-runtime.js";
 import { DEFAULT_CODEINTEL } from "../shared/config.js";
 
-// 七工具执行器行为测试（#6 P3a）：sample 合成仓库上验证输出形态、入参校验、
+// 八工具执行器行为测试（#6 P3a）：sample 合成仓库上验证输出形态、入参校验、
 // 预算截断、Ledger 去重与只读纪律。VUL4J-1 真源字节对齐另见
 // toolkit-vul4j1.test.ts（skipIf 快照守卫）。
 
@@ -135,6 +135,85 @@ test("get_file：路径逃逸与缺失文件为有界错误（不泄漏绝对路
   expect(message).not.toMatch(/[A-Za-z]:[\\/]/);
 });
 
+test("get_file：skillPackRoot 下仓库缺失时回退包根；skill:// 强制读包", async () => {
+  const pack = mkdtempSync(join(tmpdir(), "review-skill-pack-"));
+  try {
+    mkdirSync(join(pack, "rules"), { recursive: true });
+    writeFileSync(join(pack, "rules", "gen.md"), "rule-a\nrule-b\n", "utf8");
+    const tk = buildReviewToolkit({
+      repoPath: SAMPLE,
+      diff: SAMPLE_DIFF,
+      skillPackRoot: pack,
+    });
+
+    const fallback = await tk.executeTool("review.get_file", { path: "rules/gen.md" });
+    expect(fallback.split("\n")).toEqual([
+      "Skill file: rules/gen.md",
+      "Lines 1-2 of 2",
+      "1 | rule-a",
+      "2 | rule-b",
+    ]);
+
+    const forced = await tk.executeTool("review.get_file", { path: "skill://rules/gen.md" });
+    expect(forced.split("\n")[0]).toBe("Skill file: rules/gen.md");
+
+    const sliced = await tk.executeTool("review.get_file", {
+      path: "skill://rules/gen.md",
+      startLine: 2,
+      endLine: 2,
+    });
+    expect(sliced.split("\n")).toEqual(["Skill file: rules/gen.md", "Lines 2-2 of 2", "2 | rule-b"]);
+  } finally {
+    rmSync(pack, { recursive: true, force: true });
+  }
+});
+
+test("get_file：仓库与包都存在时仓库优先；无 packRoot 时 skill:// 显式报错", async () => {
+  const pack = mkdtempSync(join(tmpdir(), "review-skill-pack-"));
+  try {
+    mkdirSync(join(pack, "src/main/java/com/example"), { recursive: true });
+    writeFileSync(join(pack, "src/main/java/com/example/Alpha.java"), "PACK CONTENT\n", "utf8");
+    const tk = buildReviewToolkit({
+      repoPath: SAMPLE,
+      diff: SAMPLE_DIFF,
+      skillPackRoot: pack,
+    });
+    const repoWins = await tk.executeTool("review.get_file", {
+      path: "src/main/java/com/example/Alpha.java",
+    });
+    expect(repoWins.split("\n")[0]).toBe("File: src/main/java/com/example/Alpha.java");
+
+    const forced = await tk.executeTool("review.get_file", {
+      path: "skill://src/main/java/com/example/Alpha.java",
+    });
+    expect(forced.split("\n")[0]).toBe("Skill file: src/main/java/com/example/Alpha.java");
+    expect(forced).toContain("1 | PACK CONTENT");
+
+    await expect(
+      toolkit().executeTool("review.get_file", { path: "skill://rules/gen.md" }),
+    ).rejects.toThrow(/only available in a rule-skill session/);
+  } finally {
+    rmSync(pack, { recursive: true, force: true });
+  }
+});
+
+test("get_file：包内路径逃逸为有界错误（不泄漏 pack 绝对路径）", async () => {
+  const pack = mkdtempSync(join(tmpdir(), "review-skill-pack-"));
+  try {
+    const tk = buildReviewToolkit({ repoPath: SAMPLE, diff: SAMPLE_DIFF, skillPackRoot: pack });
+    const message = await tk
+      .executeTool("review.get_file", { path: "skill://../secret.txt" })
+      .then(
+        () => "tool unexpectedly succeeded",
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      );
+    expect(message).toMatch(/must stay inside the repository snapshot/);
+    expect(message).not.toContain(pack);
+  } finally {
+    rmSync(pack, { recursive: true, force: true });
+  }
+});
+
 test("get_file：startLine > endLine 与非法入参为显式错误", async () => {
   const tk = toolkit();
   await expect(
@@ -164,7 +243,7 @@ test("get_symbol：sample 仓库命中形态与零命中留痕", async () => {
   expect(zero).toBe('Symbol "NoSuchSymbol": 0 match(es) across 3 Java file(s)');
 });
 
-test("find_references：声明/使用点形态（与 zoneb 原语同结果）", async () => {
+test("find_references：声明/使用点形态（与 analysis 原语同结果）", async () => {
   const tk = toolkit();
   const result = await tk.executeTool("review.find_references", { symbol: "getBase" });
   expect(result.split("\n")).toEqual([
@@ -190,17 +269,106 @@ test("get_call_chain：sample 方法链形态与零命中", async () => {
   );
 });
 
-test("search_rule/search_history：空语料与命中形态", async () => {
+test("get_call_chain：声明过多时返回歧义提示，file 可收窄", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "piagent-callchain-ambiguous-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    for (let index = 0; index < 9; index += 1) {
+      writeFileSync(
+        join(dir, "src", `C${String(index)}.java`),
+        `package p; class C${String(index)} { void common() {} }\n`,
+        "utf8",
+      );
+    }
+    const tk = buildReviewToolkit({ repoPath: dir, diff: "", ledgerMode: "inert" });
+    const result = await tk.executeTool("review.get_call_chain", { symbol: "common" });
+    expect(result).toContain("9 callable declaration(s) matched — too ambiguous");
+    expect(result).toContain("Pass file=<repository-relative path>");
+    expect(result).toContain("more declaration(s) omitted");
+
+    const narrowed = await tk.executeTool("review.get_call_chain", {
+      symbol: "common",
+      file: "src/C0.java",
+    });
+    expect(narrowed).toContain("1 callable declaration(s) matched");
+    expect(narrowed).toContain("C0.common");
+
+    const missing = await tk.executeTool("review.get_call_chain", {
+      symbol: "common",
+      file: "src/Nope.java",
+    });
+    expect(missing).toContain('found in "src/Nope.java"');
+    await expect(
+      tk.executeTool("review.get_call_chain", { symbol: "common", file: "../C0.java" }),
+    ).rejects.toThrow(/must stay inside the repository snapshot/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("get_call_chain：caller/callee 按符号聚合，声明行不进 callers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "piagent-callchain-group-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(
+      join(dir, "src", "Target.java"),
+      [
+        "package p;",
+        "class Target {",
+        "  void helper() {}",
+        "  void target() {",
+        "    helper();",
+        "    helper();",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "src", "Caller.java"),
+      [
+        "package p;",
+        "class Caller {",
+        "  void run(Target t) {",
+        "    t.target();",
+        "    t.target();",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const tk = buildReviewToolkit({ repoPath: dir, diff: "", ledgerMode: "inert" });
+    const result = await tk.executeTool("review.get_call_chain", { symbol: "target" });
+    expect(result).toContain("Caller.run - src/Caller.java (2 call sites:");
+    expect(result).toContain("helper - src/Target.java (2 site(s):");
+    expect(result).not.toContain("    Target.target - src/Target.java");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("search_rule/search_history：语料为空时隐藏，注入语料后按语料分别恢复", async () => {
   const tk = toolkit();
-  // 空语料（t-series 真源形态：0 entries configured for this run）
-  await expect(tk.executeTool("review.search_rule", { query: "autoType" })).resolves.toBe(
-    'Rule search "autoType" (case-insensitive substring): rule corpus is empty (0 entries configured for this run)',
-  );
-  await expect(tk.executeTool("review.search_history", { query: "CVE-2017-18349" })).resolves.toBe(
-    'History search "CVE-2017-18349" (case-insensitive substring): history corpus is empty (0 entries configured for this run)',
+  expect(tk.schemas.map((schema) => schema.name)).not.toContain("review.search_rule");
+  expect(tk.schemas.map((schema) => schema.name)).not.toContain("review.search_history");
+
+  // 只注入规则：只恢复 search_rule；history 仍隐藏
+  const rulesOnly = buildReviewToolkit({
+    repoPath: SAMPLE,
+    diff: SAMPLE_DIFF,
+    knowledge: {
+      rules: [{ id: "R-1", title: "Null handling", text: "Check for null before dereference." }],
+    },
+  });
+  expect(rulesOnly.schemas.map((schema) => schema.name)).toContain("review.search_rule");
+  expect(rulesOnly.schemas.map((schema) => schema.name)).not.toContain("review.search_history");
+  await expect(rulesOnly.executeTool("review.search_history", { query: "npe" })).rejects.toThrow(
+    /unknown tool "review.search_history"/,
   );
 
-  // 注入语料后：命中计数 + 条目渲染 + 大小写不敏感
+  // 两份语料都注入：两个工具都恢复，命中计数 + 条目渲染 + 大小写不敏感
   const withCorpus = buildReviewToolkit({
     repoPath: SAMPLE,
     diff: SAMPLE_DIFF,
@@ -226,7 +394,7 @@ test("search_rule/search_history：空语料与命中形态", async () => {
 
 test("非本语言仓 / 显式关闭：代码智能工具给明确提示，不再静默 0 match", async () => {
   const hint = (label: string) =>
-    `no supported source files detected in this repository (${label})`;
+    `no supported source files detected in this repository (${label}); use review.search_code for text search across all files`;
 
   const dir = mkdtempSync(join(tmpdir(), "piagent-nonjava-"));
   try {
@@ -266,6 +434,24 @@ test("非本语言仓 / 显式关闭：代码智能工具给明确提示，不�
   await expect(disabled.executeTool("review.get_symbol", { symbol: "Alpha" })).resolves.toBe(
     `Symbol "Alpha": ${hint("code intelligence is disabled by codeintel.languages")}`,
   );
+});
+
+test("符号工具零结果：名字只出现在未索引语言时提示不支持并引导 search_code", async () => {
+  const tk = buildReviewToolkit({
+    repoPath: repoFixturePath("multilang"),
+    diff: "",
+    ledgerMode: "inert",
+  });
+  for (const tool of ["review.get_symbol", "review.find_references", "review.get_call_chain"]) {
+    const result = await tk.executeTool(tool, { symbol: "UnindexedWidget" });
+    expect(result).toContain("only indexes Java, TypeScript/JavaScript, Python, Go, C/C++");
+    expect(result).toContain("outside the index");
+    expect(result).toContain(".cs");
+    expect(result).toContain("review.search_code");
+  }
+  // 已索引语言里的名字不应触发该提示
+  const indexed = await tk.executeTool("review.get_symbol", { symbol: "renderName" });
+  expect(indexed).not.toContain("outside the index");
 });
 
 test("预算：默认 8000 字符；超预算行边界截断并留痕", async () => {
@@ -394,7 +580,7 @@ test("Ledger 分叉态（ADR-0014）：沿用种子 id 与顺序，新登记接�
   expect(sparse.snapshot().map((entry) => entry.id)).toEqual(["ctx#007", "ctx#008"]);
 });
 
-test("executeTool：未知名为有界错误；schema 面固定七工具", async () => {
+test("executeTool：未知名为有界错误；默认 schema 面隐藏空语料工具", async () => {
   const tk = toolkit();
   await expect(tk.executeTool("review.nope", {})).rejects.toThrow(
     /unknown tool "review.nope" \(available: review.get_diff, /,
@@ -405,9 +591,15 @@ test("executeTool：未知名为有界错误；schema 面固定七工具", async
     "review.get_file",
     "review.find_references",
     "review.get_call_chain",
-    "review.search_rule",
-    "review.search_history",
+    "review.search_code",
   ]);
+  // 空语料工具即使被模型直接点名也不执行
+  await expect(tk.executeTool("review.search_rule", { query: "null" })).rejects.toThrow(
+    /unknown tool "review.search_rule"/,
+  );
+  await expect(tk.executeTool("review.search_history", { query: "null" })).rejects.toThrow(
+    /unknown tool "review.search_history"/,
+  );
 });
 
 test("runtime 穿参（ADR-0025）：micro 透出到 Toolkit，并驱动工具名回显上限 / call chain 深度", async () => {
@@ -434,12 +626,12 @@ test("runtime 穿参（ADR-0025）：micro 透出到 Toolkit，并驱动工具�
     /unknown tool "revie\.\.\."/,
   );
   // query 回显按 queryEchoChars 截断
-  await expect(custom.executeTool("review.search_rule", { query: "abcdefgh" })).resolves.toContain(
-    'Rule search "abcd..."',
+  await expect(custom.executeTool("review.search_code", { query: "abcdefgh" })).resolves.toContain(
+    'Search "abcd..."',
   );
 });
 
-test("只读纪律：七工具全调用后仓库内容哈希不变", async () => {
+test("只读纪律：全部可见工具调用后仓库内容哈希不变", async () => {
   function snapshotDirHash(root: string): string {
     const hash = createHash("sha256");
     const visit = (dir: string): void => {
@@ -463,13 +655,12 @@ test("只读纪律：七工具全调用后仓库内容哈希不变", async () =>
 
   const before = snapshotDirHash(SAMPLE);
   const tk = toolkit({ ledgerMode: "enabled" });
-  // 每个工具真实执行一轮（含搜索类与 diff）
+  // 每个可见工具真实执行一轮（含搜索类与 diff）
   await tk.executeTool("review.get_diff", {});
   await tk.executeTool("review.get_symbol", { symbol: "Alpha" });
   await tk.executeTool("review.get_file", { path: "src/main/java/com/example/Beta.java" });
   await tk.executeTool("review.find_references", { symbol: "getBase" });
   await tk.executeTool("review.get_call_chain", { symbol: "getBase" });
-  await tk.executeTool("review.search_rule", { query: "null" });
-  await tk.executeTool("review.search_history", { query: "npe" });
+  await tk.executeTool("review.search_code", { query: "getBase" });
   expect(snapshotDirHash(SAMPLE)).toBe(before);
 });

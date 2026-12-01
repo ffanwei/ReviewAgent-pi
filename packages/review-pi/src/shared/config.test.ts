@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 
 import {
-  BUILTIN_ENGINE_SENTINEL,
   CONFIG_VERSION,
   ConfigError,
   DEFAULT_CODEINTEL,
@@ -15,14 +14,12 @@ import {
   DEFAULT_LIMITS,
   DEFAULT_MODEL_ID,
   OFFICIAL_REVIEWER_BASE_URL,
-  builtinPresentationEnginePath,
   configSnapshot,
   isOfficialReviewerBaseUrl,
   loadConfig,
   modelIdForGateway,
   requireApiKey,
   resolveConfigPath,
-  resolvePresentationEnginePath,
   writeConfigFile,
 } from "./config.js";
 
@@ -91,12 +88,12 @@ describe("loadConfig：缺省与形状", () => {
       apiKey: null,
       baseUrl: OFFICIAL_REVIEWER_BASE_URL,
       maxOutputTokens: null,
+      contextWindow: null,
       stripModelPrefix: false,
       modelFallback: "off",
     });
     expect(config.model).toEqual({ default: DEFAULT_MODEL_ID, presentation: null });
     expect(config.limits).toEqual(DEFAULT_LIMITS);
-    expect(config.presentation.engine).toBe(null);
   });
 
   test("最小文件：reviewer 生效、baseUrl 尾斜杠归一并记录来源", () => {
@@ -162,25 +159,16 @@ describe("loadConfig：失败策略", () => {
   test("类型错与越界都 fail fast，指出键路径", () => {
     expect(() =>
       loadConfig({ configPath: writeConfig(`{"version":1,"limits":{"concurrency":{"suggestion":"4"}}}`) }),
-    ).toThrow(/limits.concurrency.suggestion must be an integer/);
-    expect(() =>
-      loadConfig({ configPath: writeConfig(`{"version":1,"limits":{"concurrency":{"suggestion":0}}}`) }),
-    ).toThrow(/must be in 1…16 \(got 0\)/);
+    ).not.toThrow(); // ADR-0091：concurrency 分区已删，未知键只警告
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"timeouts":{"skillPassMs":0}}`)) }),
     ).toThrow(/skillPassMs must be in 1000…3600000/);
   });
 
-  test("0 对字数上限也非法；缓冲是唯一允许 0 的超时键", () => {
+  test("0 对字数上限也非法", () => {
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"micro":{"queryEchoChars":0}}`)) }),
     ).toThrow(/queryEchoChars must be in 1…10000/);
-    const buffered = loadConfig({
-      configPath: writeConfig(
-        minimalConfig(`,"limits":{"timeouts":{"presentationBufferMs":0}}`),
-      ),
-    }).config;
-    expect(buffered.limits.timeouts.presentationBufferMs).toBe(0);
   });
 
   test("未知键 = 警告继续（带最近键提示）", () => {
@@ -204,6 +192,53 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/maxRounds must be in 1…20/);
   });
 
+  test("limits.loop.phase5Sweep 可配（缺省 false）", () => {
+    const { config } = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"phase5Sweep":true}}`)),
+    });
+    expect(config.limits.loop.phase5Sweep).toBe(true);
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.loop.phase5Sweep).toBe(false);
+  });
+
+  test("limits.retrieval：缺省全 0，可配且上限校验", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.retrieval).toEqual({
+      maxReadsPerFile: 0,
+      maxConsecutiveEmptySearches: 0,
+      maxReadCharsPerRun: 0,
+    });
+    const tuned = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000}}`,
+        ),
+      ),
+    }).config;
+    expect(tuned.limits.retrieval.maxReadsPerFile).toBe(3);
+    expect(tuned.limits.retrieval.maxConsecutiveEmptySearches).toBe(4);
+    expect(tuned.limits.retrieval.maxReadCharsPerRun).toBe(400000);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"retrieval":{"maxReadsPerFile":-1}}`)),
+      }),
+    ).toThrow(/maxReadsPerFile/);
+  });
+
+  test("limits.loop.stageCompression：off/compact（缺省 off；非法值 fail fast）", () => {
+    const compact = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"stageCompression":"compact"}}`)),
+    });
+    expect(compact.config.limits.loop.stageCompression).toBe("compact");
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.loop.stageCompression).toBe("off");
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"stageCompression":"lean"}}`)),
+      }),
+    ).toThrow(/stageCompression must be "off" or "compact"/);
+  });
+
   test("limits.retry：路径次数缺省继承 maxAttempts，smoke 缺省 1", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.retry).toEqual(DEFAULT_LIMITS.retry);
@@ -215,7 +250,6 @@ describe("loadConfig：失败策略", () => {
     // 三个会话路径继承 maxAttempts；smoke 保持不重试的缺省
     expect(tuned.limits.retry.reviewTurnAttempts).toBe(2);
     expect(tuned.limits.retry.oneShotAttempts).toBe(2);
-    expect(tuned.limits.retry.presentationAttempts).toBe(2);
     expect(tuned.limits.retry.smokeAttempts).toBe(1);
 
     const perPath = loadConfig({
@@ -248,9 +282,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0.5，0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0.3，0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0.5 });
+    expect(defaults.limits.confidence).toEqual({ min: 0.3 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),
@@ -321,22 +355,22 @@ describe("loadConfig：失败策略", () => {
     }
   });
 
-  test("limits.testFiles.skip：缺省 true，可关闭且进 digest", () => {
+  test("limits.testFiles.skip：缺省 false，可开启且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.testFiles).toEqual({ skip: true });
+    expect(defaults.limits.testFiles).toEqual({ skip: false });
 
     const tuned = loadConfig({
-      configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":false}}`)),
+      configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":true}}`)),
     }).config;
-    expect(tuned.limits.testFiles.skip).toBe(false);
+    expect(tuned.limits.testFiles.skip).toBe(true);
     expect(tuned.overridden).toContain("limits.testFiles.skip");
     expect(tuned.digest).not.toBe(defaults.digest);
 
     expect(
       loadConfig({
-        configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":true}}`)),
+        configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":false}}`)),
       }).config.limits.testFiles.skip,
-    ).toBe(true);
+    ).toBe(false);
   });
 
   test("limits.testFiles.skip 非法值 = fail fast，指出键路径", () => {
@@ -347,10 +381,10 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits\.testFiles\.skip must be true or false/);
   });
 
-  test("limits.mrFilter.excludeGlobs：缺省排除 md/lock/fixtures/snap，可配置且进 digest", () => {
+  test("limits.mrFilter.excludeGlobs：缺省排除 lock/fixtures/snap，可配置且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.mrFilter).toEqual({
-      excludeGlobs: ["**/*.md", "**/*.lock", "**/fixtures/**", "**/*.snap"],
+      excludeGlobs: ["**/*.lock", "**/fixtures/**", "**/*.snap"],
       includeRegex: [],
       excludeRegex: [],
     });
@@ -548,16 +582,64 @@ describe("loadConfig：边界", () => {
     expect(config.reviewer.maxOutputTokens).toBe(null);
     expect(config.reviewer.maxOutputTokens).not.toBe(DEFAULT_GATEWAY_MAX_TOKENS);
   });
+
+  test("contextWindow：正整数生效、null 保留、越界 fail fast（ADR-0102）", () => {
+    const enabled = loadConfig({
+      configPath: writeConfig(
+        `{"version":1,"reviewer":{"apiKey":"k","contextWindow":204800}}`,
+      ),
+    });
+    expect(enabled.config.reviewer.contextWindow).toBe(204_800);
+    const explicitNull = loadConfig({
+      configPath: writeConfig(
+        `{"version":1,"reviewer":{"apiKey":"k","contextWindow":null}}`,
+      ),
+    });
+    expect(explicitNull.config.reviewer.contextWindow).toBe(null);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          `{"version":1,"reviewer":{"apiKey":"k","contextWindow":0}}`,
+        ),
+      }),
+    ).toThrow(/contextWindow/);
+  });
+});
+
+describe("loadConfig：limits.evidence（F-04 证据接地）", () => {
+  test("缺省：mode=off / minMatchChars=30", () => {
+    const { config } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
+    expect(config.limits.evidence).toEqual({ mode: "warn", minMatchChars: 30 });
+  });
+
+  test("mode 与 minMatchChars 可覆盖", () => {
+    const { config } = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"evidence":{"mode":"warn","minMatchChars":40}}`),
+      ),
+    });
+    expect(config.limits.evidence).toEqual({ mode: "warn", minMatchChars: 40 });
+  });
+
+  test("非法 mode / minMatchChars fail fast", () => {
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"evidence":{"mode":"drop-all"}}`)) }),
+    ).toThrow(/limits\.evidence\.mode/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"evidence":{"minMatchChars":7}}`)) }),
+    ).toThrow(/limits\.evidence\.minMatchChars/);
+  });
 });
 
 describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
-  test("缺省值：enabled=true / 120000 / 12 / 8000（ADR-0071）", () => {
+  test("缺省值：enabled=true / 120000 / 12 / 8000 / concurrency=1（ADR-0071）", () => {
     const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
     expect(config.limits.split).toEqual({
       enabled: true,
       maxShardChars: 120_000,
       maxShards: 12,
       contextSummaryChars: 8_000,
+      concurrency: 1,
     });
     expect(warnings.join("\n")).not.toContain("limits.split");
   });
@@ -566,7 +648,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     const { config } = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxShards":1,"contextSummaryChars":1000}}`,
+          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxShards":1,"contextSummaryChars":1000,"concurrency":3}}`,
         ),
       ),
     });
@@ -575,9 +657,11 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
       maxShardChars: 10_000,
       maxShards: 1,
       contextSummaryChars: 1_000,
+      concurrency: 3,
     });
     expect(config.overridden).toContain("limits.split.enabled");
     expect(config.overridden).toContain("limits.split.maxShards");
+    expect(config.overridden).toContain("limits.split.concurrency");
   });
 
   test("enabled 必须是布尔值（不把字符串 \"false\" 当 false）", () => {
@@ -586,7 +670,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     ).toThrow(/limits\.split\.enabled must be true or false/);
   });
 
-  test("数值越界 fail fast（maxShardChars < 10000 / maxShards > 64 / contextSummaryChars < 1000）", () => {
+  test("数值越界 fail fast（maxShardChars < 10000 / maxShards > 64 / contextSummaryChars < 1000 / concurrency 不在 1–8）", () => {
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShardChars":9999}}`)) }),
     ).toThrow(/limits\.split\.maxShardChars/);
@@ -598,6 +682,9 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"split":{"contextSummaryChars":999}}`)),
       }),
     ).toThrow(/limits\.split\.contextSummaryChars/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"concurrency":9}}`)) }),
+    ).toThrow(/limits\.split\.concurrency/);
   });
 
   test("未知键只警告不改行为", () => {
@@ -758,7 +845,12 @@ describe("常量对齐", () => {
     const examplePath = fileURLToPath(
       new URL("../../../../PiAgent.example.jsonc", import.meta.url),
     );
-    expect(readFileSync(examplePath, "utf8")).toBe(DEFAULT_CONFIG_TEMPLATE);
+    // Windows + core.autocrlf=true 会把工作区检出成 CRLF；仓库内容仍是 LF。
+    // 比较前归一检出 EOL，不把平台检出差异当成模板内容差异。
+    const normalizeEol = (text: string): string => text.replace(/\r\n/g, "\n");
+    expect(normalizeEol(readFileSync(examplePath, "utf8"))).toBe(
+      normalizeEol(DEFAULT_CONFIG_TEMPLATE),
+    );
   });
 
   test("模板不含 $schema（ADR-0026：没有发布过的 schema，写一个 example.invalid 只是噪声；读取侧仍容忍旧文件的 $schema）", () => {
@@ -769,31 +861,6 @@ describe("常量对齐", () => {
     );
     const { warnings } = loadConfig({ configPath: path });
     expect(warnings.join("\n")).not.toContain("$schema");
-  });
-});
-
-describe("presentation.engine 解析（ADR-0026）", () => {
-  test("null / 空白 ⇒ null（恒等直通）", () => {
-    expect(resolvePresentationEnginePath(null, "/etc/pi/PiAgent.jsonc")).toBeNull();
-    expect(resolvePresentationEnginePath("   ", "/etc/pi/PiAgent.jsonc")).toBeNull();
-  });
-
-  test("\"builtin\" ⇒ 制品内引擎（<pkg>/presentation/engine-zh.js）", () => {
-    const resolved = resolvePresentationEnginePath(BUILTIN_ENGINE_SENTINEL, "/etc/pi/PiAgent.jsonc");
-    expect(resolved).toBe(builtinPresentationEnginePath());
-    expect(resolved?.endsWith(join("presentation", "engine-zh.js"))).toBe(true);
-  });
-
-  test("相对路径按**配置文件所在目录**解析（不是 cwd）", () => {
-    const configPath = join(tempDir(), "nested", "PiAgent.jsonc");
-    expect(resolvePresentationEnginePath("engines/zh.mjs", configPath)).toBe(
-      join(dirname(configPath), "engines", "zh.mjs"),
-    );
-  });
-
-  test("绝对路径原样透传", () => {
-    const absolute = join(tempDir(), "zh.mjs");
-    expect(resolvePresentationEnginePath(absolute, "/etc/pi/PiAgent.jsonc")).toBe(absolute);
   });
 });
 
@@ -833,19 +900,14 @@ describe("configSnapshot 家目录归一化（ADR-0027）", () => {
     expect(configSnapshot(config).path).toBe(path);
   });
 
-  test("给 home：path 与绝对路径值折叠成 ~/...（POSIX 分隔符）", () => {
+  test("给 home：path 折叠成 ~/...（POSIX 分隔符）", () => {
     const home = tempDir();
     const path = join(home, ".PiAgent", "PiAgent.jsonc");
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(
-      path,
-      `{"version":1,"reviewer":{"apiKey":"sk-x"},"presentation":{"engine":${JSON.stringify(join(home, "bin", "zh.mjs"))}}}`,
-      "utf8",
-    );
+    writeFileSync(path, `{"version":1,"reviewer":{"apiKey":"sk-x"}}`, "utf8");
     const { config } = loadConfig({ configPath: path });
     const snapshot = configSnapshot(config, { home });
     expect(snapshot.path).toBe("~/.PiAgent/PiAgent.jsonc");
-    expect(snapshot.values["presentation.engine"]).toBe("~/bin/zh.mjs");
     // 秘密面纪律不变
     expect(snapshot.secret).toEqual({ "reviewer.apiKey": "set" });
     expect(JSON.stringify(snapshot)).not.toContain("sk-x");
@@ -981,25 +1043,21 @@ describe("mcp 配置块（ADR-0037）", () => {
     ).toThrowError(/reviewer\.stripModelPrefix must be true or false/);
   });
 
-  test("reviewer.modelFallback：缺省 off；只接受枚举值；非法值 fail fast（不静默取缺省）", () => {
+  test("reviewer.modelFallback（ADR-0093 阶段 1）：键仍被识别但恒 off，装载期只告警", () => {
     expect(
       loadConfig({ configPath: writeConfig(minimalConfig()) }).config.reviewer.modelFallback,
     ).toBe("off");
-    const on = loadConfig({
-      configPath: writeConfig(
-        `{"version":1,"reviewer":{"apiKey":"sk-x","modelFallback":"on-model-not-found"}}`,
-      ),
-    });
-    expect(on.config.reviewer.modelFallback).toBe("on-model-not-found");
-    expect(configSnapshot(on.config).values["reviewer.modelFallback"]).toBe("on-model-not-found");
-    for (const bad of ["true", "ON-MODEL-NOT-FOUND", "on", ""]) {
-      expect(() =>
-        loadConfig({
-          configPath: writeConfig(
-            `{"version":1,"reviewer":{"apiKey":"sk-x","modelFallback":${JSON.stringify(bad)}}}`,
-          ),
-        }),
-      ).toThrowError(/reviewer\.modelFallback must be one of off, on-model-not-found/);
+    for (const value of ["on-model-not-found", "true", "", "garbage"]) {
+      const loaded = loadConfig({
+        configPath: writeConfig(
+          `{"version":1,"reviewer":{"apiKey":"sk-x","modelFallback":${JSON.stringify(value)}}}`,
+        ),
+      });
+      expect(loaded.config.reviewer.modelFallback).toBe("off");
+      expect(configSnapshot(loaded.config).values["reviewer.modelFallback"]).toBe("off");
+      expect(
+        loaded.warnings.some((warning) => warning.includes("reviewer.modelFallback 已废弃")),
+      ).toBe(true);
     }
   });
 
@@ -1146,5 +1204,52 @@ describe("mcp 配置块（ADR-0037）", () => {
   test("内置模板里 mcp 整块是注释：解析结果仍是 null", () => {
     const { config } = loadConfig({ configPath: writeConfig(DEFAULT_CONFIG_TEMPLATE) });
     expect(config.mcp).toBeNull();
+  });
+});
+
+describe("loadConfig：limits.coverage.repair（F-01b）", () => {
+  test("缺省关闭，上限为保守值", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.coverage.repair).toEqual({
+      enabled: false,
+      maxRequests: 8,
+      maxChars: 24_000,
+      maxHunksPerRequest: 6,
+    });
+    expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(false);
+  });
+
+  test("可显式开启并覆盖上限", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"coverage":{"repair":{"enabled":true,"maxRequests":2,"maxChars":5000,"maxHunksPerRequest":3}}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.coverage.repair).toEqual({
+      enabled: true,
+      maxRequests: 2,
+      maxChars: 5_000,
+      maxHunksPerRequest: 3,
+    });
+    expect(config.overridden).toContain("limits.coverage.repair");
+  });
+
+  test("越界 fail fast", () => {
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"coverage":{"repair":{"maxRequests":65}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.coverage\.repair\.maxRequests/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"coverage":{"repair":{"maxHunksPerRequest":0}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.coverage\.repair\.maxHunksPerRequest/);
   });
 });

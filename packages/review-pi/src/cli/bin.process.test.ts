@@ -301,6 +301,8 @@ function minimalConfigText(options: RunBinOptions): string {
     {
       version: 1,
       reviewer,
+      // ADR-0093 阶段 1：model.default 是检视模型唯一来源，配置必须显式给出
+      model: { default: REVIEW_MODEL_ID },
       // 进程面用例的哨兵候选指向 diff 之外的文件（sample.txt / README.md），
       // 与本开关无关；显式关闭以保留既有输出断言。默认开启行为由 run 层
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
@@ -442,14 +444,19 @@ function oneFindingCorpus(): FakeReply[] {
   const candidate = {
     id: "F100",
     severity: "P2",
-    category: "correctness",
+    category: "可靠性",
     file: "sample.txt",
     line: 1,
-    title: "Sentinel finding title",
-    description: "Sentinel finding description",
+    title: "哨兵意见标题",
+    description: "哨兵意见描述。",
     evidence: ["sample.txt:1"],
     rule: "sentinel-rule",
     confidence: 0.5,
+    tips: {
+      review: "[缺陷类型] 哨兵意见。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
   };
   return [
     { text: "ok", usage: ZERO },
@@ -461,8 +468,7 @@ function oneFindingCorpus(): FakeReply[] {
       text: JSON.stringify({ verdicts: [{ id: "F100", pass: true, reason: "stub verdict: evidence holds" }], complete: true }),
       usage: ZERO,
     },
-    // ADR-0065：业务关闭的 run 也会在收尾做一次片级语义生成产中文 tips。
-    { text: payloadReplyForSentinelFinding(), usage: ZERO },
+    // ADR-0090：tips 语义随候选产出，业务关闭不再有收尾语义生成调用。
   ];
 }
 
@@ -493,14 +499,19 @@ function oneFindingCorpusForReport(): FakeReply[] {
   const candidate = {
     id: "F100",
     severity: "P2",
-    category: "correctness",
+    category: "可靠性",
     file: "README.md",
     line: 1,
-    title: "Sentinel finding title",
-    description: "Sentinel finding description",
+    title: "哨兵意见标题",
+    description: "哨兵意见描述。",
     evidence: ["README.md:1"],
     rule: "sentinel-rule",
     confidence: 0.5,
+    tips: {
+      review: "[缺陷类型] 哨兵意见。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
   };
   return [
     { text: "ok", usage: ZERO },
@@ -626,7 +637,7 @@ test(
       expect(outcome.findings[0]).toMatchObject({
         id: "F100",
         severity: "P2",
-        title: "Sentinel finding title",
+        title: "哨兵意见标题",
         file: "sample.txt",
       });
       // 审计与运行记录落盘（audit 文件名与 runId 同源）
@@ -643,16 +654,12 @@ test(
       expect(timelineLines.some((line) => line.kind === "request" && line.site === "main")).toBe(
         true,
       );
-      // 收尾阶段（tips / 总结）续写同一次 run：runId 已确定，写进行里
-      expect(
-        timelineLines.some(
-          (line) => line.kind === "request" && line.runId === outcome.runId,
-        ),
-      ).toBe(true);
+      // ADR-0090：业务关闭的 run 不再有收尾一次性调用；timeline 只有六回合主请求
+      expect(timelineLines.every((line) => line.runId === null)).toBe(true);
 
-      // 传输层：六回合检视 + 一次业务关闭下的 tips 语义生成；全部带哨兵 Authorization 头
+      // 传输层：六回合检视（ADR-0090：业务关闭不再有收尾语义生成）；全部带哨兵 Authorization 头
       const requests = stub.requests();
-      expect(requests).toHaveLength(7);
+      expect(requests).toHaveLength(6);
       for (const request of requests) {
         expect(request.method).toBe("POST");
         expect(request.url).toBe("/v1/chat/completions");
@@ -712,7 +719,7 @@ test(
       );
 
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain("review turn failed");
+      expect(run.stderr).toContain("检视回合失败");
       // 失败现场一行人读摘要（同时被 review-pi.log 镜像）
       expect(run.stderr).toContain("request-timeline:");
 
@@ -811,7 +818,7 @@ test(
       expect(run.status).toBe(0);
       const taskDir = path.join(run.home, ".PiAgent", "tasks", "home-task");
       expect(existsSync(path.join(taskDir, "runs", "run.json"))).toBe(true);
-      expect(existsSync(path.join(taskDir, "runs", "reviews_en.json"))).toBe(true);
+      expect(existsSync(path.join(taskDir, "runs", "reviews_all.json"))).toBe(true);
       expect(readdirSync(path.join(taskDir, "audit"))).toHaveLength(1);
       // 参数回显报的是生效的 tasks 根（并标注「缺省」来源）+ 任务 id 本身
       expect(run.stderr).toContain(path.join(run.home, ".PiAgent", "tasks"));
@@ -876,9 +883,9 @@ test(
       expect(outcome).toMatchObject({ ok: true, caseId: "MR-1234" });
       expect(outcome.findings).toHaveLength(1);
       // 产物落在 <tasks 根>/<taskId>/runs/ 下，路径不因输入是 JSON 而变化
-      expect(existsSync(path.join(outDir, CLI_TASK_ID, "runs", "reviews_en.json"))).toBe(true);
+      expect(existsSync(path.join(outDir, CLI_TASK_ID, "runs", "reviews_all.json"))).toBe(true);
       // taskId 与 caseId 是两个维度：caseId 来自 MR 文件名，taskId 来自 --taskId
-      expect(path.join(outDir, CLI_TASK_ID, "runs", "reviews_en.json")).not.toContain("MR-1234");
+      expect(path.join(outDir, CLI_TASK_ID, "runs", "reviews_all.json")).not.toContain("MR-1234");
       expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
     } finally {
       await stub.close();
@@ -974,6 +981,7 @@ test(
         configText: JSON.stringify({
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
           limits: { loop: { maxRounds: 1 } },
         }),
       });
@@ -1000,6 +1008,8 @@ test(
       { text: "ok", usage: ZERO },
       { text: "ok", usage: ZERO },
       { text: "not a JSON reply at all", usage: ZERO },
+      { text: "still not a JSON reply", usage: ZERO },
+      { text: "short repair also not JSON", usage: ZERO },
       { text: '{"verdicts":[],"complete":true}', usage: ZERO },
     ]);
     try {
@@ -1056,6 +1066,7 @@ test(
         `${JSON.stringify({
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
         })}\n`,
         "utf8",
       );
@@ -1191,8 +1202,8 @@ test(
       expect(outcome.findings[0]).toMatchObject({
         id: "F100",
         severity: "P2",
-        title: "Sentinel finding title",
-        description: "Sentinel finding description",
+        title: "哨兵意见标题",
+        description: "哨兵意见描述。",
         file: "sample.txt",
         line: 1,
       });
@@ -1204,10 +1215,10 @@ test(
       const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
         findings: { title: string }[];
       };
-      expect(audit.findings[0]?.title).toBe("Sentinel finding title");
-      // 请求面：六回合检视 + 一次业务关闭下的 tips 语义生成（不是逐字段翻译）
-      expect(stub.requests()).toHaveLength(7);
-      expect(countOneShotGatewayCalls(stub)).toBe(1);
+      expect(audit.findings[0]?.title).toBe("哨兵意见标题");
+      // 请求面：六回合检视（ADR-0090：tips 随候选产出，零额外调用）
+      expect(stub.requests()).toHaveLength(6);
+      expect(countOneShotGatewayCalls(stub)).toBe(0);
       // 中文 tips 仍照产（统一生成唯一真源）
       expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(true);
       expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
@@ -1222,7 +1233,7 @@ test(
 // 中文 tips 由片级统一生成产出（业务开 / 关同一条路径），与 en 同目录。
 // 路径基线：<out>/runs/（ADR-0032：无 mr/<caseId>/rep-N 层）
 
-/** 本次 run 的产物目录（reviews_en.json / reviews_tips_zh.json 同层，ADR-0032 / ADR-0033） */
+/** 本次 run 的产物目录（reviews_all.json / reviews_tips_zh.json 同层，ADR-0032 / ADR-0033） */
 function cliRunsDir(outDir: string): string {
   return path.join(outDir, CLI_TASK_ID, "runs");
 }
@@ -1256,7 +1267,7 @@ test(
 
       expect(run.status).toBe(0);
       const runsDir = cliRunsDir(outDir);
-      expect(existsSync(path.join(runsDir, "reviews_en.json"))).toBe(true);
+      expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
       // ADR-0022：zh 文件停产——中文交付物只有 tips
       expect(existsSync(path.join(runsDir, "reviews_zh.json"))).toBe(false);
 
@@ -1269,14 +1280,14 @@ test(
       expect(outcome.findings[0]).toMatchObject({
         id: "F100",
         severity: "P2",
-        title: "Sentinel finding title",
-        description: "Sentinel finding description",
+        title: "哨兵意见标题",
+        description: "哨兵意见描述。",
         file: "sample.txt",
         line: 1,
       });
-      // 六回合检视 + 一次片级语义生成（业务关闭的统一 tips 兜底）
-      expect(stub.requests()).toHaveLength(7);
-      expect(countOneShotGatewayCalls(stub)).toBe(1);
+      // 六回合检视（ADR-0090：tips 随候选产出，业务关闭零额外调用）
+      expect(stub.requests()).toHaveLength(6);
+      expect(countOneShotGatewayCalls(stub)).toBe(0);
       // 分组意见（ADR-0017 / ADR-0065）：12 键统一形态，业务关闭也照产
       const tipsPath = path.join(runsDir, "reviews_tips_zh.json");
       expect(existsSync(tipsPath)).toBe(true);
@@ -1285,10 +1296,10 @@ test(
       const firstTip = (tips as { reviewTips: Record<string, unknown>[] }[])[0]?.reviewTips[0];
       expect(firstTip).toMatchObject({
         id: "F100",
-        review: "[可靠性] 测试桩意见。影响评估：仅测试。",
-        suggestion: "[重构思路] 无。代码示例：```无```",
+        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
+        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
         category: "可靠性",
-        subcategory: "测试桩",
+        subcategory: "哨兵",
         severity: "Minor",
         level: "Minor",
         ruleId: "",
@@ -1326,7 +1337,7 @@ test("中文产物：未配置引擎也产 tips（ADR-0065 业务关闭统一生
 
     expect(run.status).toBe(0);
     const runsDir = cliRunsDir(outDir);
-    expect(existsSync(path.join(runsDir, "reviews_en.json"))).toBe(true);
+    expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
     expect(existsSync(path.join(runsDir, "reviews_zh.json"))).toBe(false);
     expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(true);
     // 本次 run 无陈旧 zh / tips ⇒ 无「已清除陈旧」噪声
@@ -1356,7 +1367,7 @@ test("中文产物：陈旧 zh + tips → zh 被清除、tips 被本次统一生
     expect(existsSync(stalePath)).toBe(false);
     expect(existsSync(staleTipsPath)).toBe(true);
     expect(readFileSync(staleTipsPath, "utf8")).not.toContain("stale");
-    expect(existsSync(path.join(runsDir, "reviews_en.json"))).toBe(true);
+    expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
     // cwd 里上次留下的副本被本次结果覆盖（「有就是本次的」）
     expect(existsSync(path.join(run.cwd, "review-result.json"))).toBe(true);
     expect(readFileSync(path.join(run.cwd, "review-result.json"), "utf8")).not.toContain("stale");
@@ -1367,9 +1378,9 @@ test("中文产物：陈旧 zh + tips → zh 被清除、tips 被本次统一生
 }, 180_000);
 
 test(
-  "分组意见：语义生成失败 → 只有 tips 缺席（stdout 恒英文、exit 0、stderr 说明），弱耦合",
+  "分组意见（ADR-0090）：tips 直接取自候选，六回复即齐（无收尾语义生成调用）",
   async () => {
-    // 只有六回合检视回复：收尾的 tips 语义生成拿不到回复 ⇒ 500 ⇒ 失败路径
+    // 只有六回合检视回复：tips 语义随候选产出，无需第七次调用
     const stub = await startLoopbackStub(oneFindingCorpus().slice(0, 6));
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
@@ -1378,15 +1389,10 @@ test(
       expect(run.status).toBe(0);
       const runsDir = cliRunsDir(outDir);
       expect(existsSync(path.join(runsDir, "reviews_zh.json"))).toBe(false);
-      expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(false);
-      // cwd 副本同理不产（使「有就是本次的」成立）
-      expect(existsSync(path.join(run.cwd, "reviews_tips_zh.json"))).toBe(false);
-      expect(existsSync(path.join(run.cwd, "review-result.json"))).toBe(false);
-      expect(run.stderr).toContain("中文 tips 语义生成失败");
-      expect(run.stderr).toContain("本次不产分组意见");
-      // stdout 仍是英文源档（tips 坏不拖累 stdout 与 en）
+      // tips 照产（弱耦合：不再依赖任何收尾模型调用）
+      expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(true);
       const outcome = JSON.parse(run.stdout) as { findings: { title: string }[] };
-      expect(outcome.findings[0]?.title).toBe("Sentinel finding title");
+      expect(outcome.findings[0]?.title).toBe("哨兵意见标题");
     } finally {
       await stub.close();
     }
@@ -2027,7 +2033,7 @@ test(
       );
       expect(run.stderr).not.toContain("\r");
       // 进度只报计数与摘要：结果全文（findings 文本 / 工具结果）不落地 stderr
-      expect(run.stderr).not.toContain("Sentinel finding description");
+      expect(run.stderr).not.toContain("哨兵意见描述");
       expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
     } finally {
       await stub.close();
@@ -2267,6 +2273,7 @@ test(
         {
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
           limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
         },
         null,
@@ -2301,7 +2308,21 @@ test(
       expect(run.stderr).toContain("review-pi: 分片检视 2 片（单片上限 10000 字符）");
       expect(run.stderr).toContain("[s1/2] ▶ phase 1/6 Change Understanding (round 1)");
       expect(run.stderr).toContain("[s2/2] ▶ phase 1/6 Change Understanding (round 1)");
+      expect(run.stderr).toContain("review-pi: 覆盖账本 candidate");
       expect(run.stderr).not.toContain("\r");
+
+      // ADR-0084：分片账本的 stages 百分比之和不超过 100%（auditMs 不再与
+      // 片间报文重叠）；7 行阶段恒定存在。
+      const stageLines = run.stderr
+        .split("\n")
+        .filter((line) => line.startsWith("[time] 阶段 | "));
+      expect(stageLines).toHaveLength(7);
+      const stagePct = stageLines.reduce((sum, line) => {
+        const match = /\(([0-9]+\.[0-9])%\)$/.exec(line);
+        return sum + (match === null ? 0 : Number(match[1]));
+      }, 0);
+      // 浮点求和会把 100.1 抬成 100.1000000000000x，放 1e-9 的表示误差。
+      expect(stagePct).toBeLessThanOrEqual(100.1 + 1e-9);
 
       // run.json：聚合记录带 shards[]，每片转录文件存在
       const runsDir = cliRunsDir(outDir);
@@ -2488,8 +2509,38 @@ test(
   async () => {
     const stub = await startLoopbackStub([
       ...oneFindingCorpusForReport(),
-      { text: payloadReplyForSentinelFinding(), usage: ZERO_USAGE_REPLY },
-      { text: "# 检视总结\n\n测试桩总结。", usage: ZERO_USAGE_REPLY },
+      {
+        // 结构完整的规范总结。注意：本用例的权威 metrics 由实时 run 决定，
+        // 这里的三行「—」通常过不了内容校验 → 回落确定性模板；两种形态都含
+        // 四节结构，本用例只关心 MCP 调用顺序与总结非空。
+        text: [
+          "## 检视总览",
+          "",
+          "| 维度 | 统计 |",
+          "|------|------|",
+          "| 变更规模 | — |",
+          "| 预算使用 | — |",
+          "| 资源加载 | — |",
+          "",
+          "### 意见分布",
+          "",
+          "| severity | 数量 | 涉及文件 |",
+          "|----------|------|---------|",
+          "| fatal | 0 | — |",
+          "| major | 0 | — |",
+          "| minor | 1 | README.md |",
+          "| suggestion | 0 | — |",
+          "",
+          "### 高优先级意见速览",
+          "",
+          "无。",
+          "",
+          "### 星级评价",
+          "",
+          "⭐⭐⭐ — 0 条 fatal，0 条 major，仅 minor / suggestion",
+        ].join("\n"),
+        usage: ZERO_USAGE_REPLY,
+      },
     ]);
     const mcp = await startMcpStub();
     try {
@@ -2529,6 +2580,8 @@ test(
       expect(tips).toHaveLength(1);
       expect(tips[0]).toMatchObject({
         code: "Sample repository for Zone B tests.", // CLI 按 --repo 抽的 README.md:1
+        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
+        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
         category: "可靠性",
         level: "Minor", // severity P2 → Minor（Q18 四档映射）
         ruleId: null, // id 无 RULE-CHECK@ 前缀 = 非规则会话产出
@@ -2541,7 +2594,7 @@ test(
         reviewTips: [],
       });
       expect(business[3]?.args).toMatchObject({ taskId: CLI_TASK_ID });
-      expect(String(business[3]?.args.markdownContent)).toContain("# 检视总结");
+      expect(String(business[3]?.args.markdownContent)).toContain("## 检视总览");
       expect(business[4]?.args).toEqual({ taskId: CLI_TASK_ID });
 
       // 业务调用留痕（mcp.json）：与 session 转录同目录，四个 tool 的输入 /
@@ -2594,8 +2647,8 @@ test(
       expect(run.stderr).toContain("MCP 固定等待 30ms（mrReviewResult → saveReviewSummary）");
       expect(run.stderr).toContain("MCP 固定等待 30ms（saveReviewSummary → endTask）");
 
-      // 一次性模型调用走同一网关（非流式）：报文 + 总结各一条
-      expect(countOneShotGatewayCalls(stub)).toBe(2);
+      // 一次性模型调用走同一网关（非流式）：仅收尾总结一条（ADR-0090 报文零调用）
+      expect(countOneShotGatewayCalls(stub)).toBe(1);
 
       // 统一 tips（ADR-0045）：无 engine 也产出 reviews_tips_zh.json（12 键，
       // 与 mrReviewResult 同一份生成）；cwd 副本 review-result.json 逐字节相同
@@ -2611,10 +2664,10 @@ test(
       expect(tip).toMatchObject({
         id: "F100", // 单遍路径不重编号
         code: "Sample repository for Zone B tests.",
-        review: "[可靠性] 测试桩意见。影响评估：仅测试。",
-        suggestion: "[重构思路] 无。代码示例：```无```",
+        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
+        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
         category: "可靠性",
-        subcategory: "测试桩",
+        subcategory: "哨兵",
         severity: "Minor", // P2 → Minor（ADR-0052 四档，与 level 同值）
         level: "Minor", // P2 → 四档（Q18）
         ruleId: "",
@@ -2650,12 +2703,12 @@ test(
         tipsFilter?: unknown;
         severityFilter?: unknown;
       };
-      expect(audit.tipsFilter).toEqual({ minConfidence: 0.5, droppedTips: 0 });
+      expect(audit.tipsFilter).toEqual({ minConfidence: 0.3, droppedTips: 0 });
       expect(audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
       const record = JSON.parse(
         readFileSync(path.join(outDir, CLI_TASK_ID, "runs", "run.json"), "utf8"),
       ) as { baseline: { audit: { tipsFilter?: unknown; severityFilter?: unknown } } };
-      expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0.5, droppedTips: 0 });
+      expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0.3, droppedTips: 0 });
       expect(record.baseline.audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
 
       expectNoKeyLeak([
@@ -2671,7 +2724,7 @@ test(
 );
 
 test(
-  "ADR-0078：全部变更文件被预过滤剔除 → 跳过检视（一次空意见 + 固定总结），exit 0",
+  "ADR-0078：全部变更文件被预过滤剔除 → 跳过检视（一次空意见 + 统一四节总结），exit 0",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
     const mcp = await startMcpStub();
@@ -2679,12 +2732,12 @@ test(
       const outDir = makeTempDir("review-pi-cli-out-");
       const mrFile = writeMr(
         [
-          "diff --git a/src/test/java/FooTest.java b/src/test/java/FooTest.java",
-          "--- a/src/test/java/FooTest.java",
-          "+++ b/src/test/java/FooTest.java",
+          "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml",
+          "--- a/pnpm-lock.yaml",
+          "+++ b/pnpm-lock.yaml",
           "@@ -1 +1 @@",
-          "-class FooTest {}",
-          "+class FooTest { }",
+          "-lockfileVersion: 9.0",
+          "+lockfileVersion: 9.1",
         ].join("\n"),
       );
 
@@ -2704,10 +2757,16 @@ test(
       ]);
       expect(business[1]?.args).toEqual({
         taskId: CLI_TASK_ID,
-        filePath: "src/test/java/FooTest.java",
+        filePath: "pnpm-lock.yaml",
         reviewTips: [],
       });
-      expect(business[2]?.args.markdownContent).toContain("无可检视文件");
+      // ADR-0103：无可检视文件也发四节结构，但不谎报「未发现缺陷」
+      const skipMarkdown = String(business[2]?.args.markdownContent);
+      expect(skipMarkdown).toContain("## 检视总览");
+      expect(skipMarkdown).toContain("无可检视文件，跳过检视。");
+      expect(skipMarkdown).not.toContain("未发现缺陷");
+      expect(skipMarkdown).toContain("—（未检视任何文件，不作星级评价）");
+      expect(skipMarkdown).not.toContain("### 高优先级意见速览");
       expect(run.stderr).toContain("跳过检视");
       expect(stub.requests()).toHaveLength(0);
 
@@ -2754,6 +2813,7 @@ test(
         configText: JSON.stringify({
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
           limits: { findingScope: { enabled: false }, mrFilter: { excludeGlobs: ["**/*.md"] } },
           mcp: {
             servers: {
@@ -2807,7 +2867,7 @@ test(
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
       const keep = "src/main/java/Keep.java";
-      const drop = "src/test/java/DropTest.java";
+      const drop = "pnpm-lock.yaml";
       const mrFile = writeMr(
         [
           `diff --git a/${keep} b/${keep}`,
@@ -2820,8 +2880,8 @@ test(
           `--- a/${drop}`,
           `+++ b/${drop}`,
           "@@ -1 +1 @@",
-          "-class DropTest {}",
-          "+class DropTest { }",
+          "-lockfileVersion: 9.0",
+          "+lockfileVersion: 9.1",
         ].join("\n"),
       );
 
@@ -2839,7 +2899,7 @@ test(
         "saveReviewSummary",
         "endTask",
       ]);
-      // 每个变更文件恰好一条：先片级（被检视的 Keep），再收尾补报（被过滤的 DropTest）
+      // 每个变更文件恰好一条：先片级（被检视的 Keep），再收尾补报（被过滤的 lockfile）
       expect(business.filter((call) => call.name === "mrReviewResult").map((call) => call.args.filePath)).toEqual([
         keep,
         drop,
@@ -2857,7 +2917,7 @@ test(
 );
 
 test(
-  "报文生成失败后按条数二分重试：两批都成功 → 两个文件都上报（ADR-0058）",
+  "报文组装（ADR-0090）：确定性投影零模型调用，两文件各自上报 + tips 同源",
   async () => {
     const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
     const alpha = "src/main/java/com/example/Alpha.java";
@@ -2865,14 +2925,19 @@ test(
     const candidates = [alpha, beta].map((file, index) => ({
       id: `F10${String(index)}`,
       severity: "P2",
-      category: "correctness",
+      category: "可靠性",
       file,
       line: 3,
-      title: `Sentinel finding in ${file}`,
-      description: "Sentinel finding description",
+      title: `${file} 中的哨兵意见`,
+      description: "哨兵意见描述。",
       evidence: [`${file}:3`],
       rule: "sentinel-rule",
       confidence: 0.5,
+      tips: {
+        review: "[缺陷类型] 哨兵意见。影响评估：仅测试。",
+        suggestion: "[重构思路] 无。代码示例：```无```",
+        subcategory: "哨兵",
+      },
     }));
     const stub = await startLoopbackStub([
       ...oneFindingCorpusForReport().map((reply, index) =>
@@ -2893,10 +2958,6 @@ test(
                 usage: ZERO,
               },
       ),
-      // 全量报文：非法 JSON（非重试类失败）→ 触发二分
-      { text: "这不是 JSON", usage: ZERO },
-      { text: payloadReplyForFinding("F100"), usage: ZERO },
-      { text: payloadReplyForFinding("F101"), usage: ZERO },
       { text: "# 检视总结", usage: ZERO },
     ]);
     const mcp = await startMcpStub();
@@ -2910,14 +2971,8 @@ test(
       });
 
       expect(run.status).toBe(0);
-      // 拆分留痕：两批都成功，两个文件各自上报（按文件粒度不变）
-      expect(run.stderr).toContain(
-        "MCP mrReviewResult 报文生成失败，已拆分为 2 批重试（2 批成功）",
-      );
       expect(run.stderr).toContain("MCP mrReviewResult 已上报 2 文件 / 2 条意见");
       expect(run.stderr).not.toContain("跳过本片有意见文件");
-      // ADR-0057：两条都成功上报，总结不再报「未上报」
-      expect(run.stderr).not.toContain("未上报");
 
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
@@ -2938,7 +2993,7 @@ test(
       expect((business[1]?.args.reviewTips as unknown[]).length).toBe(1);
       expect((business[2]?.args.reviewTips as unknown[]).length).toBe(1);
 
-      // 中文 tips 同源：两个文件组都落盘（统一生成，不是引擎回落）
+      // 中文 tips 同源：两个文件组都落盘（直接取自候选 tips）
       const tipsPath = path.join(cliRunsDir(outDir), "reviews_tips_zh.json");
       const tipsDoc = JSON.parse(readFileSync(tipsPath, "utf8")) as {
         filePath: string;
@@ -2950,8 +3005,8 @@ test(
         "F101",
       ]);
 
-      // 一次性调用：失败的全量 1 + 两个半批 2 + 总结 1
-      expect(countOneShotGatewayCalls(stub)).toBe(4);
+      // 一次性调用（ADR-0090）：仅收尾总结 1 次，报文零模型调用
+      expect(countOneShotGatewayCalls(stub)).toBe(1);
     } finally {
       await stub.close();
       await mcp.close();
@@ -2980,9 +3035,9 @@ test(
       expect(run.status).toBe(0);
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business).toEqual([]);
-      // 事件通道照常；业务 tool 全关，但本地统一 tips 仍会做一次语义生成（ADR-0065）
+      // 事件通道照常；业务 tool 全关，tips 直接取自候选（ADR-0090 零额外调用）
       expect(mcp.toolCalls().some((call) => call.name === "report_events")).toBe(true);
-      expect(countOneShotGatewayCalls(stub)).toBe(1);
+      expect(countOneShotGatewayCalls(stub)).toBe(0);
       expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(true);
       expect(run.stderr).not.toContain("mrReviewResult");
       expect(run.stderr).not.toContain("saveReviewSummary");
@@ -2999,7 +3054,6 @@ test(
   async () => {
     const stub = await startLoopbackStub([
       ...oneFindingCorpusForReport(),
-      { text: payloadReplyForSentinelFinding(), usage: ZERO_USAGE_REPLY },
       { text: "# 检视总结", usage: ZERO_USAGE_REPLY },
     ]);
     const mcp = await startMcpStub(["startTask"]);
@@ -3072,14 +3126,19 @@ function shardCorpusWithFinding(id: string, file: string): FakeReply[] {
   const candidate = {
     id,
     severity: "P2",
-    category: "correctness",
+    category: "可靠性",
     file,
     line: 3,
-    title: `Sentinel finding in ${file}`,
-    description: "Sentinel finding description",
+    title: `${file} 中的哨兵意见`,
+    description: "哨兵意见描述。",
     evidence: [`${file}:3`],
     rule: "sentinel-rule",
     confidence: 0.5,
+    tips: {
+      review: "[缺陷类型] 哨兵意见。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
   };
   return [
     { text: "ok", usage: ZERO },
@@ -3098,14 +3157,12 @@ const ALPHA = "src/main/java/com/example/Alpha.java";
 const BETA = "src/main/java/com/example/Beta.java";
 
 test(
-  "统一 tips 尽力而为（Q26b）：s02 生成失败 → tips 只含 s01 文件组，mrReviewResult 覆盖两片（s02 补空包，ADR-0061）",
+  "统一 tips（Q26b / ADR-0090）：两片候选各带 tips → 两组都落盘，mrReviewResult 覆盖两片",
   async () => {
-    // 片间串行 await：语料顺序 = s01 六相位 → s01 报文 → s02 六相位 → s02 报文（垃圾）→ 总结
+    // 片间串行 await：语料顺序 = s01 六相位 → s02 六相位 → 总结
     const stub = await startLoopbackStub([
       ...shardCorpusWithFinding("F100", ALPHA),
-      { text: payloadReplyForSentinelFinding(), usage: ZERO_USAGE_REPLY },
       ...shardCorpusWithFinding("F100", BETA),
-      { text: "这不是 JSON", usage: ZERO_USAGE_REPLY },
       { text: "# 检视总结", usage: ZERO_USAGE_REPLY },
     ]);
     const mcp = await startMcpStub();
@@ -3116,6 +3173,7 @@ test(
         {
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
           limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
@@ -3124,7 +3182,8 @@ test(
         },
         null,
         2,
-      )}\n`;
+      )}
+`;
       const run = await runBin(
         [
           "review",
@@ -3141,44 +3200,25 @@ test(
       );
 
       expect(run.status).toBe(0);
-      // ADR-0061：每文件必报——s01（Alpha）带意见，s02（Beta）生成失败也补空列表
+      // ADR-0061：每文件必报——两片各带意见
       const reportedCalls = mcp
         .toolCalls()
         .filter((call) => call.name === "mrReviewResult");
       expect(reportedCalls.map((call) => call.args.filePath)).toEqual([ALPHA, BETA]);
       expect((reportedCalls[0]?.args.reviewTips as unknown[]).length).toBe(1);
-      expect(reportedCalls[1]?.args.reviewTips).toEqual([]);
-      // s02 生成失败留痕（有意见文件改报空列表，覆盖率优先）
-      expect(run.stderr).toContain("有意见文件改报空列表");
-      // ADR-0057：总结只覆盖已上报的 s01 意见，s02 那条平台没收到、不进总结
-      expect(run.stderr).toContain("检视总结只覆盖已上报的 1 条意见（1 条未上报，未计入）");
-      // 直接看总结请求体：tips / findings 只含 Alpha，Beta 仅作为「已上报文件
-      // （空 tips）」出现，它的 finding 不进总结
-      const oneShotBodies = stub
-        .requests()
-        .filter(
-          (record) =>
-            record.method === "POST" &&
-            record.url === "/v1/chat/completions" &&
-            (record.body as { stream?: boolean } | undefined)?.stream === false,
-        )
-        .map((record) => JSON.stringify(record.body));
-      const summaryBody = oneShotBodies[oneShotBodies.length - 1] ?? "";
-      expect(summaryBody).toContain(ALPHA);
-      expect(summaryBody).not.toContain(`Sentinel finding in ${BETA}`);
-      // 逐条原因：该片每条 finding 都带「片级语义生成失败」原文，而不是只留一行
-      expect(run.stderr).toContain("tips 缺席该条：片级语义生成失败");
+      expect((reportedCalls[1]?.args.reviewTips as unknown[]).length).toBe(1);
 
-      // tips：尽力而为——只有 Alpha 组；聚合重编号后 id = F001
+      // tips：两组都产（直接取自候选 tips，聚合重编号后 id = F001）
       const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json");
       expect(existsSync(tipsPath)).toBe(true);
       const tipsDoc = JSON.parse(readFileSync(tipsPath, "utf8")) as {
         filePath: string;
         reviewTips: { id: string; code: string }[];
       }[];
-      expect(tipsDoc.map((group) => group.filePath)).toEqual([ALPHA]);
+      expect(tipsDoc.map((group) => group.filePath)).toEqual([ALPHA, BETA]);
       expect(tipsDoc[0]?.reviewTips[0]?.id).toBe("F001");
       expect(tipsDoc[0]?.reviewTips[0]?.code).toBe("public class Alpha {");
+      expect(tipsDoc[1]?.reviewTips[0]?.code).toBe("public class Beta {");
     } finally {
       await stub.close();
       await mcp.close();
@@ -3188,70 +3228,7 @@ test(
 );
 
 test(
-  "统一 tips 全灭（ADR-0065）：不回落引擎、本次不产分组意见、清陈旧，检视照常 exit 0",
-  async () => {
-    const stub = await startLoopbackStub([
-      ...oneFindingCorpusForReport(),
-      { text: "这不是 JSON", usage: ZERO_USAGE_REPLY }, // 报文生成失败 → 全灭
-      { text: "# 检视总结", usage: ZERO_USAGE_REPLY },
-    ]);
-    const mcp = await startMcpStub();
-    try {
-      const cwd = makeTempDir("review-pi-cli-cwd-");
-      const outDir = makeTempDir("review-pi-cli-out-");
-      // 预置陈旧 tips（本次不产时必须清掉，否则读者分不清是不是本次的）
-      const runsDir = path.join(outDir, CLI_TASK_ID, "runs");
-      mkdirSync(runsDir, { recursive: true });
-      writeFileSync(path.join(runsDir, "reviews_tips_zh.json"), '{"stale":true}', "utf8");
-      writeFileSync(path.join(cwd, "review-result.json"), '{"stale":true}', "utf8");
-
-      const run = await runCliReview(
-        outDir,
-        writeMr(goldenFixture("vul4j-1.diff")),
-        {
-          gatewayBaseUrl: stub.baseUrl,
-          mcpServerUrl: mcp.url,
-        },
-        { cwd },
-      );
-
-      expect(run.status).toBe(0);
-      expect(run.stderr).toContain("统一生成未覆盖任何意见，本次不产分组意见");
-      expect(run.stderr).toContain("tips 缺席该条：片级语义生成失败");
-      // 陈旧清理：run 目录与 cwd 副本都不留
-      expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(false);
-      expect(existsSync(path.join(cwd, "review-result.json"))).toBe(false);
-      // mrReviewResult / endTask 语义不变
-      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
-      expect(business.map((call) => call.name)).toEqual([
-        "startTask",
-        "mrReviewResult",
-        "saveReviewSummary",
-        "endTask",
-      ]);
-      // ADR-0061：有意见文件（README.md）生成失败时，本片 diff 文件
-      // （ObjectArrayCodec.java）照报空包——覆盖率优先。
-      expect(business[1]?.args).toEqual({
-        taskId: CLI_TASK_ID,
-        filePath: "src/main/java/com/alibaba/fastjson/serializer/ObjectArrayCodec.java",
-        reviewTips: [],
-      });
-      // ADR-0057：平台只收到空 tips，总结不得声称「未发现缺陷」
-      expect(business[2]?.args).toEqual({
-        taskId: CLI_TASK_ID,
-        markdownContent: "# 检视总结\n\n本次检视未向平台上报任何检视意见。",
-      });
-      expect(run.stderr).toContain("检视总结只覆盖已上报的 0 条意见（1 条未上报，未计入）");
-    } finally {
-      await stub.close();
-      await mcp.close();
-    }
-  },
-  180_000,
-);
-
-test(
-  "reviewer.stripModelPrefix：wire 的 model 字段剥掉最后一个 / 前的所有（--model pan/test-model → test-model）",
+  "reviewer.stripModelPrefix：wire 的 model 字段剥掉最后一个 / 前的所有（配置 pan/test-model → test-model）",
   async () => {
     const stub = await startLoopbackStub(oneFindingCorpus());
     try {
@@ -3260,6 +3237,7 @@ test(
         {
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl, stripModelPrefix: true },
+          model: { default: "pan/test-model" },
         },
         null,
         2,
@@ -3275,8 +3253,6 @@ test(
           CLI_TASK_ID,
           "--tasks-dir",
           outDir,
-          "--model",
-          "pan/test-model",
         ],
         { configText },
       );
@@ -3304,8 +3280,9 @@ test(
 );
 
 test(
-  "reviewer.modelFallback=on-model-not-found：--model 404 → 改用 model.default 并全程生效，审计/run.json 留痕",
+  "--model 已废弃并忽略（ADR-0093 阶段 1）：不进请求、不探测、审计无 modelFallback",
   async () => {
+    // 这个 id 在网关上不存在；若还有旧降级逻辑，它会触发 404 探测链
     const stub = await startLoopbackStub(oneFindingCorpus(), { missingModels: ["ep-missing"] });
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
@@ -3327,11 +3304,9 @@ test(
           configText: `${JSON.stringify(
             {
               version: 1,
-              reviewer: {
-                apiKey: SENTINEL_KEY,
-                baseUrl: stub.baseUrl,
-                modelFallback: "on-model-not-found",
-              },
+              reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+              model: { default: REVIEW_MODEL_ID },
+              limits: { findingScope: { enabled: false } },
             },
             null,
             2,
@@ -3340,46 +3315,34 @@ test(
       );
 
       expect(run.status).toBe(0);
-      // stderr：人话一行（保留原 --model，点名生效的 model.default）
-      expect(run.stderr).toContain('--model "ep-missing" 不可用（model not found）');
-      expect(run.stderr).toContain(`已改用配置文件 model.default "${REVIEW_MODEL_ID}"`);
+      // 可见告警：传入值与生效值同屏
+      expect(run.stderr).toContain('--model 已废弃并忽略（传入 "ep-missing"');
+      expect(run.stderr).toContain(`生效模型取配置文件 model.default "${REVIEW_MODEL_ID}"`);
+      // 参数回显两行：--model 原始值 + 已忽略；生效模型来自配置
+      expect(run.stderr).toContain(`  ${"--model".padEnd(20)}ep-missing（已废弃，已忽略）`);
+      expect(run.stderr).toContain(`  ${"model.default".padEnd(20)}${REVIEW_MODEL_ID}（生效值）`);
 
       const posts = stub.requests().filter((record) => record.method === "POST");
-      const modelOf = (record: StubRequestRecord): unknown =>
-        (record.body as { model?: unknown } | undefined)?.model;
-      const probeModels = posts
-        .filter((record) => (record.body as { max_tokens?: unknown } | undefined)?.max_tokens === 1)
-        .map(modelOf);
-      // 两条探针：先主模型（404），再默认模型（可用）
-      expect(probeModels).toEqual(["ep-missing", REVIEW_MODEL_ID]);
-      // 真实检视 / 一次性调用全部用生效模型，不再出现被替换的 id
-      const reviewModels = posts
-        .filter((record) => (record.body as { max_tokens?: unknown } | undefined)?.max_tokens !== 1)
-        .map(modelOf);
-      expect(reviewModels.length).toBeGreaterThan(0);
-      expect(new Set(reviewModels)).toEqual(new Set([REVIEW_MODEL_ID]));
+      // 一次探针都不发（探针特征：max_tokens 1）
+      expect(
+        posts.some((record) => (record.body as { max_tokens?: unknown }).max_tokens === 1),
+      ).toBe(false);
+      const models = posts.map(
+        (record) => (record.body as { model?: unknown } | undefined)?.model,
+      );
+      expect(models.length).toBeGreaterThan(0);
+      expect(new Set(models)).toEqual(new Set([REVIEW_MODEL_ID]));
 
       const outcome = JSON.parse(run.stdout) as { auditPath: string };
-      const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
-        model: string;
-        modelFallback?: unknown;
-      };
+      const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as Record<string, unknown>;
       expect(audit.model).toBe(REVIEW_MODEL_ID);
-      expect(audit.modelFallback).toEqual({
-        requested: "ep-missing",
-        used: REVIEW_MODEL_ID,
-        reason: "model-not-found",
-      });
+      expect("modelFallback" in audit).toBe(false);
 
       const record = JSON.parse(
         readFileSync(path.join(cliRunsDir(outDir), "run.json"), "utf8"),
-      ) as { model: string; modelFallback?: unknown };
+      ) as Record<string, unknown>;
       expect(record.model).toBe(REVIEW_MODEL_ID);
-      expect(record.modelFallback).toEqual({
-        requested: "ep-missing",
-        used: REVIEW_MODEL_ID,
-        reason: "model-not-found",
-      });
+      expect("modelFallback" in record).toBe(false);
     } finally {
       await stub.close();
     }
@@ -3388,63 +3351,7 @@ test(
 );
 
 test(
-  "reviewer.modelFallback：两边都 model-not-found → exit 1 双诊断、stdout 干净、不发真实检视请求",
-  async () => {
-    const stub = await startLoopbackStub([], {
-      missingModels: ["ep-missing", REVIEW_MODEL_ID],
-    });
-    try {
-      const outDir = makeTempDir("review-pi-cli-out-");
-      const run = await runBin(
-        [
-          "review",
-          "--repo",
-          repoFixturePath("sample"),
-          "--mr-diff",
-          writeMr(goldenFixture("vul4j-1.diff")),
-          "--taskId",
-          CLI_TASK_ID,
-          "--tasks-dir",
-          outDir,
-          "--model",
-          "ep-missing",
-        ],
-        {
-          configText: `${JSON.stringify(
-            {
-              version: 1,
-              reviewer: {
-                apiKey: SENTINEL_KEY,
-                baseUrl: stub.baseUrl,
-                modelFallback: "on-model-not-found",
-              },
-            },
-            null,
-            2,
-          )}\n`,
-        },
-      );
-
-      expect(run.status).toBe(1);
-      expect(run.stdout.trim()).toBe("");
-      expect(run.stderr).toContain("ep-missing");
-      expect(run.stderr).toContain(REVIEW_MODEL_ID);
-      expect(run.stderr).toContain("已中止");
-      // 只发了两条探针（主 + 默认），没有任何流式检视请求
-      const posts = stub.requests().filter((record) => record.method === "POST");
-      expect(posts).toHaveLength(2);
-      expect(posts.every((record) => (record.body as { stream?: unknown }).stream !== true)).toBe(true);
-      // 没跑检视 = 没有审计文件
-      expect(existsSync(path.join(outDir, CLI_TASK_ID, "audit"))).toBe(false);
-    } finally {
-      await stub.close();
-    }
-  },
-  180_000,
-);
-
-test(
-  "reviewer.modelFallback 缺省 off：一次探针都不发，审计无 modelFallback 键（零漂移）",
+  "reviewer.modelFallback（ADR-0093 阶段 1）：装载期告警且不生效——一次探测都不发",
   async () => {
     const stub = await startLoopbackStub(oneFindingCorpus());
     try {
@@ -3460,18 +3367,35 @@ test(
           CLI_TASK_ID,
           "--tasks-dir",
           outDir,
-          "--model",
-          "test-model",
         ],
-        { ...stubEnv(stub.baseUrl) },
+        {
+          configText: `${JSON.stringify(
+            {
+              version: 1,
+              reviewer: {
+                apiKey: SENTINEL_KEY,
+                baseUrl: stub.baseUrl,
+                modelFallback: "on-model-not-found",
+              },
+              model: { default: REVIEW_MODEL_ID },
+              limits: { findingScope: { enabled: false } },
+            },
+            null,
+            2,
+          )}\n`,
+        },
       );
 
       expect(run.status).toBe(0);
-      expect(run.stderr).not.toContain("已改用配置文件 model.default");
+      expect(run.stderr).toContain("reviewer.modelFallback 已废弃（ADR-0093 阶段 1）");
       const posts = stub.requests().filter((record) => record.method === "POST");
-      expect(posts.some((record) => (record.body as { max_tokens?: unknown }).max_tokens === 1)).toBe(false);
+      expect(
+        posts.some((record) => (record.body as { max_tokens?: unknown }).max_tokens === 1),
+      ).toBe(false);
+
       const outcome = JSON.parse(run.stdout) as { auditPath: string };
       const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as Record<string, unknown>;
+      expect(audit.model).toBe(REVIEW_MODEL_ID);
       expect("modelFallback" in audit).toBe(false);
     } finally {
       await stub.close();
@@ -3481,11 +3405,9 @@ test(
 );
 
 test(
-  "reviewer.modelFallback 顾问原则：主模型探针 429 → 不替换，照常开跑（主模型仍是生效值）",
+  "配置缺少 model.default：开跑前 fail fast（ADR-0093 阶段 1），零模型请求",
   async () => {
-    const stub = await startLoopbackStub(oneFindingCorpus(), {
-      probeRateLimitedModels: ["ep-flaky"],
-    });
+    const stub = await startLoopbackStub(oneFindingCorpus());
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
       const run = await runBin(
@@ -3499,79 +3421,13 @@ test(
           CLI_TASK_ID,
           "--tasks-dir",
           outDir,
-          "--model",
-          "ep-flaky",
         ],
         {
           configText: `${JSON.stringify(
             {
               version: 1,
-              reviewer: {
-                apiKey: SENTINEL_KEY,
-                baseUrl: stub.baseUrl,
-                modelFallback: "on-model-not-found",
-              },
-            },
-            null,
-            2,
-          )}\n`,
-        },
-      );
-
-      expect(run.status).toBe(0);
-      expect(run.stderr).not.toContain("已改用配置文件 model.default");
-      const outcome = JSON.parse(run.stdout) as { auditPath: string };
-      const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
-        model: string;
-        modelFallback?: unknown;
-      };
-      expect(audit.model).toBe("ep-flaky");
-      expect(audit.modelFallback).toBeUndefined();
-    } finally {
-      await stub.close();
-    }
-  },
-  180_000,
-);
-
-test(
-  "reviewer.modelFallback：两边 404 中止时 MCP 仍有始有终（startTask → endTask，无总结）",
-  async () => {
-    const stub = await startLoopbackStub([], {
-      missingModels: ["ep-missing", REVIEW_MODEL_ID],
-    });
-    const mcp = await startMcpStub();
-    try {
-      const outDir = makeTempDir("review-pi-cli-out-");
-      const run = await runBin(
-        [
-          "review",
-          "--repo",
-          repoFixturePath("sample"),
-          "--mr-diff",
-          writeMr(goldenFixture("vul4j-1.diff")),
-          "--taskId",
-          CLI_TASK_ID,
-          "--tasks-dir",
-          outDir,
-          "--model",
-          "ep-missing",
-        ],
-        {
-          configText: `${JSON.stringify(
-            {
-              version: 1,
-              reviewer: {
-                apiKey: SENTINEL_KEY,
-                baseUrl: stub.baseUrl,
-                modelFallback: "on-model-not-found",
-              },
-              mcp: {
-                servers: {
-                  stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 },
-                },
-                report: { server: "stub" },
-              },
+              reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+              limits: { findingScope: { enabled: false } },
             },
             null,
             2,
@@ -3580,12 +3436,11 @@ test(
       );
 
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain("已中止");
-      // ADR-0045 决策 2：startTask 已发出 → 中止路径仍必须 endTask，且没有总结
-      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
-      expect(business.map((call) => call.name)).toEqual(["startTask", "endTask"]);
+      expect(run.stdout.trim()).toBe("");
+      expect(run.stderr).toContain("model.default 必须在配置文件中显式给出");
+      expect(run.stderr).toContain("config init");
+      expect(stub.requests()).toHaveLength(0);
     } finally {
-      await mcp.close();
       await stub.close();
     }
   },
@@ -3593,65 +3448,27 @@ test(
 );
 
 test(
-  "reviewer.modelFallback：降级时平台总结追加一行说明（MCP saveReviewSummary 可见）",
+  "smoke 的 --model 仍是合法探针覆盖：配置没有 model.default 也能诊断指定 id",
   async () => {
-    const stub = await startLoopbackStub(
-      [
-        ...oneFindingCorpusForReport(),
-        { text: payloadReplyForSentinelFinding(), usage: ZERO_USAGE_REPLY },
-        { text: "# 检视总结\n\n测试桩总结。", usage: ZERO_USAGE_REPLY },
-      ],
-      { missingModels: ["ep-missing"] },
-    );
-    const mcp = await startMcpStub();
+    const stub = await startLoopbackStub(oneFindingCorpus());
     try {
-      const outDir = makeTempDir("review-pi-cli-out-");
-      const run = await runBin(
-        [
-          "review",
-          "--repo",
-          repoFixturePath("sample"),
-          "--mr-diff",
-          writeMr(goldenFixture("vul4j-1.diff")),
-          "--taskId",
-          CLI_TASK_ID,
-          "--tasks-dir",
-          outDir,
-          "--model",
-          "ep-missing",
-        ],
-        {
-          configText: `${JSON.stringify(
-            {
-              version: 1,
-              reviewer: {
-                apiKey: SENTINEL_KEY,
-                baseUrl: stub.baseUrl,
-                modelFallback: "on-model-not-found",
-              },
-              limits: { findingScope: { enabled: false } },
-              mcp: {
-                servers: {
-                  stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 },
-                },
-                report: { server: "stub" },
-              },
-            },
-            null,
-            2,
-          )}\n`,
-        },
-      );
+      const run = await runBin(["smoke", "--model", "probe-model"], {
+        configText: `${JSON.stringify(
+          { version: 1, reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl } },
+          null,
+          2,
+        )}\n`,
+      });
 
       expect(run.status).toBe(0);
-      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
-      const summary = business.find((call) => call.name === "saveReviewSummary");
-      expect(String(summary?.args.markdownContent)).toContain("# 检视总结");
-      expect(String(summary?.args.markdownContent)).toContain("模型降级说明");
-      expect(String(summary?.args.markdownContent)).toContain("ep-missing");
-      expect(String(summary?.args.markdownContent)).toContain(REVIEW_MODEL_ID);
+      const probed = stub
+        .requests()
+        .filter(
+          (record) => (record.body as { max_tokens?: unknown } | undefined)?.max_tokens === 1,
+        )
+        .map((record) => (record.body as { model?: unknown } | undefined)?.model);
+      expect(probed).toEqual(["probe-model"]);
     } finally {
-      await mcp.close();
       await stub.close();
     }
   },
@@ -3663,7 +3480,6 @@ test(
   async () => {
     const stub = await startLoopbackStub([
       ...oneFindingCorpusForReport(),
-      { text: payloadReplyForSentinelFinding(), usage: ZERO_USAGE_REPLY },
       { text: "# 检视总结", usage: ZERO_USAGE_REPLY },
     ]);
     // 只实现 tools/call 的定制服务端：initialize 回 404（与用户 Postman 场景同形）
@@ -3730,13 +3546,19 @@ test(
         reviewTips: [],
       });
       expect(run.stderr).toContain("MCP mrReviewResult 已上报 1 文件 / 0 条意见");
-      // 零意见：saveReviewSummary 发固定「未发现缺陷」文案，不触发一次性模型调用
-      expect(business[2]?.args).toEqual({
-        taskId: CLI_TASK_ID,
-        markdownContent: "# 检视总结\n\n本次检视未发现缺陷。",
-      });
+      // 零意见：saveReviewSummary 发结构化模板（无速览 + 诚实说明），不触发一次性模型调用
+      const summaryArgs = business[2]?.args as {
+        readonly taskId?: unknown;
+        readonly markdownContent?: unknown;
+      };
+      expect(summaryArgs.taskId).toBe(CLI_TASK_ID);
+      const summaryMarkdown = String(summaryArgs.markdownContent);
+      expect(summaryMarkdown).toContain("## 检视总览");
+      expect(summaryMarkdown).toContain("### 意见分布");
+      expect(summaryMarkdown).toContain("本次检视未发现缺陷。");
+      expect(summaryMarkdown).not.toContain("### 高优先级意见速览");
       expect(countOneShotGatewayCalls(stub)).toBe(0);
-      expect(run.stderr).toContain("未发现检视意见，发送固定总结");
+      expect(run.stderr).toContain("未发现检视意见，发送结构化模板");
 
       // 空 tips 文档照样落盘（本次 run 的中文产物只有一个空数组）
       const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json");
@@ -3765,8 +3587,8 @@ test(
       category: "correctness",
       file: diffPath,
       line: 174,
-      title: "Sentinel finding title",
-      description: "Sentinel finding description",
+      title: "哨兵意见标题",
+      description: "哨兵意见描述。",
       evidence: [`${diffPath}:174`],
       rule: "sentinel-rule",
       confidence: 0.5,
@@ -3785,7 +3607,7 @@ test(
         usage: ZERO,
       },
       // 有 finding（过滤只作用于中文 tips / 上报）；全部被过滤 ⇒ 没有可上报意见
-      // ⇒ 总结按 ADR-0057 走固定文案，不再调用模型
+      // ⇒ 总结按 ADR-0100 走与零意见相同的四节模板（未发现缺陷 + 四星），不再调用模型
       { text: "# 检视总结", usage: ZERO },
     ]);
     const mcp = await startMcpStub();
@@ -3796,6 +3618,7 @@ test(
         {
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
           limits: { confidence: { min: 0.99 } },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
@@ -3823,10 +3646,17 @@ test(
         reviewTips: [],
       });
       expect(run.stderr).toContain("MCP mrReviewResult 已上报 1 文件 / 0 条意见");
-      expect(business[2]?.args).toEqual({
-        taskId: CLI_TASK_ID,
-        markdownContent: "# 检视总结\n\n本次检视未向平台上报任何检视意见。",
-      });
+      const summaryArgs = business[2]?.args as {
+        readonly taskId?: unknown;
+        readonly markdownContent?: unknown;
+      };
+      expect(summaryArgs.taskId).toBe(CLI_TASK_ID);
+      const summaryMarkdown = String(summaryArgs.markdownContent);
+      expect(summaryMarkdown).toContain("## 检视总览");
+      expect(summaryMarkdown).toContain("本次检视未向平台上报任何检视意见。");
+      expect(summaryMarkdown).not.toContain("未发现缺陷");
+      expect(summaryMarkdown).toContain("不作星级评价");
+      expect(summaryMarkdown).not.toContain("### 高优先级意见速览");
       // 留痕同样要能证明「文件被检视过」
       const mcpLog = JSON.parse(
         readFileSync(path.join(cliRunsDir(outDir), "mcp.json"), "utf8"),
@@ -3858,8 +3688,8 @@ test(
       file: diffPath,
       // 越界行号：`--repo` 抽不到源码行 → 报文按纪律跳过该条（绝不编 code）
       line: 9999,
-      title: "Sentinel finding title",
-      description: "Sentinel finding description",
+      title: "哨兵意见标题",
+      description: "哨兵意见描述。",
       evidence: [`${diffPath}:9999`],
       rule: "sentinel-rule",
       confidence: 0.5,
@@ -3878,7 +3708,6 @@ test(
         usage: ZERO,
       },
       // 语义输出照常（category 可归一），但 code 取不到 → skippedTips
-      { text: payloadReplyForSentinelFinding(), usage: ZERO },
     ]);
     const mcp = await startMcpStub();
     try {
@@ -3905,10 +3734,15 @@ test(
       expect(run.stderr).toContain("跳过单条意见");
       expect(run.stderr).toContain("已上报 1 文件 / 0 条意见");
       // ADR-0057：空包不登记 finding，总结仍按「0 条已上报」生成
-      expect(business[2]?.args).toEqual({
-        taskId: CLI_TASK_ID,
-        markdownContent: "# 检视总结\n\n本次检视未向平台上报任何检视意见。",
-      });
+      const summaryArgs = business[2]?.args as {
+        readonly taskId?: unknown;
+        readonly markdownContent?: unknown;
+      };
+      expect(summaryArgs.taskId).toBe(CLI_TASK_ID);
+      const summaryMarkdown = String(summaryArgs.markdownContent);
+      expect(summaryMarkdown).toContain("本次检视未向平台上报任何检视意见。");
+      expect(summaryMarkdown).not.toContain("未发现缺陷");
+      expect(summaryMarkdown).toContain("不作星级评价");
     } finally {
       await stub.close();
       await mcp.close();
@@ -3948,10 +3782,14 @@ test(
         "saveReviewSummary",
         "endTask",
       ]);
-      expect(business[2]?.args).toEqual({
-        taskId: CLI_TASK_ID,
-        markdownContent: "# 检视总结\n\n本次检视未发现缺陷。",
-      });
+      const summaryArgs = business[2]?.args as {
+        readonly taskId?: unknown;
+        readonly markdownContent?: unknown;
+      };
+      expect(summaryArgs.taskId).toBe(CLI_TASK_ID);
+      const summaryMarkdown = String(summaryArgs.markdownContent);
+      expect(summaryMarkdown).toContain("## 检视总览");
+      expect(summaryMarkdown).toContain("本次检视未发现缺陷。");
     } finally {
       await stub.close();
       await mcp.close();
@@ -3965,7 +3803,6 @@ test(
   async () => {
     const stub = await startLoopbackStub([
       ...oneFindingCorpusForReport(),
-      { text: payloadReplyForSentinelFinding(), usage: ZERO_USAGE_REPLY },
       { text: "# 检视总结", usage: ZERO_USAGE_REPLY },
     ]);
     const mcp = await startMcpStub();
@@ -4008,7 +3845,7 @@ test(
 );
 
 test(
-  "ADR-0078：--include 未命中任何变更文件 → 跳过检视：四工具齐全 + 固定总结 + exit 0",
+  "ADR-0078：--include 未命中任何变更文件 → 跳过检视：四工具齐全 + 统一四节总结 + exit 0",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
     const mcp = await startMcpStub();
@@ -4055,7 +3892,12 @@ test(
         filePath: "src/main/java/Keep.java",
         reviewTips: [],
       });
-      expect(business[2]?.args.markdownContent).toContain("无可检视文件");
+      // ADR-0103：无可检视文件也发四节结构，但不谎报「未发现缺陷」
+      const skipMarkdown = String(business[2]?.args.markdownContent);
+      expect(skipMarkdown).toContain("## 检视总览");
+      expect(skipMarkdown).toContain("无可检视文件，跳过检视。");
+      expect(skipMarkdown).not.toContain("未发现缺陷");
+      expect(skipMarkdown).toContain("—（未检视任何文件，不作星级评价）");
       const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
       expect(outcome.skipped).toBe("no-reviewable-files");
       expect(outcome.findings).toEqual([]);

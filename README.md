@@ -1,24 +1,25 @@
 # ReviewAgent-pi
 
-一次 MR 检视、一条命令：读仓库快照 + 变更集（+ 可选规则 Skill），在 pi 内核上跑检视循环，产出**英文 findings**（`reviews_en.json`，结构化真源）与**中文按行分组的建议**（`reviews_tips_zh.json`，由片级语义生成提供），同时留全量审计与转录。
+一次 MR 检视、一条命令：读仓库快照 + 变更集（+ 可选规则 Skill），在 pi 内核上跑检视循环，产出**中文原生 findings**（`reviews_all.json`，自然语言中文 + 结构化英文，ADR-0090）与**中文按行分组的建议**（`reviews_tips_zh.json`，语义随候选直接产出），同时留全量审计与转录。
 
 - 内核基座：pi 代码仓的 npm 上游包（`@earendil-works/{pi-ai,pi-agent-core,chord,pi-telemetry}`，精确锁定 `0.85.1`，ADR-0035）；Review Runtime 在 `packages/review-pi` 从 0 重写。
 - 上下文策略：最小充分上下文（Minimal Sufficient Context）+ 缓存稳定循环（Cache-Stable Review Loop）——工具按需拉取，不整仓灌入。
-- 检视语言：英文是测量真源；控制台 stdout 恒英文（ADR-0065），中文只作为交付物（tips 文件 / MCP 报文）产出。
+- 检视语言：中文原生（ADR-0090）——提示词、findings、tips 全流程中文；结构化字段（id / severity / file / line / rule）保持英文；无语言拦截门、无二次翻译。
 
 ## 功能
 
 | 能力 | 说明 |
 |---|---|
-| 单次检视 | 一条命令一次 run：六阶段循环 + 七个 review 工具 + Context Ledger + 审计投影 |
+| 单次检视 | 一条命令一次 run：六阶段循环 + 八个 review 工具 + Context Ledger + 审计投影 |
 | 两种变更集输入 | `--mr-diff`（标准 unified diff）或 `--mr-json`（GitCode/GitLab `/pulls/:number/files` 原样 JSON：数组或 `{diffs:[…]}`；路径取 `new_path` / `filename` / `file_path` / `path`、正文取 `diff` / `patch`，`diff` 为对象时取内层 `diff.diff`） |
 | 规则 Skill | `--rule-skill-zip` / `--rule-skill <dir>` / `--skill <dir>`，一次可传多个（逗号列表或重复旗标），**只认显式输入**（不扫描被检视仓库）；`--strict-rule-skill` 把装载失败改为 fail fast。`--skill` 当前与 `--rule-skill` 同义（同一类 Skill，排在 `--rule-skill` 之后；同名 skill 由 `--skill` 覆盖）。值位置的空串 / 纯空白按未传处理 |
-| 中文建议 | 恒产 `reviews_tips_zh.json`（有意见且生成成功时）：由片级语义生成统一提供，与 MCP 上报同源；控制台 stdout 恒英文（ADR-0065） |
+| 中文建议 | 恒产 `reviews_tips_zh.json`（有意见时）：语义随候选直接产出（ADR-0090），与 MCP 上报同源；控制台 stdout 与 `reviews_all.json` 同为中文 |
 | MR 边界护栏 | 过滤后超 `limits.boundary` 只告警不拒检；`maxDiffChars` 是输入体积门（超限直接报错，不发模型） |
 | 大 MR 分片 | 过滤后 diff 超 `limits.split.maxShardChars` 时按 `diff --git` 文件块自动切片（绝不切 hunk）并确定性合并 findings；单片路径逐字节不变（ADR-0039） |
 | 单源配置 | 用户级 JSONC（`~/.PiAgent/PiAgent.jsonc` 或 `--config`），启动读一次成不可变快照，审计留 digest |
 | 可观测 | stdout 单 JSON 文档；stderr 诊断与默认打印的阶段投影（`--no-progress` 静音）；退出码 0（含诚实截断）/ 1 |
 | diff 检视技能 | 仓内 `.agents/skills/` 两个可复跑技能：真实缺陷回放（默认 VUL4J-38 / CVE-2014-4172）与合成缺陷注入（GEN-RES-001）；真跑模型检视后把证据归档到 `repo-diff-skill-result/`（不入库） |
+| Agent Skill 接入 | `skills/review-pi/`：可被 Claude Code / Codex / Cursor / Copilot 等 Agent Skills 宿主安装的检视 Skill；`npx skills add <owner>/ReviewAgent-pi --skill review-pi`。内含确定性准备脚本（workspace / range / commit / diff / json + 未跟踪文件）与 findings 渲染脚本 |
 | 离线回放 / 并发阶梯 | `scripts/offline-replay/`：冻结 trace → 本机回放服务替代模型网关，零网络、零 key 跑完整检视；支持规则 Skill / 分片场景、真网关录制与进程级并发档位（ADR-0048 / ADR-0049，不进产品包） |
 | 大 MR e2e（真 MCP + 前端） | `scripts/e2e-mcp/`：>1000 行 diff + 真模型 + 真 HTTP MCP server（SSE 展示页），验证 ADR-0061「summary 前每个改动文件必报」（ADR-0068 起含被预过滤剔除的文件）；同一次真实调用冻结成 `large-mr` 回放 trace |
 
@@ -67,7 +68,7 @@ npx review-pi review --repo . --mr-diff ./change.diff --taskId change-001
 git clone <repo> && cd ReviewAgent-pi
 corepack enable
 pnpm install                  # 装工作区依赖（内核四包从 registry 拉取）
-pnpm build:dist               # 构建 CLI dist + 呈现引擎（见「编译与打包」）
+pnpm build:dist               # 构建 CLI dist（见「编译与打包」）
 
 # C1. 仓内直接跑（不安装，也不需 npm link）
 node packages/review-pi/bin/review-pi.js review --repo <path> --mr-diff <diff> --taskId <id>
@@ -90,6 +91,20 @@ review-pi smoke          # 双探针自检：网关健康 + 模型可达；通�
 ```
 
 `config init` 生成的模板需要填入 `reviewer.apiKey`（以及需要时的 `baseUrl`）后再跑 `smoke`；`config show` 只报 `set | missing`，不回显值。
+
+### 方式 D：给其它编码工具安装检视 Skill
+
+`skills/review-pi/` 是标准 Agent Skill（`SKILL.md` + 确定性准备 / 渲染脚本），
+可被 Claude Code、Codex、Cursor、Copilot 等 Agent Skills 宿主加载。CLI 仍需按
+方式 A / B / C 安装并配置。
+
+```bash
+npx skills add MustacheXb/ReviewAgent-pi --skill review-pi
+# 或把 skills/review-pi/ 整个目录复制到宿主的 skills 目录
+```
+
+安装、使用与安全边界见 [`skills/review-pi/README.md`](skills/review-pi/README.md)；
+设计与待讨论点见 [`docs/design/ReviewSkill接入-方案与讨论.md`](docs/design/ReviewSkill接入-方案与讨论.md)。
 
 ### 升级 / 卸载
 
@@ -127,19 +142,16 @@ npm rm -g @baize/review-pi           # 卸载（嵌套依赖一并移除）
     "baseUrl": "https://api.deepseek.com",
     // 单次请求输出上限：null = 自动（官方直连不发 max_tokens；网关发 32768）。
     "maxOutputTokens": null,
-    // --model 不可用时的降级策略（ADR-0080）：off = 不探测不替换（缺省）；
-    // on-model-not-found = 只有网关明确返回 model not found 才改用 model.default。
+    // 模型真实上下文窗口（token）：null = 用内核目录画像；网关实际更小时显式设置。
+    "contextWindow": null,
+    // 已废弃（ADR-0093 阶段 1）：本版不生效，保留一个版本以免旧配置突然报错。
     "modelFallback": "off"
   },
   "model": {
-    // 默认检视模型（--model 可覆盖）。
+    // 检视模型唯一来源（ADR-0093 阶段 1）：必须显式给出；--model 已废弃并忽略。
     "default": "deepseek-v4-flash",
-    // 报文 / 总结 / 语义生成模型：null = 跟随本次检视模型（ADR-0021）。
+    // 收尾总结模型（ADR-0090 后报文 / tips 零模型调用）：null = 跟随本次检视模型。
     "presentation": null
-  },
-  "presentation": {
-    // legacy 兼容键（ADR-0065 后不再驱动控制台翻译）：builtin = 包内引擎；null = 不配置。
-    "engine": "builtin"
   }
 }
 ```
@@ -200,7 +212,7 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 
 | 规则 | 行为 |
 |---|---|
-| 值分隔 | 必须空格分隔：`--model deepseek-v4-flash`。**不支持 `--flag=value`**（会被判 unknown flag） |
+| 值分隔 | 必须空格分隔：`--config PiAgent.jsonc`。**不支持 `--flag=value`**（会被判 unknown flag） |
 | 值形态 | 值不能以 `--` 开头（`--issue --taskId x` 报 `requires a value`，不会静默吞旗标） |
 | 重复旗标 | 非列表旗标重复出现 = `duplicate flag`；`--rule-skill-zip` / `--rule-skill` / `--skill` 例外（按出现顺序累积） |
 | 列表写法 | 列表旗标支持逗号（`a.zip,b.zip`）、连续 token（`a.zip b.zip`）或重复旗标，三种等价 |
@@ -217,7 +229,7 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 | `--issue <text>` | 文本 | 缺省空 | MR 议题描述，**原样**进入初始 user 消息；多行 / 引号由 shell 负责转义 |
 | `--taskId <id>` | 单段目录名，≤100 字符 | **必填** | 任务 id：产物落 `<tasks 根>/<id>/`（`runs/` + `audit/`）。拒绝路径分隔符 / 盘符 / 控制字符 / `<>:"\|?*` / 前导点 / 尾随点或空格 / Windows 保留名（`CON` `NUL` `COM1…`） |
 | `--tasks-dir <dir>` | 目录 | 缺省 `~/.PiAgent/tasks` | 只覆盖 tasks **根**（测试 / CI / 沙箱）；相对路径按 cwd 解析；主目录不可判定时可用它兜底 |
-| `--model <id>` | 模型 id | 缺省配置 `model.default` | 检视模型；自由 id 透传，不做别名或退役校验 |
+| `--model <id>` | 模型 id | 已废弃 | ADR-0093 阶段 1：接受但忽略并告警；检视模型只取配置 `model.default`（必须显式给出）。裸旗标 / 空值 / 重复不再报错 |
 | `--config <path>` | 文件 | 缺省 `~/.PiAgent/PiAgent.jsonc` | 替代配置文件，相对路径按 cwd 解析；**显式给出但文件不存在 = fail fast**（缺省路径缺席只提示、不报错） |
 | `--rule-skill-zip <path[,path…]>` | zip 路径（可重复） | 缺省不装载 | 规则 Skill zip；**顺序 = 执行顺序**；一个包 = 一个 skill；不自动扫描被检视仓库（ADR-0027） |
 | `--rule-skill <dir[,dir…]>` | 目录（可重复） | 缺省不装载 | 已解压规则 Skill 目录；先审计（符号链接 / 越界一律拒绝）→ 按内容哈希复制进 run 缓存 → 同一装载链路；**排在全部 zip 之后**（ADR-0018） |
@@ -279,9 +291,9 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
     run.json                   RunRecord：模型、耗时、findings 计数、usage（分片时多 shards[]）
     session-<ts>.json          检视转录（请求 / 工具 / 相位全留痕）
     session-<ts>-skill-<name>-r<N>.json   规则 Skill 会话转录（每个会话一份）
-    reviews_en.json            英文 findings（结构化真源；分片时为合并去重后的一份）
+    reviews_all.json           全部 findings（中文自然语言 + 结构化英文；分片时为合并去重后的一份，ADR-0090）
     reviews_tips_zh.json       中文按行分组建议（有意见且生成成功时产）
-    shards/attempt-<ts>/sNN/   仅分片：每片主/skill 转录 + 片内 reviews_en.json
+    shards/attempt-<ts>/sNN/   仅分片：每片主/skill 转录 + 片内 reviews_all.json
   audit/
     <ts>.json                  审计：请求、工具调用、相位、Context Ledger、规则 Skill 留痕
     shards/attempt-<ts>/sNN/<ts>.json   仅分片：每片审计（聚合审计的 requests/toolCallLog 为空）
@@ -300,20 +312,19 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 
 ```bash
 pnpm install                       # 工作区依赖（内核四包从 registry 拉取）
-pnpm build:dist                    # 发行全量构建：CLI dist + 呈现引擎（= build:presentation）
+pnpm build:dist                    # 发行构建：CLI dist
 pnpm pack:packages                 # 打 tarball → .artifacts/tarballs/baize-review-pi-<version>.tgz
 pnpm verify:pack                   # 安装布局冒烟（只借已装依赖，不发网络、不发布）
 ```
 
 | 命令 | 做什么 | 产物 |
 |---|---|---|
-| `pnpm --filter @baize/review-pi build` | `tsc -p tsconfig.build.json`，编译 CLI 与运行时（排除测试 / `testing` / `e2e`） | `packages/review-pi/dist/`（bin spawn 目标是 `dist/cli/main.js`） |
-| `pnpm build:presentation` | 上一步 + `tsc -p tsconfig.presentation.json` + `node scripts/copy-presentation.mjs` | `packages/review-pi/presentation/`（`.tmp-gen/presentation/*.js` 拷贝） |
-| `pnpm build:dist` | 等于 `build:presentation`，一次建齐发行面 | 以上两者 |
+| `pnpm --filter @baize/review-pi build` | 先清空 `dist/`，再 `tsc -p tsconfig.build.json`，编译 CLI 与运行时（排除测试与 `testing` 夹具） | `packages/review-pi/dist/`（bin spawn 目标是 `dist/cli/main.js`） |
+| `pnpm build:dist` | 等于上一条（当前发行面只有 CLI dist） | `packages/review-pi/dist/` |
 | `pnpm pack:packages` | 清空并重建 `.artifacts/tarballs/`，对 `@baize/review-pi` 执行 `pnpm pack`（触发 `prepack`） | `baize-review-pi-<version>.tgz` |
-| `pnpm verify:pack` | 把 tarball 装进临时布局并冒烟：产物在位、安装形态 bin 定位、`config init/show`、`builtin` 引擎、wasm / ripgrep | 通过 / 失败退出码 |
+| `pnpm verify:pack` | 把 tarball 装进临时布局并冒烟：产物在位、安装形态 bin 定位、`config init/show`、wasm / ripgrep | 通过 / 失败退出码 |
 | `pnpm publish:packages` | `build:dist` + `pnpm -r publish`（显式发布动作） | registry |
-| `pnpm test` / `pnpm --filter @baize/review-pi test` / `pnpm typecheck` | 根包测试 / 内核 + CLI 进程烟测 / 根包类型检查 | — |
+| `pnpm test` / `pnpm --filter @baize/review-pi test` / `pnpm typecheck` | 根包（`tests/`，scripts 工具链）/ 内核 + CLI 进程烟测 / 根包类型检查 | — |
 | `pnpm test:replay` / `pnpm replay:once <场景>` / `pnpm replay:record <场景>` | 离线回放全场景（零网络、零 key）/ 单场景 / 真网关重录 | `replay-runs/`（gitignored） |
 
 验证工具链（都不进产品包）：
@@ -330,16 +341,17 @@ node scripts/e2e-mcp/server.mjs --port 7317
 node scripts/e2e-mcp/run-e2e.mjs
 ```
 
-`prepack`（`scripts/prepare-package.mjs`）会把 9 个必需产物校验一遍、附上第三方声明，并把首行为 CRLF 的 bin 改成 LF；`files` 白名单只含 `dist` / `bin` / `presentation` / `THIRD-PARTY-NOTICES.md` / `README.md`，**不含 `node_modules`**。
+`prepack`（`scripts/prepare-package.mjs`）会把 5 个必需产物校验一遍、附上第三方声明，并把首行为 CRLF 的 bin 改成 LF；`files` 白名单只含 `dist` / `bin` / `THIRD-PARTY-NOTICES.md` / `README.md`，**不含 `node_modules`**。
 
 **新鲜度门**：bin 启动时检查运行时腿——内核四包是 npm 依赖（安装布局只判在位），本包 `dist` 判 mtime（源树新于产物即拒跑），拒跑消息带每腿的修复命令，**不自动重编**。改完源码必须重建。
 
 仓库布局：
 
 ```
-packages/review-pi/       检视运行时 + CLI（六阶段循环、七工具、规则 Skill、审计；ADR-0065 后 CLI 不再装配呈现投影）
+packages/review-pi/       检视运行时 + CLI（六阶段循环、八工具、规则 Skill、审计）
+  src/                    运行时源码（模块划分见 src/ 下的目录）
   testdata/               离线回放 trace、夹具仓、golden 语料、large-mr e2e diff
-src/presentation/         核外呈现层（legacy：中文翻译投影 / 分组意见映射；CLI 不再调用）
+tests/                    根包测试（scripts/ 工具链的纯函数，如回放指标解析）
 .agents/skills/           agent 技能：真实缺陷回放 / 合成缺陷注入（共享执行层在 _shared/）
 repo-diff-skill-result/   diff 检视技能的真跑归档（gitignored）
 scripts/                  构建、打包、安装面验证、离线回放与 e2e harness
@@ -372,7 +384,6 @@ node .agents/skills/real-defect-url-injection/scripts/run.mjs --dry-run
 
 | 参数 | 适用 | 作用 |
 |---|---|---|
-| `--model <id>` | 两个 | 覆盖检视模型（缺省取 `PiAgent.jsonc` 的 `model.default`） |
 | `--out <dir>` | 两个 | 覆盖归档目录（缺省 `repo-diff-skill-result/<skill>/<时间戳>/`） |
 | `--dry-run` | 两个 | 只构造 diff 与真值，不调用模型 |
 | `--keep-temp` | 两个 | 保留临时 fixed/defect（或 base/defect）副本，便于人工核对 |
@@ -391,6 +402,9 @@ node .agents/skills/real-defect-url-injection/scripts/run.mjs --dry-run
 | [`docs/运行手册-离线回放.md`](docs/运行手册-离线回放.md) | 离线回放 / 并发阶梯：命令、全部参数、场景 schema、延迟与安全阀、报告读法、未命中排障、重录流程 |
 | [`scripts/e2e-mcp/README.md`](scripts/e2e-mcp/README.md) | 大 MR e2e：夹具与 diff 生成、真实 MCP server / 展示页、`run-e2e.mjs` 参数与断言口径、产物与冻结流程 |
 | [`CONTEXT.md`](CONTEXT.md) | 领域词汇表（术语唯一权威） |
+| [`docs/开发指南-仓库结构与文件职责.md`](docs/开发指南-仓库结构与文件职责.md) | 目录结构、模块分层、逐文件职责、测试布局与建议阅读顺序 |
+| [`docs/design/ReviewSkill接入-方案与讨论.md`](docs/design/ReviewSkill接入-方案与讨论.md) | 宿主侧 Agent Skill 的选型、实现与待讨论点 |
+| [`docs/design/三款AI代码检视工具对比-ReviewAgent-pi-OCR-CodeRabbit.md`](docs/design/三款AI代码检视工具对比-ReviewAgent-pi-OCR-CodeRabbit.md) | ReviewAgent-pi / Open Code Review / CodeRabbit 的架构、能力、成本、优劣与可借鉴项 |
 | [`docs/adr/`](docs/adr/) | 架构决策记录（Go / C++ 符号提取器见 ADR-0042） |
 | [`docs/agents/`](docs/agents/) | agent 协作约定（issue tracker / triage labels / domain docs） |
 | [`.agents/skills/real-defect-url-injection/SKILL.md`](.agents/skills/real-defect-url-injection/SKILL.md) | 真实缺陷回放：VUL4J-38 / CVE-2014-4172 的 diff 构造、真跑与归档 |

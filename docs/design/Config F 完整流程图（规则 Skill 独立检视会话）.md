@@ -32,7 +32,7 @@ flowchart TD
     K -->|"否"| L["直接注入 Phase 6 指令（逐字节 = E）"]
     K -->|"是"| M["快照 = 此刻 messages + ledger（见 §4）"]
     M --> N["按 CLI 顺序逐个 skill 跑独立会话（8 工具）"]
-    N --> O["候选净化（pack 路径 → &lt;rule-skill&gt;）<br/>+ 跨 skill 去重（file,line,category）"]
+    N --> O["候选净化（pack 路径 → &lt;rule-skill&gt;）<br/>+ 跨 skill 同根因合并（file/category/±5 行 + rule 或标题相似度）"]
     O --> P["存活候选并入本轮候选流"]
     P --> Q["Phase 6 指令 + 存活 skill 候选清单（§5）"]
     L --> R
@@ -41,7 +41,7 @@ flowchart TD
     S -->|"是"| T["结束并标记完成"]
     S -->|"false 且 round < 5"| U["round+1，重置候选/裁决/skill 批次"] --> I
     S -->|"false 且 round = 5"| V["结束并标记 truncated（MAX_ROUNDS_REACHED）"]
-    T --> W["落盘：skill 转录 ×N → 审计 → 主转录 → reviews_en → RunRecord<br/>（CLI 层再产 reviews_tips_zh）"]
+    T --> W["落盘：skill 转录 ×N → 审计 → 主转录 → reviews_all → RunRecord<br/>（CLI 层再产 reviews_tips_zh）"]
     V --> W
 ```
 
@@ -205,7 +205,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    M["主候选（Phase 5）"] --> K["键集：file + line + category<br/>（主候选只占键、永不被丢弃）"]
+    M["主候选（Phase 5）"] --> K["同根因键：file + category + line±5 + rule/标题相似度<br/>（主候选只占键、永不被丢弃）"]
     S1["skill A 候选（净化后）"] --> D1{"键已存在？"}
     S2["skill B 候选（净化后）"] --> D2{"键已存在？"}
     K --> D1
@@ -245,7 +245,7 @@ Every candidate id above must appear in your verdicts array. …
 
 | 规则 | 行为 |
 |---|---|
-| 去重键 | `(file, line, category)`；不同规则/不同主张同键也视为重复，**不合并语义冲突** |
+| 去重键 | 同文件 + 同 category + 行号 ±5，且 rule 相同或标题相似度 ≥ 0.5；语义不同不合并 |
 | 主候选优先级 | 主候选先占键，skill 重复项计入该 skill 的 `mergedCount` |
 | 跨 skill 顺序 | 先出现的批次胜出（CLI 顺序）；后出现者计入 `mergedCount` |
 | schema 非法候选 | **不参与去重**（不查键、不占键），交给候选门以 `SCHEMA_INVALID` 留痕 |
@@ -280,7 +280,7 @@ Every candidate id above must appear in your verdicts array. …
 | `audit.ruleSkill[]` | — | — | 每包一条：`source / digest / name / degradedReason / diagnostics` |
 | `audit.skillPassLog[]` | — | — | 每条：`round / skill / status / requestCount / toolCallCount / candidateCount / mergedCount / ruleIds / transcriptFile` |
 | 转录 | `session-<ts>-<config>-<case>.json` | `session-…-skill-<name>-r<round>.json` | 两者同目录；skill 转录的种子是 Phase 5 快照 |
-| `reviews_en.json` | ✅ | — | 导出的是合流后的 findings |
+| `reviews_all.json` | ✅ | — | 导出的是合流后的 findings |
 | `reviews_tips_zh.json` | — | — | 仅 CLI 层配置了中文投影引擎且 tips 形状合法时产（ADR-0022：唯一中文产物） |
 
 ---

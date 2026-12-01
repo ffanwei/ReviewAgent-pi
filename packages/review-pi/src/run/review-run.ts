@@ -1,12 +1,12 @@
 import path from "node:path";
 import type { FetchFunction } from "@earendil-works/pi-ai";
-import { buildAuditFileContent, buildRunId, writeAuditFile } from "../audit/audit-writer.js";
+import { buildAuditFileContent, writeAuditFile } from "../audit/audit-writer.js";
+import type { CoverageLedger } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
 import {
   NO_OP_PROGRESS_SINK,
   type RunProgressSink,
-  type ShardLabel,
 } from "../contracts/progress.js";
 import type {
   CandidateNormalizationRecord,
@@ -15,7 +15,7 @@ import type {
   MrFilterRecord,
   PhaseRecord,
   RejectionStage,
-  RuleSkillAudit,
+  ReviewPhase,
   RuleSkillPassRecord,
   RunAudit,
   RunResult,
@@ -24,14 +24,12 @@ import type {
 } from "../contracts/run.js";
 import {
   buildRunRecord,
-  runDirPath,
   writeRunRecord,
   type RunRecord,
   type ShardRecord,
-} from "../experiment/run-record.js";
+} from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
-import { loadRuleSkills, type RuleSkill } from "../knowledge/rule-skill.js";
-import { withRequestTimelineAppend } from "../observability/request-timeline.js";
+import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { ConfigSnapshot, SplitLimits } from "../shared/config.js";
@@ -39,18 +37,28 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { guardMrBoundary, type MrBoundaryDecision } from "./mr-boundary-guard.js";
-import { assertDiffWithinCharLimit, filterDiffForReview, listChangedFilePaths, NoReviewableFilesError, splitDiffIntoFileBlocks, toMrFilterRecord } from "./mr-input.js";
-import { mergeShardFindings } from "./findings-merge.js";
-import { runReviewPass, type ReviewPassResult } from "./review-pass.js";
+import { diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
 import {
-  composeShardInput,
+  detectRepoSnapshotSide,
+  type RepoSnapshotSideRecord,
+} from "./repo-side.js";
+import { mergeShardFindings } from "./findings-merge.js";
+import { mergeCoverageLedgers } from "./coverage-ledger.js";
+import { mergeCoverageRepairAudits } from "./coverage-repair.js";
+import {
+  buildRunContext,
+  runPasses,
+  type ExecutedPass,
+  type ReviewRunContext,
+} from "./pass-runner.js";
+import {
   planShards,
   type Shard,
   type ShardPlan,
 } from "./shard-planner.js";
 
 // 单案全链入口（ADR-0024：配置矩阵删除后只剩唯一形态）：
-// MR 初始上下文 → pi-agent-core Agent 三钩子循环（七工具 + 轮次上界 + Ledger
+// MR 初始上下文 → pi-agent-core Agent 三钩子循环（八工具 + 轮次上界 + Ledger
 // + 规则 Skill 会话）→ 审计投影落盘。
 //
 // 规则 Skill 是唯一形态（原 config F）：装载成功则用于候选阶段的规则检视；
@@ -203,6 +211,46 @@ export interface ReviewRunResult {
    * 与审计尾键 `shardTruncation` 同源（同一投影，不另算）。
    */
   readonly shardTruncation?: readonly ShardTruncationRecord[];
+  /**
+   * 覆盖账本（F-01a）：单遍与分片聚合都携带；CLI 据此在 stderr 报一行。
+   * 与审计尾键 `coverage` 同源（同一投影，不另算）。
+   */
+  readonly coverage?: CoverageLedger;
+  /**
+   * 仓库快照侧别判定（旁路观测，**不进审计 / RunRecord / stdout 字节**）：
+   * `head` = `--repo` 停在 diff 改后侧；`base` = 改前侧（`get_file` 会返回
+   * 改前内容）；`mixed` / `unknown` 见 `run/repo-side.ts`。CLI 在非 head 侧
+   * 打一行 stderr 提醒；base / mixed 还会把可执行提示注入初始 user 消息
+   * （ADR-0109），head / unknown 的请求字节不变。
+   */
+  readonly repoSnapshotSide?: RepoSnapshotSideRecord;
+  /**
+   * 阶段时间事实（ADR-0084）：只进 CLI 账本，不进审计 / run.json / 转录。
+   * 单遍也返回；当前 CLI 仅在分片 run 使用。
+   */
+  readonly timings?: ReviewTimings;
+}
+
+/** 一个 phase 的真实起止（绝对毫秒；分片时带片号） */
+export interface ReviewTimingPhaseSpan {
+  readonly round: number;
+  readonly index: number;
+  readonly phase: ReviewPhase;
+  readonly shardIndex?: number;
+  readonly startedAt: number;
+  readonly endedAt: number;
+}
+
+export interface ReviewTimings {
+  /** run 起点（审计窗口起点） */
+  readonly auditStartedAt: number;
+  /** 最后一个模型请求结束（审计窗口终点） */
+  readonly auditEndedAt: number;
+  /** 两遍之间的片级回调耗时（单遍 = 0） */
+  readonly interPassReportMs: number;
+  /** 全部片级回调耗时（含最后一片之后的那次） */
+  readonly reportCallbacksMs: number;
+  readonly phaseSpans: readonly ReviewTimingPhaseSpan[];
 }
 
 /** 一次 run 的聚合结果（emit run.end 需要 usage / truncated / findings 摘要） */
@@ -214,17 +262,49 @@ interface ReviewOutcome {
   readonly findings: readonly Finding[];
 }
 
+/** 预期内的跳过结果（ADR-0075 / ADR-0078）：数据，不是异常 */
+export type ReviewSkip =
+  | {
+      readonly reason: "diff-too-large";
+      readonly message: string;
+      readonly diffLength: number;
+      readonly maxChars: number;
+    }
+  | {
+      readonly reason: "no-reviewable-files";
+      readonly message: string;
+      readonly droppedFiles: number;
+      readonly droppedChars: number;
+    };
+
+/** 一次入口调用的结果：完成检视，或预期内跳过 */
+export type ReviewRunOutcome =
+  | { readonly kind: "reviewed"; readonly result: ReviewRunResult }
+  | { readonly kind: "skipped"; readonly skip: ReviewSkip };
+
+/** 准入通过后的执行上下文（过滤 / 体积门 / 边界 / 分片计划都只算一次） */
+interface PreparedReview {
+  readonly kind: "ready";
+  readonly startedAt: Date;
+  readonly emit: RunProgressSink;
+  readonly runtime: ReviewRuntime;
+  readonly modelId: string;
+  readonly diff: string;
+  readonly boundary: MrBoundaryDecision;
+  readonly mrFilter?: MrFilterRecord;
+  readonly shards: readonly Shard[] | null;
+  readonly shardTotal: number;
+}
+
+type PrepareReviewOutcome =
+  | PreparedReview
+  | { readonly kind: "skipped"; readonly skip: ReviewSkip };
+
 /**
- * 单案全链入口：**先发 run 起点，再跑主体，成败都补 run 终点**（ADR-0037）。
- *
- * run 起止也是进度事件的投影（ADR-0016 三条纪律原样继承）：消费方（CLI 渲染 /
- * 上报）只看见既有留痕里已有的事实。`run.end` 的 `runId` 只在成功路径出现——
- * 它由首次模型请求时刻决定（ADR-0032），在首次请求之前失败时从未存在过。
- *
- * 分片模式（ADR-0039）：外层独占一次 `run.start` / `run.end`，并带 `shards`
- * 计数；片内事件带 `shard` 标签。单片路径整组事件不带分片字段（零字节漂移）。
+ * 入口准入（ADR-0075 / ADR-0078）：过滤、体积门、边界与分片计划。
+ * 预期内的跳过**返回数据**；只有真正的异常才向外抛。
  */
-export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult> {
+function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   const startedAt = input.startedAt ?? new Date();
   const emit = input.onProgress ?? NO_OP_PROGRESS_SINK;
   const runtime = input.runtime ?? DEFAULT_REVIEW_RUNTIME;
@@ -232,9 +312,8 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
 
   // 大 diff 第一期（内核入口唯一咽喉）：
   // 1) 预过滤噪声文件（lockfile / 生成物 / minified / 二进制），整块剔除、
-  //    绝不切 hunk；2) 过滤后再过体积门（超限直接抛错，不把注定失败的请求
-  //    发给模型）。过滤清单经审计尾键 `mrFilter` 与 stderr 一行留痕。
-  // 第二期：同一份过滤结果只算一次，分片不改写任何字节。
+  //    绝不切 hunk；2) 过滤后再过体积门（超限返回 skipped，不把注定失败的
+  //    请求发给模型）。过滤清单经审计尾键 `mrFilter` 与 stderr 一行留痕。
   const filtered = filterDiffForReview(input.diff, {
     skipTestFiles: runtime.limits.testFiles.skip,
     excludeGlobs: runtime.limits.mrFilter.excludeGlobs,
@@ -249,17 +328,62 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
   // 固定总结）。输入本身解析不出文件块时保持既有边界护栏行为，不在此拦截。
   const hadFileBlocks = listChangedFilePaths(input.diff).length > 0;
   if (hadFileBlocks && listChangedFilePaths(filtered.diff).length === 0) {
-    throw new NoReviewableFilesError(filtered.dropped.length, filtered.droppedChars);
+    const error = new NoReviewableFilesError(filtered.dropped.length, filtered.droppedChars);
+    return {
+      kind: "skipped",
+      skip: {
+        reason: "no-reviewable-files",
+        message: error.message,
+        droppedFiles: filtered.dropped.length,
+        droppedChars: filtered.droppedChars,
+      },
+    };
   }
-  assertDiffWithinCharLimit(filtered.diff, runtime.limits.boundary.maxDiffChars);
   const diff = filtered.diff;
+  // F-02：分片优先于体积门。`split.enabled=true` 且 diff 需要分片时，
+  // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 由 planShards 显式抛错
+  // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
+  const shards = planReviewShards(diff, runtime.limits.split);
+  if (shards === null) {
+    const maxChars = runtime.limits.boundary.maxDiffChars;
+    const tooLarge = diffTooLargeError(diff, maxChars);
+    if (tooLarge !== undefined) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "diff-too-large",
+          message: tooLarge.message,
+          diffLength: tooLarge.diffLength,
+          maxChars: tooLarge.maxChars,
+        },
+      };
+    }
+  }
   const mrFilter = toMrFilterRecord(filtered);
   // MR 边界护栏（#12）：度量对象是**过滤后**的 diff。分片模式下它是整份 MR
   // 的属性，只度量 / 记账一次（每片审计不重复记）。
   const boundary = guardMrBoundary(diff, runtime.limits.boundary);
+  return {
+    kind: "ready",
+    startedAt,
+    emit,
+    runtime,
+    modelId,
+    diff,
+    boundary,
+    ...(mrFilter !== undefined ? { mrFilter } : {}),
+    shards,
+    shardTotal: shards === null ? 1 : shards.length,
+  };
+}
 
-  const shards = planReviewShards(diff, runtime.limits.split);
-  const shardTotal = shards === null ? 1 : shards.length;
+/** 执行已准入的 run：`run.start` / `run.end` 只在这里发 */
+async function executeReview(
+  input: ReviewRunInput,
+  prepared: PreparedReview,
+): Promise<ReviewRunResult> {
+  const { startedAt, emit, runtime, modelId, diff, boundary, mrFilter, shards, shardTotal } =
+    prepared;
   emit({
     kind: "run",
     state: "start",
@@ -270,28 +394,26 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
   });
 
   try {
+    // 侧别判定在首遍之前（旁路观测，永不抛错）：模型看到什么内容取决于它，
+    // 但判定本身不改请求字节、不改退出码，只进 ReviewRunResult 供 CLI 提醒。
+    const repoSnapshotSide = await detectRepoSnapshotSide({
+      repoPath: input.repoPath,
+      diff: input.diff,
+    });
+    // 规则包装载在 `run.start` 之后、首遍之前：保持既有 stderr 时序。
+    const context = await buildRunContext(input, {
+      startedAt,
+      runtime,
+      modelId,
+      emit,
+      boundary,
+      ...(mrFilter !== undefined ? { mrFilter } : {}),
+      repoSnapshotSide,
+    });
     const outcome =
       shards === null
-        ? await executeSinglePass({
-            input,
-            runtime,
-            modelId,
-            diff,
-            startedAt,
-            boundary,
-            ...(mrFilter !== undefined ? { mrFilter } : {}),
-            emit,
-          })
-        : await executeShardedPasses({
-            input,
-            runtime,
-            modelId,
-            shards,
-            startedAt,
-            boundary,
-            ...(mrFilter !== undefined ? { mrFilter } : {}),
-            emit,
-          });
+        ? await executeSinglePass(context, diff)
+        : await executeShardedPasses(context, shards);
     emit({
       kind: "run",
       state: "end",
@@ -315,6 +437,45 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
     });
     throw error;
   }
+}
+
+/**
+ * 新入口（ADR-0083）：预期内的跳过以数据返回，CLI 不再靠 `catch` 分支。
+ * 公开的 `runReview` 保持「跳过即抛错」的旧契约，作为兼容适配器。
+ */
+export async function runReviewOutcome(input: ReviewRunInput): Promise<ReviewRunOutcome> {
+  const prepared = prepareReview(input);
+  if (prepared.kind === "skipped") {
+    return prepared;
+  }
+  return { kind: "reviewed", result: await executeReview(input, prepared) };
+}
+
+function errorFromSkip(skip: ReviewSkip): Error {
+  return skip.reason === "diff-too-large"
+    ? new MrDiffTooLargeError(skip.diffLength, skip.maxChars)
+    : new NoReviewableFilesError(skip.droppedFiles, skip.droppedChars);
+}
+
+/**
+ * 单案全链入口：**先发 run 起点，再跑主体，成败都补 run 终点**（ADR-0037）。
+ *
+ * run 起止也是进度事件的投影（ADR-0016 三条纪律原样继承）：消费方（CLI 渲染 /
+ * 上报）只看见既有留痕里已有的事实。`run.end` 的 `runId` 只在成功路径出现——
+ * 它由首次模型请求时刻决定（ADR-0032），在首次请求之前失败时从未存在过。
+ *
+ * 分片模式（ADR-0039）：外层独占一次 `run.start` / `run.end`，并带 `shards`
+ * 计数；片内事件带 `shard` 标签。单片路径整组事件不带分片字段（零字节漂移）。
+ *
+ * 本入口保持「预期内跳过即抛错」的公开契约（ADR-0075 / ADR-0078 的既有消费方）；
+ * 需要把跳过当数据处理的调用方用 `runReviewOutcome`。
+ */
+export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult> {
+  const outcome = await runReviewOutcome(input);
+  if (outcome.kind === "skipped") {
+    throw errorFromSkip(outcome.skip);
+  }
+  return outcome.result;
 }
 
 /** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更） */
@@ -343,101 +504,47 @@ function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | 
  * 片级回调调度（ADR-0045）：旁路纪律的最后一道闸——实现方应自吞错误，这里
  * 仍防御性捕获（hook 抛错 = 实现方 bug），绝不把上报失败变成检视失败。
  */
-async function notifyShardFindings(
-  input: ReviewRunInput,
-  label: { readonly index: number; readonly total: number },
-  findings: readonly Finding[],
-  files: readonly string[],
-): Promise<void> {
-  if (input.onShardFindings === undefined) {
-    return;
+/**
+ * 单遍路径：pass 装配与执行。
+ * 与分片路径共享 `runPasses`；结果构造（RunRecord / RunResult）仍由本函数独占。
+ */
+async function executeSinglePass(
+  context: ReviewRunContext,
+  diff: string,
+): Promise<ReviewOutcome> {
+  const executed = await runPasses(context, [{ kind: "single", diff }]);
+  const first = executed[0];
+  if (first === undefined) {
+    throw new Error("internal: single pass produced no result");
   }
-  try {
-    await input.onShardFindings(label, findings, files);
-  } catch {
-    // 旁路（ADR-0045 决策 3）：hook 自身负责 stderr 可见性；这里只保证不外溢
-  }
-}
-
-async function executeSinglePass(args: {
-  readonly input: ReviewRunInput;
-  readonly runtime: ReviewRuntime;
-  readonly modelId: string;
-  readonly diff: string;
-  readonly startedAt: Date;
-  readonly boundary: MrBoundaryDecision;
-  readonly mrFilter?: MrFilterRecord;
-  readonly emit: RunProgressSink;
-}): Promise<ReviewOutcome> {
-  const loaded = await loadRuleSkillSet(args.input, args.runtime);
-  const pass = await runReviewPass({
-    caseId: args.input.caseId,
-    repoPath: args.input.repoPath,
-    issueDescription: args.input.issueDescription,
-    apiKey: args.input.apiKey,
-    fetch: args.input.fetch,
-    runtime: args.runtime,
-    modelId: args.modelId,
-    rep: args.input.rep,
-    ...(args.input.baseUrl !== undefined ? { baseUrl: args.input.baseUrl } : {}),
-    diff: args.diff,
-    initialDiff: args.diff,
-    ruleSkills: loaded.skills,
-    ruleSkillAudit: loaded.audit,
-    runDir: runDirPath(args.input.runsRoot),
-    auditDir: path.join(args.input.runsRoot, "audit"),
-    startedAt: args.startedAt,
-    boundary: args.boundary,
-    ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
-    ...(args.input.config !== undefined ? { config: args.input.config } : {}),
-    ...(args.input.modelFallback !== undefined
-      ? { modelFallback: args.input.modelFallback }
-      : {}),
-    ...(args.input.tipsConfidenceMin !== undefined
-      ? { tipsConfidenceMin: args.input.tipsConfidenceMin }
-      : {}),
-    ...(args.input.tipsSeverityMin !== undefined
-      ? { tipsSeverityMin: args.input.tipsSeverityMin }
-      : {}),
-    emit: args.emit,
-  });
-  // 片级上报缝（ADR-0045）：单片路径 = 一次调用，findings 已定型；文件清单
-  // 取整份 diff（让「没有问题」也按文件上报，与分片路径同契约）。
-  await withRequestTimelineAppend(runDirPath(args.input.runsRoot), () =>
-    notifyShardFindings(
-      args.input,
-      { index: 1, total: 1 },
-      pass.findings,
-      splitDiffIntoFileBlocks(args.diff)
-        .map((block) => block.path)
-        .filter((filePath) => filePath !== ""),
-    ),
-  );
+  const { pass, timing } = first;
 
   const result: RunResult = {
-    caseId: args.input.caseId,
-    model: args.modelId,
+    caseId: context.caseId,
+    model: context.modelId,
     findings: pass.findings,
     usage: pass.usage,
     rounds: pass.rounds,
     toolCalls: pass.toolCalls,
     audit: pass.audit,
     auditPath: pass.auditPath,
+    // ADR-0088：单遍写者记录主转录路径；分片留给 shards[]。
+    transcriptPath: pass.transcriptPath,
     // 域外显式降级标注（#12）：界内省键（边界内与无护栏时逐字节一致）
-    ...(args.boundary.degraded ? { domainWarning: args.boundary.domainWarning } : {}),
+    ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
   };
   const record = buildRunRecord({
     source: "mr",
-    caseId: args.input.caseId,
-    rep: args.input.rep,
-    model: args.modelId,
+    caseId: context.caseId,
+    rep: context.rep,
+    model: context.modelId,
     completedAt: pass.finishedAt,
     result,
-    ...(args.input.modelFallback !== undefined
-      ? { modelFallback: args.input.modelFallback }
+    ...(context.modelFallback !== undefined
+      ? { modelFallback: context.modelFallback }
       : {}),
   });
-  const recordPath = await persistRunRecord(args.input, record);
+  const recordPath = await persistRunRecord(context, record);
   return {
     result: {
       runId: pass.runId,
@@ -450,7 +557,18 @@ async function executeSinglePass(args: {
       ledgerHitCount: pass.ledgerHitCount,
       modelCalls: pass.modelCalls,
       skillBashCalls: pass.skillBashCalls,
-      ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
+      ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
+      ...(context.repoSnapshotSide !== undefined
+        ? { repoSnapshotSide: context.repoSnapshotSide }
+        : {}),
+      coverage: pass.coverage,
+      timings: {
+        auditStartedAt: context.startedAt.getTime(),
+        auditEndedAt: timing.lastRequestEndAt,
+        interPassReportMs: timing.interPassReportMs,
+        reportCallbacksMs: timing.reportCallbacksMs,
+        phaseSpans: timing.phaseSpans,
+      },
     },
     runId: pass.runId,
     usage: pass.usage,
@@ -459,97 +577,39 @@ async function executeSinglePass(args: {
   };
 }
 
-// ---------------------------------------------------------------------------
-// 分片路径（ADR-0039 决策 2 / 4 / 5 / 6 / 7 / 10）
-// ---------------------------------------------------------------------------
-
-async function executeShardedPasses(args: {
-  readonly input: ReviewRunInput;
-  readonly runtime: ReviewRuntime;
-  readonly modelId: string;
-  readonly shards: readonly Shard[];
-  readonly startedAt: Date;
-  readonly boundary: MrBoundaryDecision;
-  readonly mrFilter?: MrFilterRecord;
-  readonly emit: RunProgressSink;
-}): Promise<ReviewOutcome> {
-  const total = args.shards.length;
-  // attempt 目录名 = run 入口 startedAt（仅目录名，不是 runId）；每次尝试独占
-  // 一组片产物，重跑不覆盖历史转录（ADR-0039 决策 6）。
-  const attempt = `attempt-${buildRunId(args.startedAt)}`;
-  const runsDir = runDirPath(args.input.runsRoot);
-  const auditRoot = path.join(args.input.runsRoot, "audit");
-  // 规则 Skill 装载与装载审计只做一次（ADR-0039 决策 4）
-  const loaded = await loadRuleSkillSet(args.input, args.runtime);
-
-  const executed: Array<{ readonly shard: Shard; readonly pass: ReviewPassResult }> = [];
-  let shardStartedAt = args.startedAt;
-  for (const shard of args.shards) {
-    const dirName = shardDirName(shard.index);
-    const pass = await runReviewPass({
-      caseId: args.input.caseId,
-      repoPath: args.input.repoPath,
-      issueDescription: args.input.issueDescription,
-      apiKey: args.input.apiKey,
-      fetch: args.input.fetch,
-      runtime: args.runtime,
-      modelId: args.modelId,
-      rep: args.input.rep,
-      ...(args.input.baseUrl !== undefined ? { baseUrl: args.input.baseUrl } : {}),
-      diff: shard.diff,
-      initialDiff: composeShardInput(shard),
-      ruleSkills: loaded.skills,
-      ruleSkillAudit: loaded.audit,
-      runDir: path.join(runsDir, "shards", attempt, dirName),
-      auditDir: path.join(auditRoot, "shards", attempt, dirName),
-      startedAt: shardStartedAt,
-      // 全局边界 / 预过滤 / 配置只在聚合审计记一次：片内审计不带这三项
-      boundary: { degraded: false },
-      ...(args.input.tipsConfidenceMin !== undefined
-        ? { tipsConfidenceMin: args.input.tipsConfidenceMin }
-        : {}),
-      ...(args.input.tipsSeverityMin !== undefined
-        ? { tipsSeverityMin: args.input.tipsSeverityMin }
-        : {}),
-      shard: { index: shard.index, total },
-      emit: withShardLabel(args.emit, { index: shard.index, total }),
-    });
-    executed.push({ shard, pass });
-    // 片级上报缝（ADR-0045）：该片 findings 定型、下一片开始前（串行 await）。
-    // 报文载荷生成是一次性模型调用，续写本片已关闭的时间线（ADR-0076）。
-    await withRequestTimelineAppend(path.join(runsDir, "shards", attempt, dirName), () =>
-      notifyShardFindings(args.input, { index: shard.index, total }, pass.findings, shard.files),
-    );
-    shardStartedAt = pass.finishedAt;
-  }
-
-  return aggregateShards({
-    input: args.input,
-    modelId: args.modelId,
-    startedAt: args.startedAt,
-    boundary: args.boundary,
-    ruleSkillAudit: loaded.audit,
-    ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
-    runsDir,
-    auditRoot,
-    executed,
+/**
+ * 分片路径（ADR-0039）：串行跑每片，片间执行上报回调，最后聚合。
+ * 目录布局、片标签与 `startedAt` 递进由 `buildPass` 与这里共同保证。
+ */
+async function executeShardedPasses(
+  context: ReviewRunContext,
+  shards: readonly Shard[],
+): Promise<ReviewOutcome> {
+  const total = shards.length;
+  const descriptors = shards.map((shard) => ({ kind: "shard" as const, shard, total }));
+  const executed = await runPasses(context, descriptors, {
+    concurrency: context.runtime.limits.split.concurrency,
   });
+  return aggregateShards(context, executed);
 }
 
-async function aggregateShards(args: {
-  readonly input: ReviewRunInput;
-  readonly modelId: string;
-  readonly startedAt: Date;
-  readonly boundary: MrBoundaryDecision;
-  readonly ruleSkillAudit: readonly RuleSkillAudit[];
-  readonly mrFilter?: MrFilterRecord;
-  readonly runsDir: string;
-  readonly auditRoot: string;
-  readonly executed: readonly { readonly shard: Shard; readonly pass: ReviewPassResult }[];
-}): Promise<ReviewOutcome> {
-  const findings = mergeShardFindings(args.executed.map((entry) => entry.pass.findings));
+async function aggregateShards(
+  context: ReviewRunContext,
+  executed: readonly ExecutedPass[],
+): Promise<ReviewOutcome> {
+  const findings = mergeShardFindings(executed.map((entry) => entry.pass.findings));
+  // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
+  const coverage = mergeCoverageLedgers(executed.map((entry) => entry.pass.coverage));
+  // 覆盖缺口补漏（F-01b）：各片补漏审计求和；未启用时整键不写。
+  const coverageRepair = mergeCoverageRepairAudits(
+    executed.flatMap((entry) =>
+      entry.pass.audit.coverageRepair !== undefined ? [entry.pass.audit.coverageRepair] : [],
+    ),
+  );
   // 单文件超预算截取留痕（ADR-0070）：片序 → 块序，无截取时为空数组
-  const shardTruncation = args.executed.flatMap((entry) => entry.shard.truncated);
+  const shardTruncation = executed.flatMap((entry) =>
+    entry.descriptor.kind === "shard" ? entry.descriptor.shard.truncated : [],
+  );
 
   let usage = ZERO_USAGE;
   let toolCalls = 0;
@@ -567,14 +627,22 @@ async function aggregateShards(args: {
   const candidateNormalizations: CandidateNormalizationRecord[] = [];
   const rejectionCounts: Record<RejectionStage, number> = {
     SCHEMA_INVALID: 0,
-    NON_ENGLISH: 0,
     NO_EVIDENCE: 0,
+    EVIDENCE_UNGROUNDED: 0,
     VERIFICATION_FAILED: 0,
     OUT_OF_SCOPE: 0,
     DUPLICATE_ID: 0,
   };
+  const evidenceGroundingCounts = {
+    checked: 0,
+    grounded: 0,
+    unverified: 0,
+    unverifiable: 0,
+    dropped: 0,
+  };
+  let evidenceGroundingMode: "warn" | "drop" | undefined;
 
-  for (const { pass } of args.executed) {
+  for (const { pass } of executed) {
     usage = addUsage(usage, pass.usage);
     toolCalls += pass.toolCalls;
     rounds = Math.max(rounds, pass.rounds);
@@ -599,6 +667,12 @@ async function aggregateShards(args: {
     for (const [stage, count] of Object.entries(pass.audit.rejectionCounts ?? {})) {
       rejectionCounts[stage as RejectionStage] += count;
     }
+    if (pass.audit.evidenceGrounding !== undefined) {
+      evidenceGroundingMode = pass.audit.evidenceGrounding.mode;
+      for (const key of ["checked", "grounded", "unverified", "unverifiable", "dropped"] as const) {
+        evidenceGroundingCounts[key] += pass.audit.evidenceGrounding[key];
+      }
+    }
     // 聚合 skillPassLog：把片内 basename 重写成 runs 目录相对路径，
     // 这样 export / session 索引能直接寻址到 shards/attempt-…/sNN 下的转录
     const passRunDir = path.dirname(pass.transcriptPath);
@@ -608,7 +682,7 @@ async function aggregateShards(args: {
         ...(entry.transcriptFile !== undefined
           ? {
               transcriptFile: relativePosix(
-                args.runsDir,
+                context.runsDir,
                 path.join(passRunDir, entry.transcriptFile),
               ),
             }
@@ -617,30 +691,56 @@ async function aggregateShards(args: {
     }
   }
 
-  const finishedAt = args.executed.at(-1)?.pass.finishedAt ?? new Date();
-  const aggRunId = args.executed[0]?.pass.runId;
+  const finishedAt = executed.at(-1)?.pass.finishedAt ?? new Date();
+  const aggRunId = executed[0]?.pass.runId;
   if (aggRunId === undefined) {
     // 防御：分片路径至少一片（planReviewShards 保证非空）
     throw new Error("internal: sharded review produced no shard results");
   }
 
-  const shardAudits: ShardAuditRecord[] = args.executed.map(({ shard, pass }) => ({
-    index: shard.index,
-    files: shard.files.length,
-    chars: shard.chars,
-    filePaths: shard.files,
-    runId: pass.runId,
-    status: "ok",
-    complete: pass.complete,
-    truncated: pass.audit.truncated,
-    ...(args.boundary.degraded ? { domainWarning: args.boundary.domainWarning } : {}),
-    usage: pass.usage,
-    rounds: pass.rounds,
-    toolCalls: pass.toolCalls,
-  }));
+  const timings: ReviewTimings = {
+    auditStartedAt: context.startedAt.getTime(),
+    auditEndedAt: Math.max(...executed.map((entry) => entry.timing.lastRequestEndAt)),
+    interPassReportMs: executed.reduce(
+      (sum, entry) => sum + entry.timing.interPassReportMs,
+      0,
+    ),
+    reportCallbacksMs: executed.reduce(
+      (sum, entry) => sum + entry.timing.reportCallbacksMs,
+      0,
+    ),
+    phaseSpans: executed.flatMap((entry) => {
+      if (entry.descriptor.kind !== "shard") {
+        return entry.timing.phaseSpans;
+      }
+      const shardIndex = entry.descriptor.shard.index;
+      return entry.timing.phaseSpans.map((span) => ({ ...span, shardIndex }));
+    }),
+  };
 
-  const tipsFilter = summarizeTipsFilter(findings, args.input.tipsConfidenceMin);
-  const severityFilter = summarizeSeverityFilter(findings, args.input.tipsSeverityMin);
+  const shardAudits: ShardAuditRecord[] = executed.map(({ descriptor, pass }) => {
+    if (descriptor.kind !== "shard") {
+      throw new Error("internal: aggregate saw a single-pass descriptor");
+    }
+    const shard = descriptor.shard;
+    return {
+      index: shard.index,
+      files: shard.files.length,
+      chars: shard.chars,
+      filePaths: shard.files,
+      runId: pass.runId,
+      status: "ok",
+      complete: pass.complete,
+      truncated: pass.audit.truncated,
+      ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
+      usage: pass.usage,
+      rounds: pass.rounds,
+      toolCalls: pass.toolCalls,
+    };
+  });
+
+  const tipsFilter = summarizeTipsFilter(findings, context.tipsConfidenceMin);
+  const severityFilter = summarizeSeverityFilter(findings, context.tipsSeverityMin);
   const audit: RunAudit = {
     // 聚合审计不重复承载正文（正文在各片审计里），只做账目；
     // 解析失败记录是诊断，聚合进来让单份审计也能解释「候选为什么丢了」。
@@ -652,90 +752,101 @@ async function aggregateShards(args: {
     truncated,
     truncationReasons,
     // 规则 Skill 装载审计在聚合层记一次（ADR-0039 决策 4 / 7）
-    ruleSkill: args.ruleSkillAudit,
+    ruleSkill: context.ruleSkillAudit,
     shards: shardAudits,
+    coverage,
+    ...(coverageRepair.enabled ? { coverageRepair } : {}),
     ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
     ...(Object.values(rejectionCounts).some((count) => count > 0) ? { rejectionCounts } : {}),
+    ...(evidenceGroundingMode !== undefined && evidenceGroundingCounts.checked > 0
+      ? { evidenceGrounding: { mode: evidenceGroundingMode, ...evidenceGroundingCounts } }
+      : {}),
     // 模型替换留痕（ADR-0080）：聚合审计只记一次；无替换整键缺席
-    ...(args.input.modelFallback !== undefined
-      ? { modelFallback: args.input.modelFallback }
+    ...(context.modelFallback !== undefined
+      ? { modelFallback: context.modelFallback }
       : {}),
   };
 
   const auditContent = buildAuditFileContent({
     runId: aggRunId,
-    caseId: args.input.caseId,
-    model: args.modelId,
+    caseId: context.caseId,
+    model: context.modelId,
     effort: LOCKED_EFFORT_LABEL,
-    startedAt: args.startedAt,
+    startedAt: context.startedAt,
     finishedAt,
     rounds,
     toolCalls,
     usage,
     findings,
     audit,
-    ...(args.boundary.degraded ? { mrBoundary: args.boundary.mrBoundary } : {}),
-    ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
-    ...(args.input.config !== undefined ? { config: args.input.config } : {}),
+    ...(context.boundary.degraded ? { mrBoundary: context.boundary.mrBoundary } : {}),
+    ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
+    ...(context.config !== undefined ? { config: context.config } : {}),
   });
-  const auditPath = await writeAuditFile(args.auditRoot, auditContent);
+  const auditPath = await writeAuditFile(context.auditRoot, auditContent);
 
   // 聚合 reviews_en.json（唯一对外真源）
   const reviewsPath = await writeReviewsEn(
-    args.runsDir,
+    context.runsDir,
     buildReviewsExport({
       generatedAt: finishedAt,
       runId: aggRunId,
       source: "mr",
-      caseId: args.input.caseId,
-      rep: args.input.rep,
-      model: args.modelId,
+      caseId: context.caseId,
+      rep: context.rep,
+      model: context.modelId,
       findings,
     }),
   );
 
   const result: RunResult = {
-    caseId: args.input.caseId,
-    model: args.modelId,
+    caseId: context.caseId,
+    model: context.modelId,
     findings,
     usage,
     rounds,
     toolCalls,
     audit,
     auditPath,
-    ...(args.boundary.degraded ? { domainWarning: args.boundary.domainWarning } : {}),
+    ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
   };
-  const shardRecords: ShardRecord[] = args.executed.map(({ shard, pass }) => ({
-    index: shard.index,
-    runId: pass.runId,
-    files: shard.files.length,
-    chars: shard.chars,
-    complete: pass.complete,
-    truncated: pass.audit.truncated,
-    usage: pass.usage,
-    rounds: pass.rounds,
-    toolCalls: pass.toolCalls,
-    transcriptFile: relativePosix(args.runsDir, pass.transcriptPath),
-    auditFile: relativePosix(args.auditRoot, pass.auditPath),
-    ...(args.boundary.degraded ? { domainWarning: args.boundary.domainWarning } : {}),
-  }));
+  const shardRecords: ShardRecord[] = executed.map(({ descriptor, pass }) => {
+    if (descriptor.kind !== "shard") {
+      throw new Error("internal: aggregate saw a single-pass descriptor");
+    }
+    const shard = descriptor.shard;
+    return {
+      index: shard.index,
+      runId: pass.runId,
+      files: shard.files.length,
+      chars: shard.chars,
+      complete: pass.complete,
+      truncated: pass.audit.truncated,
+      usage: pass.usage,
+      rounds: pass.rounds,
+      toolCalls: pass.toolCalls,
+      transcriptFile: relativePosix(context.runsDir, pass.transcriptPath),
+      auditFile: relativePosix(context.auditRoot, pass.auditPath),
+      ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
+    };
+  });
   const record = buildRunRecord({
     source: "mr",
-    caseId: args.input.caseId,
-    rep: args.input.rep,
-    model: args.modelId,
+    caseId: context.caseId,
+    rep: context.rep,
+    model: context.modelId,
     completedAt: finishedAt,
     result,
     shards: shardRecords,
-    ...(args.input.modelFallback !== undefined
-      ? { modelFallback: args.input.modelFallback }
+    ...(context.modelFallback !== undefined
+      ? { modelFallback: context.modelFallback }
       : {}),
   });
-  const recordPath = await persistRunRecord(args.input, record);
+  const recordPath = await persistRunRecord(context, record);
 
   return {
     result: {
@@ -743,59 +854,25 @@ async function aggregateShards(args: {
       record,
       recordPath,
       auditPath,
-      transcriptPath: args.executed[0]?.pass.transcriptPath ?? "",
-      transcriptPaths: args.executed.map((entry) => entry.pass.transcriptPath),
+      transcriptPath: executed[0]?.pass.transcriptPath ?? "",
+      transcriptPaths: executed.map((entry) => entry.pass.transcriptPath),
       reviewsPath,
       ledgerHitCount,
       modelCalls,
       skillBashCalls,
-      ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
+      ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
+      ...(context.repoSnapshotSide !== undefined
+        ? { repoSnapshotSide: context.repoSnapshotSide }
+        : {}),
       ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
+      coverage,
+      timings,
     },
     runId: aggRunId,
     usage,
     truncated,
     findings,
   };
-}
-
-/** 规则 Skill 装载（ADR-0012 / ADR-0014 / ADR-0018）：编排层只做一次 */
-async function loadRuleSkillSet(
-  input: ReviewRunInput,
-  runtime: ReviewRuntime,
-): Promise<{ readonly skills: readonly RuleSkill[]; readonly audit: readonly RuleSkillAudit[] }> {
-  const skills = await ruleSkillsOf(input, runtime);
-  return { skills, audit: skills.map(toRuleSkillAudit) };
-}
-
-async function ruleSkillsOf(
-  input: ReviewRunInput,
-  runtime: ReviewRuntime,
-): Promise<readonly RuleSkill[]> {
-  const loadRuleSkillsFn = input.ruleSkillLoader ?? loadRuleSkills;
-  const explicitZips =
-    input.ruleSkillZips ?? (input.ruleSkillZip !== undefined ? [input.ruleSkillZip] : undefined);
-  return loadRuleSkillsFn({
-    repoPath: input.repoPath,
-    cacheRoot: path.join(input.runsRoot, ".cache", "rule-skills"),
-    ...(explicitZips !== undefined ? { explicitZipPaths: explicitZips } : {}),
-    ...(input.ruleSkillDirs !== undefined ? { ruleSkillDirs: input.ruleSkillDirs } : {}),
-    ...(input.strictRuleSkill !== undefined ? { strict: input.strictRuleSkill } : {}),
-    // ADR-0025：归档上限与解压超时来自配置快照（缺省 = 历史常量）
-    limits: {
-      ...runtime.limits.archive,
-      timeoutMs: runtime.limits.timeouts.ruleSkillExtractMs,
-    },
-  });
-}
-
-/** 片上标签：仅加在非 run 事件上（run.start/end 由外层独占） */
-function withShardLabel(emit: RunProgressSink, shard: ShardLabel): RunProgressSink {
-  return (event) => emit(event.kind === "run" ? event : { ...event, shard });
-}
-
-function shardDirName(index: number): string {
-  return `s${String(index).padStart(2, "0")}`;
 }
 
 /** 绝对路径 → 相对基准目录的 POSIX 路径（产物可搬迁） */
@@ -807,11 +884,11 @@ function relativePosix(baseDir: string, filePath: string): string {
  * 记录落盘单点：persistRecord=false（执行缝模式）时内核不落盘、返回空串——
  * runner 是记录唯一写者，防双写与孤儿文件。
  */
-function persistRunRecord(input: ReviewRunInput, record: RunRecord): Promise<string> {
-  if (input.persistRecord === false) {
+function persistRunRecord(context: ReviewRunContext, record: RunRecord): Promise<string> {
+  if (!context.persistRecord) {
     return Promise.resolve("");
   }
-  return writeRunRecord(input.runsRoot, record);
+  return writeRunRecord(context.runsRoot, record);
 }
 
 /**
@@ -828,23 +905,4 @@ function summarizeFindings(findings: readonly Finding[]): {
     bySeverity[finding.severity] += 1;
   }
   return { count: findings.length, bySeverity };
-}
-
-/**
- * RuleSkill → 审计留痕投影：source/digest/name + 降级原因 + 装载诊断
- * （code/path 窄投影；path 已净化为缓存目录相对 POSIX）。
- * 缺席省键纪律：diagnostics 空 / 无降级时省键。
- */
-function toRuleSkillAudit(skill: RuleSkill): RuleSkillAudit {
-  return {
-    source: skill.source.path,
-    // zip 形态省略（历史审计字节不变）；目录形态才标出来（ADR-0018）
-    ...(skill.source.kind === "dir" ? { kind: skill.source.kind } : {}),
-    digest: skill.digest,
-    name: skill.name,
-    ...(skill.degradedReason !== undefined ? { degradedReason: skill.degradedReason } : {}),
-    ...(skill.diagnostics.length > 0
-      ? { diagnostics: skill.diagnostics.map((diagnostic) => ({ code: diagnostic.code, path: diagnostic.path })) }
-      : {}),
-  };
 }

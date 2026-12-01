@@ -6,8 +6,9 @@ import {
   skillCandidateIdTemplate,
 } from "./skill-pass-brief.js";
 
-// skill 检视会话提示词（ADR-0014）：会话首消息 = skill 块 + 输出契约；
-// Phase 6 简报 = 存活候选清单（无候选 ⇒ undefined，阶段消息逐字节不变）。
+// skill 检视会话提示词（ADR-0014 / ADR-0090 中文原生）：会话首消息 =
+// skill 块 + 输出契约；Phase 6 简报 = 存活候选清单（无候选 ⇒ undefined，
+// 阶段消息逐字节不变）。
 
 const SKILL: RuleSkill = {
   name: "sample-rule",
@@ -23,14 +24,19 @@ function candidate(overrides: Record<string, unknown> = {}): Record<string, unkn
   return {
     id: "RULE-CHECK@sample-rule@src/Foo.java:42",
     severity: "P1",
-    category: "CORRECTNESS",
+    category: "可靠性",
     file: "src/Foo.java",
     line: 42,
-    title: "Null dereference",
-    description: "The value may be null at this call site.",
+    title: "空指针解引用",
+    description: "该调用点的返回值可能为 null。",
     evidence: ["method Foo.bar at src/Foo.java:42"],
     rule: "sample-rule",
     confidence: 0.7,
+    tips: {
+      review: "[缺陷类型] 未判空即解引用。影响评估：抛 NullPointerException。",
+      suggestion: "[重构思路] 判空。代码示例：`if (x == null) return;`",
+      subcategory: "空指针安全",
+    },
     ...overrides,
   };
 }
@@ -44,16 +50,42 @@ test("会话首消息：内核 skill 块（真实 pack 路径）+ 宿主平台�
   // ADR-0020：平台信息进会话指令（按当前 OS 选 bash 命令）
   expect(prompt).toContain("Host platform: Windows (win32, x64)");
   expect(prompt).toContain("prefer `python` over `python3`");
-  expect(prompt).toContain('{"candidates": [<finding objects per the Finding schema>, ...]}');
+  expect(prompt).toContain('{"candidates": [<符合 Finding 模式的对象>, ...]}');
+  // ADR-0108：输出外壳以宿主契约为准；无候选也必须给空数组
+  expect(prompt).toContain("输出格式以本节契约为准");
+  expect(prompt).toContain('即使没有候选，也必须输出 {"candidates": []}');
+  expect(prompt).toContain("不要使用 findings / issues / violations 等其它键");
   expect(prompt).toContain("RULE-CHECK@sample-rule@<file>:<line>");
-  expect(prompt).toContain('"rule" field to the id of the specific rule from this skill\'s rules/');
-  expect(prompt).toContain('e.g. "GEN-SQL-001"');
-  expect(prompt).toContain('Use "sample-rule" only when the finding does not map to any single rule');
-  expect(prompt).toContain("ENGLISH ONLY");
-  expect(prompt).toContain("Evidence is mandatory");
+  expect(prompt).toContain('"rule" 字段填该意见违反的本 skill rules/ 里具体规则的 frontmatter id');
+  expect(prompt).toContain('如 "GEN-SQL-001"');
+  expect(prompt).toContain('只有无法对应到单条规则时才用 "sample-rule"');
+  expect(prompt).toContain("自然语言字段（title / description / tips 各字段）一律中文");
+  expect(prompt).toContain("证据必填");
+  // 代码 MR：保持旧的代码口径（既有 trace 逐字节不变）
+  expect(prompt).toContain("再按本 skill 的规则检查变更代码");
+  expect(prompt).toContain("证据必填（符号 + 行号 + 摘录）");
+  expect(prompt).not.toContain("检查本次变更文件（代码与文档）");
   // 规则 Skill 去重软约束：硬去重仍由 category 归一 + candidate-merge 承担
-  expect(prompt).toContain("Do not repeat a finding the main session already reported");
+  expect(prompt).toContain("不要重复主会话已报告的同一文件同一行的问题");
+  // 包内文件读取口径（ADR-0107）：get_file 回退包根 / skill:// 强制读包
+  expect(prompt).toContain("仓库里找不到时回退到包根");
+  expect(prompt).toContain("skill://<包内相对路径> 强制读包");
   expect(prompt).toContain('{"candidates": []}');
+});
+
+test("docMode：通用契约改用文档证据口径，并让位给专用 SKILL.md", () => {
+  const prompt = buildSkillPassInvocation(
+    SKILL,
+    { platform: "linux", arch: "x64" },
+    { docMode: true },
+  );
+
+  expect(prompt).toContain("检查本次变更文件（代码与文档）");
+  expect(prompt).toContain("文档用引文 + 目标文件:行 + review.get_file 的结果");
+  expect(prompt).toContain("若本 skill 的 SKILL.md 对证据、示例或严重级有更具体规定，以其为准");
+  expect(prompt).toContain("检视被检对象请用 review.* 工具");
+  expect(prompt).toContain("规则违例或文档问题");
+  expect(prompt).not.toContain("再按本 skill 的规则检查变更代码");
 });
 
 test("会话首消息缺省用当前进程平台（有平台行即可；不钉死具体 OS）", () => {
@@ -76,18 +108,6 @@ test("无候选（无批次 / 批次全空）⇒ undefined（阶段消息逐字�
 });
 
 test("候选清单：按 skill 分组、固定键序、提示逐条裁定", () => {
-  const shuffled = {
-    confidence: 0.7,
-    rule: "sample-rule",
-    line: 42,
-    file: "src/Foo.java",
-    category: "CORRECTNESS",
-    severity: "P1",
-    id: "RULE-CHECK@sample-rule@src/Foo.java:42",
-    title: "Null dereference",
-    description: "The value may be null at this call site.",
-    evidence: ["method Foo.bar at src/Foo.java:42"],
-  };
   const brief = buildSkillCandidatesBrief([
     { skill: "a", candidates: [candidate()] },
     { skill: "b", candidates: [] },
@@ -100,11 +120,11 @@ test("候选清单：按 skill 分组、固定键序、提示逐条裁定", () =
   expect(text).toContain('<skill name="c">');
   expect(text).not.toContain('<skill name="b">');
   expect(text).toContain(
-    '{"id":"RULE-CHECK@sample-rule@src/Foo.java:42","severity":"P1","category":"CORRECTNESS","file":"src/Foo.java","line":42,"title":"Null dereference"',
+    '{"id":"RULE-CHECK@sample-rule@src/Foo.java:42","severity":"P1","category":"可靠性","file":"src/Foo.java","line":42,"title":"空指针解引用"',
   );
   // 键序固定：与入参键序无关（id 恒在首位）
   expect(text.indexOf('"id"')).toBeLessThan(text.indexOf('"severity"'));
-  expect(text).toContain("must appear in your verdicts array");
+  expect(text).toContain("上面每条候选 id 都必须出现在你的 verdicts 数组里");
 });
 
 test("schema 非法候选原样序列化（交给候选拦截链的 SCHEMA_INVALID）", () => {

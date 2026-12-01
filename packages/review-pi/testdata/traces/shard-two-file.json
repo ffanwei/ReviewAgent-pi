@@ -10,25 +10,25 @@
   },
   "toolsVariants": [
     {
-      "digest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+      "digest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
       "tools": [
         {
           "type": "function",
           "function": {
             "name": "review_get_diff",
-            "description": "Return the unified diff of the merge request under review.",
+            "description": "返回本次受检合并请求（MR）的 unified diff。",
             "parameters": {
               "type": "object",
               "properties": {
                 "limit": {
                   "type": "integer",
                   "minimum": 1,
-                  "description": "Maximum number of diff lines to return (page size)."
+                  "description": "最多返回的 diff 行数（页大小）。"
                 },
                 "offset": {
                   "type": "integer",
                   "minimum": 1,
-                  "description": "1-based line number of the first diff line to return."
+                  "description": "要返回的首行 diff 行号（1 起算）。"
                 }
               },
               "required": [],
@@ -41,13 +41,13 @@
           "type": "function",
           "function": {
             "name": "review_get_symbol",
-            "description": "Look up a symbol by its simple name across the configured source languages and return signature-level declarations (kind, modifiers, return type, parameters, line number; no method bodies). Type matches include their members.",
+            "description": "按简单名在已配置的源码语言中查找符号，返回签名级声明（种类、修饰符、返回类型、参数、行号；不含方法体）。类型命中含其成员。符号索引支持 Java、TypeScript/JavaScript、Python、Go、C/C++；其他语言（如 C#、Rust、PHP）请改用 review.search_code 做文本定位。",
             "parameters": {
               "type": "object",
               "properties": {
                 "symbol": {
                   "type": "string",
-                  "description": "Simple (unqualified) symbol name to look up, e.g. \"sumFirst\" or \"MathUtils\"."
+                  "description": "要查找的简单（非限定）符号名，例如 \"sumFirst\" 或 \"MathUtils\"。"
                 }
               },
               "required": [
@@ -62,21 +62,21 @@
           "type": "function",
           "function": {
             "name": "review_get_file",
-            "description": "Read a file from the repository snapshot. Supports an optional 1-based inclusive line range (startLine/endLine).",
+            "description": "读取仓库快照中的文件。可选用 1 起算的闭区间行范围（startLine/endLine）。",
             "parameters": {
               "type": "object",
               "properties": {
                 "endLine": {
                   "type": "integer",
-                  "description": "Last line to read (1-based, inclusive). Optional; defaults to end of file."
+                  "description": "读取的最后一行（1 起算、含端点）。可选，缺省到文件末尾。"
                 },
                 "path": {
                   "type": "string",
-                  "description": "Repository-relative POSIX path of the file to read."
+                  "description": "要读取文件的仓库相对 POSIX 路径。"
                 },
                 "startLine": {
                   "type": "integer",
-                  "description": "First line to read (1-based, inclusive). Optional; defaults to 1."
+                  "description": "读取的首行（1 起算、含端点）。可选，缺省为 1。"
                 }
               },
               "required": [
@@ -91,13 +91,13 @@
           "type": "function",
           "function": {
             "name": "review_find_references",
-            "description": "Find name-level references to a symbol across the configured source languages (whole-word, case-sensitive match; no type resolution, so overloads and overrides are not distinguished). Returns declaration and usage sites with their enclosing symbols.",
+            "description": "在已配置的源码语言中查找某符号的名称级引用（整词、区分大小写；不做类型解析，重载与覆写不区分）。返回声明与使用位置及其所属符号。支持 Java、TypeScript/JavaScript、Python、Go、C/C++；其他语言（如 C#、Rust、PHP）请改用 review.search_code。",
             "parameters": {
               "type": "object",
               "properties": {
                 "symbol": {
                   "type": "string",
-                  "description": "Simple (unqualified) symbol name to search for, e.g. \"sumFirst\" or \"MathUtils\"."
+                  "description": "要搜索的简单（非限定）符号名，例如 \"sumFirst\" 或 \"MathUtils\"。"
                 }
               },
               "required": [
@@ -112,13 +112,17 @@
           "type": "function",
           "function": {
             "name": "review_get_call_chain",
-            "description": "Build a name-level call chain around a method, function, or constructor: hop-1 callers, hop-2 callers of those callers, and callees invoked inside the declaration body. Whole-word name matching without type resolution; overloads are not distinguished.",
+            "description": "围绕某方法 / 函数 / 构造器构建名称级调用链：一跳调用方、二跳调用方，以及声明体内调用的被调方。整词名称匹配、不做类型解析；不区分重载。支持 Java、TypeScript/JavaScript、Python、Go、C/C++；其他语言（如 C#、Rust、PHP）请改用 review.search_code。同名声明很多时请用 file 收窄。",
             "parameters": {
               "type": "object",
               "properties": {
+                "file": {
+                  "type": "string",
+                  "description": "可选：限定声明的仓库相对 POSIX 路径，例如 \"src/foo.c\"；同名方法很多时用它收窄。"
+                },
                 "symbol": {
                   "type": "string",
-                  "description": "Simple name of the method, function, or constructor to build the chain around, e.g. \"sumFirst\"."
+                  "description": "构建调用链所用方法 / 函数 / 构造器的简单名，例如 \"sumFirst\"。"
                 }
               },
               "required": [
@@ -132,35 +136,35 @@
         {
           "type": "function",
           "function": {
-            "name": "review_search_rule",
-            "description": "Search the project rule base (defect-pattern and business rules) with a case-insensitive substring query. Returns matching rule entries; entries are statically configured per run.",
+            "name": "review_search_code",
+            "description": "在仓库快照中按文本或正则搜索，返回命中的「文件:行号:整行内容」。默认字面匹配、不区分大小写；literal 模式不解释正则元字符，需要 `|`、分组、字符类等写法时请传 regex:true。用于定位字符串、配置键、错误文案、日志消息等文本线索；已知符号名请优先用 review.get_symbol / review.find_references，符号工具不支持的语言（如 C#、Rust、PHP）则用本工具定位。结果有上限且不分页，命中过多时请收窄 query 或加 glob。正则使用 Rust regex 语法，不支持 lookaround 与反向引用。",
             "parameters": {
               "type": "object",
               "properties": {
+                "caseSensitive": {
+                  "type": "boolean",
+                  "description": "是否区分大小写。缺省 false（不区分）。"
+                },
+                "glob": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "限定搜索范围的文件 glob，支持 \"!\" 负向，例如 [\"src/**\", \"!**/*.test.ts\"]。缺省搜索整个仓库快照。"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 200,
+                  "description": "最多返回的命中行数。缺省 50，上限 200。"
+                },
                 "query": {
                   "type": "string",
-                  "description": "Case-insensitive substring to search for in rule titles and texts."
-                }
-              },
-              "required": [
-                "query"
-              ],
-              "additionalProperties": false
-            },
-            "strict": false
-          }
-        },
-        {
-          "type": "function",
-          "function": {
-            "name": "review_search_history",
-            "description": "Search historical review and defect records for this repository with a case-insensitive substring query. Returns matching history entries; entries are statically configured per run.",
-            "parameters": {
-              "type": "object",
-              "properties": {
-                "query": {
-                  "type": "string",
-                  "description": "Case-insensitive substring to search for in history entry titles and texts."
+                  "description": "要搜索的文本或正则。"
+                },
+                "regex": {
+                  "type": "boolean",
+                  "description": "为 true 时把 query 当作正则（Rust regex 语法）。缺省 false（字面）。"
                 }
               },
               "required": [
@@ -182,18 +186,18 @@
   "interactions": [
     {
       "kind": "review",
-      "requestHash": "sha256:c7bc7a388f4c5e64cd00ca7ecb9c0948d7bccda4a401a2bbecc2a4b910f80693",
+      "requestHash": "sha256:f0b606485d862e330d6d0a1f03537ed9467c392a0e686cfa34f6fe977c6d24fd",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 3,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -202,8 +206,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           }
         ]
       },
@@ -212,22 +216,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:64c7562e21ca90b964f5724905aa62e3858d45aa7de3df61b33b5c6617c977ea",
+      "requestHash": "sha256:0c8505294749ae69e6ae74556aa69e9a0918add5cd301abed44bcf25eed99eb2",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 5,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -236,8 +240,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -246,8 +250,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           }
         ]
       },
@@ -256,22 +260,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:c1a1a7af25da14f83810e49cd4fa4a26fdfcc4a8ac3740f6c9b9319a47f9f34c",
+      "requestHash": "sha256:48b9ea07443faf5c036a629d5fda0d6e0ece81b0ba505ee535bbe5056404f475",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 7,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -280,8 +284,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -290,8 +294,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -300,8 +304,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           }
         ]
       },
@@ -310,22 +314,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:b618a7f1650086e02ffa7ad0c8c3a9c86a73fa68a02e77412912ef59f0ed05c0",
+      "requestHash": "sha256:985721eca10dcd6037bd97c39f5a6fecb70e5b7a0af9deb6579bd1b0a44d062d",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 9,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -334,8 +338,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -344,8 +348,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -354,8 +358,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           },
           {
             "role": "assistant",
@@ -364,8 +368,8 @@
           },
           {
             "role": "user",
-            "chars": 337,
-            "hash": "sha256:a0bc8d5207c4fbac6f13b02ae0f8d290ff3757e79bd484391a09788cf45dbec5"
+            "chars": 139,
+            "hash": "sha256:8e96ea74e570a14e49ead6a9bded7d1cebe44d0fef2ecd512c18779edae0c3db"
           }
         ]
       },
@@ -374,22 +378,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:23edcf93f4986dc100683f5ac7dbab2dc628608c1508254f2ed0ca7cd823c186",
+      "requestHash": "sha256:7bac93a615da1b962423acdbc20cb4aa5b9ffa7a663c106e36247f9e36629679",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 11,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -398,8 +402,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -408,8 +412,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -418,8 +422,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           },
           {
             "role": "assistant",
@@ -428,8 +432,8 @@
           },
           {
             "role": "user",
-            "chars": 337,
-            "hash": "sha256:a0bc8d5207c4fbac6f13b02ae0f8d290ff3757e79bd484391a09788cf45dbec5"
+            "chars": 139,
+            "hash": "sha256:8e96ea74e570a14e49ead6a9bded7d1cebe44d0fef2ecd512c18779edae0c3db"
           },
           {
             "role": "assistant",
@@ -438,32 +442,32 @@
           },
           {
             "role": "user",
-            "chars": 1482,
-            "hash": "sha256:fafcd769ceeb36ab0bd4cfff6668ac1c6c07434e030ee847dbc595ad45d65976"
+            "chars": 1278,
+            "hash": "sha256:f7eb9ff6884b6faf6999ccc79644ca8e5de39017a0b338c1f92089bf5429731c"
           }
         ]
       },
       "response": {
         "status": 200,
         "contentType": "text/event-stream",
-        "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"candidates\\\":[{\\\"id\\\":\\\"F100\\\",\\\"severity\\\":\\\"P2\\\",\\\"category\\\":\\\"correctness\\\",\\\"file\\\":\\\"src/main/java/com/example/Alpha.java\\\",\\\"line\\\":3,\\\"title\\\":\\\"Sentinel finding in src/main/java\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"/com/example/Alpha.java\\\",\\\"description\\\":\\\"Sentinel finding description\\\",\\\"evidence\\\":[\\\"src/main/java/com/example/Alpha.java:3\\\"],\\\"rule\\\":\\\"sentinel-rule\\\",\\\"confidence\\\":0.5}]}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
+        "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"candidates\\\":[{\\\"id\\\":\\\"F100\\\",\\\"severity\\\":\\\"P2\\\",\\\"category\\\":\\\"可靠性\\\",\\\"file\\\":\\\"src/main/java/com/example/Alpha.java\\\",\\\"line\\\":3,\\\"title\\\":\\\"src/main/java/com/example/Alpha.java 中的哨兵意见\\\",\\\"description\\\":\\\"哨兵意见描述。\\\",\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\\"evidence\\\":[\\\"src/main/java/com/example/Alpha.java:3\\\"],\\\"rule\\\":\\\"sentinel-rule\\\",\\\"confidence\\\":0.5,\\\"tips\\\":{\\\"review\\\":\\\"[缺陷类型] 哨兵意见。影响评估：仅测试。\\\",\\\"suggestion\\\":\\\"[重构思路] 无。代码示例：```无```\\\",\\\"subcategory\\\":\\\"哨兵\\\"}}]}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:2d7dbc54fa266305333a9d269e402de38c5850d3ab0cbe14632345d6354fd9ee",
+      "requestHash": "sha256:50db00c279604894c238e27b128aa59aa9db73b6696a5620d901f6583f79ff57",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 13,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -472,8 +476,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -482,8 +486,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -492,8 +496,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           },
           {
             "role": "assistant",
@@ -502,8 +506,8 @@
           },
           {
             "role": "user",
-            "chars": 337,
-            "hash": "sha256:a0bc8d5207c4fbac6f13b02ae0f8d290ff3757e79bd484391a09788cf45dbec5"
+            "chars": 139,
+            "hash": "sha256:8e96ea74e570a14e49ead6a9bded7d1cebe44d0fef2ecd512c18779edae0c3db"
           },
           {
             "role": "assistant",
@@ -512,18 +516,18 @@
           },
           {
             "role": "user",
-            "chars": 1482,
-            "hash": "sha256:fafcd769ceeb36ab0bd4cfff6668ac1c6c07434e030ee847dbc595ad45d65976"
+            "chars": 1278,
+            "hash": "sha256:f7eb9ff6884b6faf6999ccc79644ca8e5de39017a0b338c1f92089bf5429731c"
           },
           {
             "role": "assistant",
-            "chars": 332,
-            "hash": "sha256:89fa25d2abac9bb18f6b832a24790066903a7eb159a14a37f1300f0752ce5fdb"
+            "chars": 388,
+            "hash": "sha256:a3c45dd4c9d5ed38fd91f5681ea893c3671a44991288f9f3024cd86940f18822"
           },
           {
             "role": "user",
-            "chars": 543,
-            "hash": "sha256:70dabd6a3f2857606691c8a8a045e4945c018e5df9a2edea712a9adc10236132"
+            "chars": 352,
+            "hash": "sha256:cc9a52b8ae9db73a151c3546c30ec7e60a791dfd4a0ed4153186db497035fa42"
           }
         ]
       },
@@ -532,22 +536,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"verdicts\\\":[{\\\"id\\\":\\\"F100\\\",\\\"pass\\\":true,\\\"r\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eason\\\":\\\"stub verdict\\\"}],\\\"complete\\\":true}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:0cc48e3ef7fa4ae870f1c81672e17abbd4cf83a79fce6b7564d97553136cdf15",
+      "requestHash": "sha256:d48a74444d8983bfc7d54fa7de50022eb066b116a03ebfb46439ad31f7ba3e94",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 3,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -556,8 +560,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           }
         ]
       },
@@ -566,22 +570,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:8998c04d08a52bc0ee84db5d8c5975ff0e0609ea8752e58aefdd5675922b925f",
+      "requestHash": "sha256:d370e8b3972393edd2585a323cfe41d05fe4afd876d6260150641537c893e3da",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 5,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -590,8 +594,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -600,8 +604,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           }
         ]
       },
@@ -610,22 +614,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:4165829ebf500e0197f7beb0cd4aac45dcb63b603895a78a0878a7ded38de95a",
+      "requestHash": "sha256:52e18262c4d5d26275dc9bb366331fb3c2ce15dd5c577dfb1855d0bc45858084",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 7,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -634,8 +638,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -644,8 +648,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -654,8 +658,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           }
         ]
       },
@@ -664,22 +668,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:a1350ff93b379ca61e1ca968ae207affe98151c31b6336fc2720e45aec39c8f1",
+      "requestHash": "sha256:53559ea3a928a2eb3b5124346af5da539ff7c09636363fc646286d50a1f8217a",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 9,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -688,8 +692,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -698,8 +702,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -708,8 +712,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           },
           {
             "role": "assistant",
@@ -718,8 +722,8 @@
           },
           {
             "role": "user",
-            "chars": 337,
-            "hash": "sha256:a0bc8d5207c4fbac6f13b02ae0f8d290ff3757e79bd484391a09788cf45dbec5"
+            "chars": 139,
+            "hash": "sha256:8e96ea74e570a14e49ead6a9bded7d1cebe44d0fef2ecd512c18779edae0c3db"
           }
         ]
       },
@@ -728,22 +732,22 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:22542bf167311969baac9ca38c11441ca8cba2c80c6021effdab7f7c539b7663",
+      "requestHash": "sha256:59276c3a7b86b6cb02ae0e00bcc65eb99300e49c7e9b804078236a6d3a7d69e1",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 11,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -752,8 +756,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -762,8 +766,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -772,8 +776,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           },
           {
             "role": "assistant",
@@ -782,8 +786,8 @@
           },
           {
             "role": "user",
-            "chars": 337,
-            "hash": "sha256:a0bc8d5207c4fbac6f13b02ae0f8d290ff3757e79bd484391a09788cf45dbec5"
+            "chars": 139,
+            "hash": "sha256:8e96ea74e570a14e49ead6a9bded7d1cebe44d0fef2ecd512c18779edae0c3db"
           },
           {
             "role": "assistant",
@@ -792,32 +796,32 @@
           },
           {
             "role": "user",
-            "chars": 1482,
-            "hash": "sha256:fafcd769ceeb36ab0bd4cfff6668ac1c6c07434e030ee847dbc595ad45d65976"
+            "chars": 1278,
+            "hash": "sha256:f7eb9ff6884b6faf6999ccc79644ca8e5de39017a0b338c1f92089bf5429731c"
           }
         ]
       },
       "response": {
         "status": 200,
         "contentType": "text/event-stream",
-        "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"candidates\\\":[{\\\"id\\\":\\\"F200\\\",\\\"severity\\\":\\\"P2\\\",\\\"category\\\":\\\"correctness\\\",\\\"file\\\":\\\"src/main/java/com/example/Beta.java\\\",\\\"line\\\":3,\\\"title\\\":\\\"Sentinel finding in src/main/java\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"/com/example/Beta.java\\\",\\\"description\\\":\\\"Sentinel finding description\\\",\\\"evidence\\\":[\\\"src/main/java/com/example/Beta.java:3\\\"],\\\"rule\\\":\\\"sentinel-rule\\\",\\\"confidence\\\":0.5}]}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
+        "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"candidates\\\":[{\\\"id\\\":\\\"F200\\\",\\\"severity\\\":\\\"P2\\\",\\\"category\\\":\\\"可靠性\\\",\\\"file\\\":\\\"src/main/java/com/example/Beta.java\\\",\\\"line\\\":3,\\\"title\\\":\\\"src/main/java/com/example/Beta.java 中的哨兵意见\\\",\\\"description\\\":\\\"哨兵意见描述。\\\",\\\"\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"evidence\\\":[\\\"src/main/java/com/example/Beta.java:3\\\"],\\\"rule\\\":\\\"sentinel-rule\\\",\\\"confidence\\\":0.5,\\\"tips\\\":{\\\"review\\\":\\\"[缺陷类型] 哨兵意见。影响评估：仅测试。\\\",\\\"suggestion\\\":\\\"[重构思路] 无。代码示例：```无```\\\",\\\"subcategory\\\":\\\"哨兵\\\"}}]}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     },
     {
       "kind": "review",
-      "requestHash": "sha256:16991df6a9dee5770ebac0dbf7a6654b7fe782556fbf4e43051833e7d78cfedc",
+      "requestHash": "sha256:d5553e17511b29f9214d1646b9265666448a3acfb0f5a5e74626b070b62f876a",
       "requestShape": {
         "model": "deepseek-v4-flash",
         "stream": true,
         "maxTokens": 32768,
-        "toolsDigest": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d",
+        "toolsDigest": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d",
         "messageCount": 13,
         "messages": [
           {
             "role": "system",
-            "chars": 3516,
-            "hash": "sha256:e516af86a1af36432e8ce6c69882b32281875724c7e9c9c8ad3b7f4aaf07a3b6"
+            "chars": 2855,
+            "hash": "sha256:59732dd2dc6fa5d7a48ac0382898febcec899fc5aa5545d3289834cce251093f"
           },
           {
             "role": "user",
@@ -826,8 +830,8 @@
           },
           {
             "role": "user",
-            "chars": 269,
-            "hash": "sha256:271b536eb171f998b917b1d059e44e4a741a4ad08e37368951a06d13feabae7b"
+            "chars": 122,
+            "hash": "sha256:02e49a10f09f7c3f1c77517562bc68c5d3a2ebbdd2a733f98100904d7d09b088"
           },
           {
             "role": "assistant",
@@ -836,8 +840,8 @@
           },
           {
             "role": "user",
-            "chars": 162,
-            "hash": "sha256:e338629313f1b59a5215507cfa0b7d74111838b782d3dcea4577a741788cd0ef"
+            "chars": 122,
+            "hash": "sha256:15ec6a4eeeab4062ff578da96c6e1f39aac17931dfddf3208cc8bef238826b67"
           },
           {
             "role": "assistant",
@@ -846,8 +850,8 @@
           },
           {
             "role": "user",
-            "chars": 230,
-            "hash": "sha256:7fd07730e9dabadd911822b7783d1ea8b4676546d9c20198f3f1a4de3ba9dbd8"
+            "chars": 201,
+            "hash": "sha256:c4959507a9c8e335ba496b8ab72068f38edd2ade905ba9157709b86af90b296d"
           },
           {
             "role": "assistant",
@@ -856,8 +860,8 @@
           },
           {
             "role": "user",
-            "chars": 337,
-            "hash": "sha256:a0bc8d5207c4fbac6f13b02ae0f8d290ff3757e79bd484391a09788cf45dbec5"
+            "chars": 139,
+            "hash": "sha256:8e96ea74e570a14e49ead6a9bded7d1cebe44d0fef2ecd512c18779edae0c3db"
           },
           {
             "role": "assistant",
@@ -866,18 +870,18 @@
           },
           {
             "role": "user",
-            "chars": 1482,
-            "hash": "sha256:fafcd769ceeb36ab0bd4cfff6668ac1c6c07434e030ee847dbc595ad45d65976"
+            "chars": 1278,
+            "hash": "sha256:f7eb9ff6884b6faf6999ccc79644ca8e5de39017a0b338c1f92089bf5429731c"
           },
           {
             "role": "assistant",
-            "chars": 329,
-            "hash": "sha256:d6547a4fdbe55715429933c7a1f89ac505d90355820e4f1ee5d8c30b9c26bc3f"
+            "chars": 385,
+            "hash": "sha256:8f6de38b1f7fa361c5ee3800d0f16fcc237e4a269d1e1f3b4b4ed56e5dafc096"
           },
           {
             "role": "user",
-            "chars": 543,
-            "hash": "sha256:70dabd6a3f2857606691c8a8a045e4945c018e5df9a2edea712a9adc10236132"
+            "chars": 352,
+            "hash": "sha256:cc9a52b8ae9db73a151c3546c30ec7e60a791dfd4a0ed4153186db497035fa42"
           }
         ]
       },
@@ -886,36 +890,7 @@
         "contentType": "text/event-stream",
         "body": "data: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"verdicts\\\":[{\\\"id\\\":\\\"F200\\\",\\\"pass\\\":true,\\\"r\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eason\\\":\\\"stub verdict\\\"}],\\\"complete\\\":true}\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"prompt_cache_hit_tokens\":0}}\n\ndata: [DONE]\n\n"
       },
-      "toolsRef": "sha256:7e1d45e89ab7587112b748244560b74aec055511dc441636b82f85adb714914d"
-    },
-    {
-      "kind": "oneshot",
-      "requestHash": "sha256:ffea1661febd8b86afe3ba3229595f22d14820bda764f6665573e6c14c6a9d81",
-      "requestShape": {
-        "model": "deepseek-v4-flash",
-        "stream": false,
-        "maxTokens": 32768,
-        "toolsDigest": null,
-        "messageCount": 2,
-        "messages": [
-          {
-            "role": "system",
-            "chars": 1268,
-            "hash": "sha256:0306a0f9df226d4cc4824067311fcdb3208e9c92741432a14d705cf8952b5984"
-          },
-          {
-            "role": "user",
-            "chars": 888,
-            "hash": "sha256:adde837b91db02dda472495c4345dba18f7cd02a2bd39aa6b7aadd2fd7cb00e0"
-          }
-        ]
-      },
-      "response": {
-        "status": 200,
-        "contentType": "application/json",
-        "body": "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"tips\\\":[{\\\"id\\\":\\\"F001\\\",\\\"category\\\":\\\"可靠性\\\",\\\"subcategory\\\":\\\"测试桩\\\",\\\"review\\\":\\\"[可靠性] 测试桩意见。影响评估：仅测试。\\\",\\\"suggestion\\\":\\\"[重构思路] 无。代码示例：```无```\\\"},{\\\"id\\\":\\\"F002\\\",\\\"category\\\":\\\"可靠性\\\",\\\"subcategory\\\":\\\"测试桩\\\",\\\"review\\\":\\\"[可靠性] 测试桩意见。影响评估：仅测试。\\\",\\\"suggestion\\\":\\\"[重构思路] 无。代码示例：```无```\\\"}]}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}"
-      },
-      "toolsRef": null
+      "toolsRef": "sha256:97d63a11d72bcf02407ce0baa5ae2d1756fbe3f7387484833e58195d0838410d"
     }
   ]
 }

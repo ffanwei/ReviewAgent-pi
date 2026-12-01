@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
@@ -97,6 +98,11 @@ interface TimelineBase extends TimelineScope {
    * 所有行共享 `requestId`，靠 `replay` 区分；`streamAttempts = 1` 时恒 0。
    */
   readonly replay: number;
+  /**
+   * 上下文溢出降预算重试序号（ADR-0102）：缺席 = 非该路径；1.. = 第 N 次
+   * 因 400 overflow 收窄 max_tokens 后的重发。与 `replay` 正交。
+   */
+  readonly overflowRetry?: number;
 }
 
 /** 一次 HTTP 尝试（pi-ai 内部重试唯一可见的地方） */
@@ -141,21 +147,243 @@ export type RequestTimelineEntry = TimelineAttemptLine | TimelineRequestLine;
 /** 观测缝：缺省 null = 零行为变化、零 IO */
 export type RequestTimelineSink = (entry: RequestTimelineEntry) => void;
 
-let timelineSink: RequestTimelineSink | null = null;
-
-/** 安装 / 清除进程级观测器（只影响留痕采集，不改变任何调用结果） */
-export function setRequestTimelineSink(sink: RequestTimelineSink | null): void {
-  timelineSink = sink;
+/**
+ * 片级时间线隔离（F-03）：并行分片时每遍必须写自己的
+ * `request-timeline.jsonl`。进程级单值 sink 会让并发遍互相覆盖，
+ * 因此把 sink 放进 AsyncLocalStorage；未进入 scope 的调用（CLI 收尾、
+ * 单遍外部调用）仍落到 fallback，保持旧行为。
+ */
+interface TimelineSinkScope {
+  sink: RequestTimelineSink | null;
 }
 
-/** 是否已安装观测器（kernel 侧据此决定要不要包 fetch / 流） */
+const timelineScope = new AsyncLocalStorage<TimelineSinkScope>();
+let fallbackTimelineSink: RequestTimelineSink | null = null;
+
+/**
+ * 在一个独立的观测 scope 中执行 `fn`。并行分片时每个 pass / 每个片级
+ * 回调各包一层，保证 `setRequestTimelineSink` 不跨片串写。
+ */
+export function runWithRequestTimelineScope<T>(fn: () => Promise<T>): Promise<T> {
+  return timelineScope.run({ sink: null }, fn);
+}
+
+/** 安装 / 清除观测器（scope 内只影响本异步上下文；scope 外维持旧全局行为） */
+export function setRequestTimelineSink(sink: RequestTimelineSink | null): void {
+  const scope = timelineScope.getStore();
+  if (scope !== undefined) {
+    scope.sink = sink;
+    return;
+  }
+  fallbackTimelineSink = sink;
+}
+
+/** 当前上下文是否已安装观测器（kernel 侧据此决定要不要包 fetch / 流） */
 export function hasRequestTimelineSink(): boolean {
-  return timelineSink !== null;
+  const scope = timelineScope.getStore();
+  return (scope !== undefined ? scope.sink : fallbackTimelineSink) !== null;
 }
 
 /** 发射一条时间线（缺省 sink = 空操作） */
 export function emitRequestTimeline(entry: RequestTimelineEntry): void {
-  timelineSink?.(entry);
+  const scope = timelineScope.getStore();
+  const sink = scope !== undefined ? scope.sink : fallbackTimelineSink;
+  sink?.(entry);
+}
+
+/** 进程级 requestId 分配（同一 JSONL 内唯一；agent 与 one-shot 共用） */
+let timelineRequestSeq = 0;
+
+export function nextTimelineRequestId(): number {
+  timelineRequestSeq += 1;
+  return timelineRequestSeq;
+}
+
+export interface TimelineAttemptProbe {
+  readonly attempt: number;
+  readonly sentAt: number;
+}
+
+export interface TimelineAttemptOutcome {
+  readonly headersAt?: number | null;
+  readonly status?: number | null;
+  readonly responseHeaders?: Headers;
+  readonly error?: TimelineError | null;
+}
+
+export interface TimelineFinishOutcome {
+  readonly stopReason?: string | null;
+  readonly error?: TimelineError | null;
+}
+
+/**
+ * 一次逻辑请求的 recorder（ADR-0076 / ADR-0089）：两种行（attempt / request）
+ * 与生命周期状态机只在这里；stream 与 one-shot 只做 adapter。
+ */
+export interface TimelineRecorder {
+  readonly requestId: number;
+  /** 响应体读取失败的结构化归因（重放判定用） */
+  readonly bodyError: TimelineError | null;
+  now(): number;
+  beginAttempt(): TimelineAttemptProbe;
+  endAttempt(
+    probe: TimelineAttemptProbe | undefined,
+    outcome: TimelineAttemptOutcome,
+  ): void;
+  markStreamStarted(at?: number): void;
+  markDelta(deltaChars: number): void;
+  markBytes(bytes: number): void;
+  markBodyError(error: TimelineError): void;
+  setUsage(usage: LlmUsage): void;
+  /** 发 request 行；幂等 */
+  finish(outcome?: TimelineFinishOutcome): void;
+}
+
+export interface CreateTimelineRecorderOptions {
+  /** 调用点归属（model / baseUrlHost 由 recorder 补齐） */
+  readonly scope: Omit<TimelineScope, "model" | "baseUrlHost">;
+  readonly model: string;
+  readonly baseUrl?: string;
+  /** 重放序号（ADR-0077）：0 = 首次 */
+  readonly replay?: number;
+  /** 上下文溢出降预算重试序号（ADR-0102） */
+  readonly overflowRetry?: number;
+  readonly now?: () => number;
+  /** 缺省从进程级计数器取号；同一次逻辑请求的所有 replay 共享 */
+  readonly requestId?: number;
+}
+
+export function createTimelineRecorder(
+  options: CreateTimelineRecorderOptions,
+): TimelineRecorder {
+  const now = options.now ?? Date.now;
+  const requestId = options.requestId ?? nextTimelineRequestId();
+  const replay = options.replay ?? 0;
+  const overflowRetry = options.overflowRetry;
+  const scope: TimelineScope = {
+    ...options.scope,
+    model: options.model,
+    baseUrlHost: hostOfBaseUrl(options.baseUrl),
+  };
+  let sentAt = 0;
+  let headersAt: number | null = null;
+  let attempts = 0;
+  let streamStartedAt: number | null = null;
+  let firstDeltaAt: number | null = null;
+  let lastDeltaAt: number | null = null;
+  let deltaCount = 0;
+  let deltaChars = 0;
+  let bytes: number | undefined;
+  let bodyError: TimelineError | null = null;
+  let stopReason: string | null = null;
+  let error: TimelineError | null = null;
+  let usage: LlmUsage | undefined;
+  let finished = false;
+
+  return {
+    requestId,
+    get bodyError() {
+      return bodyError;
+    },
+    now,
+    beginAttempt() {
+      attempts += 1;
+      const at = now();
+      if (sentAt === 0) {
+        sentAt = at;
+      }
+      return { attempt: attempts, sentAt: at };
+    },
+    endAttempt(probe, outcome) {
+      if (probe === undefined) {
+        return;
+      }
+      const endedAt = now();
+      if (outcome.headersAt !== undefined && outcome.headersAt !== null) {
+        headersAt = outcome.headersAt;
+      }
+      const headers =
+        outcome.responseHeaders !== undefined
+          ? pickTimelineHeaders(outcome.responseHeaders)
+          : undefined;
+      emitRequestTimeline({
+        v: 1,
+        ts: endedAt,
+        kind: "attempt",
+        runId: null,
+        replay,
+        ...(overflowRetry !== undefined ? { overflowRetry } : {}),
+        ...scope,
+        requestId,
+        attempt: probe.attempt,
+        sentAt: probe.sentAt,
+        headersAt: outcome.headersAt ?? null,
+        status: outcome.status ?? null,
+        ...(headers !== undefined ? { headers } : {}),
+        error: outcome.error ?? null,
+        durationMs: Math.max(0, (outcome.headersAt ?? endedAt) - probe.sentAt),
+      });
+    },
+    markStreamStarted(at = now()) {
+      if (streamStartedAt === null) {
+        streamStartedAt = at;
+      }
+    },
+    markDelta(chars) {
+      const at = now();
+      if (firstDeltaAt === null) {
+        firstDeltaAt = at;
+      }
+      lastDeltaAt = at;
+      deltaCount += 1;
+      deltaChars += chars;
+    },
+    markBytes(value) {
+      bytes = (bytes ?? 0) + value;
+    },
+    markBodyError(value) {
+      bodyError = value;
+    },
+    setUsage(value) {
+      usage = value;
+    },
+    finish(outcome = {}) {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      if (outcome.stopReason !== undefined) {
+        stopReason = outcome.stopReason;
+      }
+      if (outcome.error !== undefined) {
+        error = outcome.error;
+      }
+      const endedAt = now();
+      emitRequestTimeline({
+        v: 1,
+        ts: endedAt,
+        kind: "request",
+        runId: null,
+        replay,
+        ...(overflowRetry !== undefined ? { overflowRetry } : {}),
+        ...scope,
+        requestId,
+        sentAt: sentAt === 0 ? endedAt : sentAt,
+        headersAt,
+        streamStartedAt,
+        firstDeltaAt,
+        lastDeltaAt,
+        endedAt,
+        stopReason,
+        deltaCount,
+        deltaChars,
+        ...(bytes !== undefined ? { bytes } : {}),
+        attempts: Math.max(1, attempts),
+        error,
+        ...(usage !== undefined ? { usage } : {}),
+      });
+    },
+  };
 }
 
 export interface RequestTimelineWriter {

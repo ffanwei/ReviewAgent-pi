@@ -186,11 +186,11 @@ export function relativeToRepo(path) {
 
 /**
  * 真实调用 review-pi。产物全部落进 runDir：
- *   runDir/result/runs/...    （reviews_en.json / run.json / 转录）
+ *   runDir/result/runs/...    （reviews_all.json（历史名 reviews_en.json）/ run.json / 转录）
  *   runDir/result/audit/...   （审计）
  *   runDir/.review-pi-session.json（cwd 索引）
  */
-export function runReview({ repoDir, diffPath, runDir, ruleSkillDir, model, issue, taskId = "result", timeoutMs = 20 * 60 * 1000 }) {
+export function runReview({ repoDir, diffPath, runDir, ruleSkillDir, issue, taskId = "result", timeoutMs = 20 * 60 * 1000 }) {
   ensureDir(runDir);
   const args = [
     REVIEW_PI_BIN,
@@ -205,7 +205,6 @@ export function runReview({ repoDir, diffPath, runDir, ruleSkillDir, model, issu
     resolve(runDir),
     "--no-progress",
   ];
-  if (model !== undefined) args.push("--model", model);
   if (ruleSkillDir !== undefined) args.push("--rule-skill", resolve(ruleSkillDir));
   if (issue !== undefined) args.push("--issue", issue);
 
@@ -226,7 +225,10 @@ export function runReview({ repoDir, diffPath, runDir, ruleSkillDir, model, issu
 /** 读取一次 run 的 findings 与 RunRecord；产物缺失时给出空集而不是抛错。 */
 export function loadRunResult(runDir, taskId = "result") {
   const taskDir = join(runDir, taskId);
-  const reviewsPath = join(taskDir, "runs", "reviews_en.json");
+  // ADR-0090 起英文真源改名 reviews_all.json；reviews_en.json 仅作历史兜底。
+  const reviewsAllPath = join(taskDir, "runs", "reviews_all.json");
+  const reviewsLegacyPath = join(taskDir, "runs", "reviews_en.json");
+  const reviewsPath = existsSync(reviewsAllPath) ? reviewsAllPath : reviewsLegacyPath;
   const recordPath = join(taskDir, "runs", "run.json");
   const reviews = existsSync(reviewsPath) ? readJson(reviewsPath) : null;
   const record = existsSync(recordPath) ? readJson(recordPath) : null;

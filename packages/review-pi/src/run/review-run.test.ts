@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, expect, test } from "vitest";
@@ -12,7 +12,7 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
 import { VUL4J_1_ISSUE } from "../testing/vul4j1-script.js";
-import { SYSTEM_PROMPT } from "../zonea/system-prompt.js";
+import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import { runReview } from "./review-run.js";
 import { NoReviewableFilesError } from "./mr-input.js";
 
@@ -45,11 +45,25 @@ const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as con
  * 关闭非 diff 区域过滤：这些用例只测 skill 会话 / 候选合并，不测位置范围；
  * 夹具里的候选故意落在 golden diff 之外。默认开启的过滤另有专测覆盖。
  */
+
+/** 六阶段手写脚本的运行时：显式钉 off（默认已切 compact，ADR-0113）。 */
+function sixPhaseRuntime(): ReviewRuntime {
+  return {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+    },
+  };
+}
+
 function runtimeWithoutScope(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      // 本文件按六阶段手写脚本；默认运行时已切 compact（ADR-0113），显式钉 off。
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
       findingScope: { enabled: false, contextLines: 10 },
     },
   };
@@ -78,15 +92,14 @@ function readAudit(auditPath: string): {
   };
 }
 
-/** 七工具 wire 名序（REVIEW_TOOL_ORDER 下划线形态） */
+/** 空语料下的可见工具 wire 名序（REVIEW_TOOL_ORDER 下划线形态） */
 const WIRE_TOOL_NAMES = [
   "review_get_diff",
   "review_get_symbol",
   "review_get_file",
   "review_find_references",
   "review_get_call_chain",
-  "review_search_rule",
-  "review_search_history",
+  "review_search_code",
 ];
 /** 审计投影 tools 点分名序（fromWireToolName：仅首个下划线转点分） */
 const DOTTED_TOOL_NAMES = [
@@ -95,8 +108,7 @@ const DOTTED_TOOL_NAMES = [
   "review.get_file",
   "review.find_references",
   "review.get_call_chain",
-  "review.search_rule",
-  "review.search_history",
+  "review.search_code",
 ];
 
 /** 无规则包时的审计顶层键序（ledger 恒投影、ruleSkill/skillPassLog 恒为数组） */
@@ -122,9 +134,10 @@ const AUDIT_KEYS = [
   "ledger",
   "ruleSkill",
   "skillPassLog",
+  "coverage",
 ];
 
-test("全链零工具：req0 = ZoneA+MR+Phase-1 + 七工具面；产物布局与审计键序", async () => {
+test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局与审计键序", async () => {
   const script = fakeFetch(sixPhaseNoToolCorpus());
   const runsRoot = tempRunsRoot();
   const { record, recordPath, auditPath, runId, transcriptPath, reviewsPath } = await runReview({
@@ -136,6 +149,7 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 七工具面；产物布局与
     fetch: script.fetch,
     runsRoot,
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -151,7 +165,7 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 七工具面；产物布局与
   expect(path.dirname(auditPath)).toBe(path.join(runsRoot, "audit"));
   expect(path.dirname(transcriptPath)).toBe(path.dirname(recordPath));
   expect(path.basename(transcriptPath)).toBe(`session-${runId}.json`);
-  expect(reviewsPath).toBe(path.join(path.dirname(recordPath), "reviews_en.json"));
+  expect(reviewsPath).toBe(path.join(path.dirname(recordPath), "reviews_all.json"));
 
   // RunRecord：单形态记录面
   expect(record.source).toBe("mr");
@@ -174,11 +188,25 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 七工具面；产物布局与
   expect(audit.ledger).toEqual([]);
   expect(audit.ruleSkill).toEqual([]);
   expect(audit.skillPassLog).toEqual([]);
+  // 覆盖账本（F-01a）：vul4j-1 单文件单 hunk，零工具零候选 → not-reached(no-signal)
+  const coverage = audit.coverage as {
+    counts: {
+      hunks: number;
+      candidate: number;
+      noIssue: number;
+      notReached: number;
+      byCause: Record<string, number>;
+    };
+  };
+  expect(coverage).toMatchObject({
+    counts: { hunks: 1, candidate: 0, noIssue: 0, notReached: 1 },
+  });
+  expect(coverage.counts.byCause["no-signal"]).toBe(1);
   expect(audit.truncated).toBe(false);
   expect(audit.effort).toBe("default");
   expect(audit.requests).toHaveLength(6);
 
-  // req0：system + MR user + Phase-1 user，工具面为七工具（tool_choice 缺席为 pi 方言）
+  // req0：system + MR user + Phase-1 user，工具面为 6 个可见工具（tool_choice 缺席为 pi 方言）
   const req0 = JSON.parse(audit.requests[0].wireBody) as {
     messages: { role: string; content: string }[];
     tools?: { function: { name: string } }[];
@@ -208,7 +236,7 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 七工具面；产物布局与
     });
     expect(requests[index].at(-1)).toEqual({
       role: "user",
-      content: buildPhaseInstruction(index, true),
+      content: buildPhaseInstruction(index, false),
     });
   }
 }, 120_000);
@@ -379,14 +407,19 @@ function skillCandidate(
   return {
     id: `RULE-CHECK@${skill}@${RULE_FILE}:${line}`,
     severity: "P2",
-    category: "BUG",
+    category: "可靠性",
     file: RULE_FILE,
     line,
-    title: "Missing null guard on a public method",
-    description: "A public method dereferences its argument without a null guard, per the project rule.",
+    title: "公共方法缺少空指针防护",
+    description: "一个公共方法对入参解引用前未做空判（按项目规则）。",
     evidence: [`${RULE_FILE}:${line} public int getBase() {`],
     rule: skill,
     confidence: 0.8,
+    tips: {
+      review: "[缺陷类型] 入参未判空即解引用。影响评估：传入 null 时抛 NullPointerException。",
+      suggestion: "[重构思路] 解引用前判空。代码示例：`if (arg == null) { throw new IllegalArgumentException(); }`",
+      subcategory: "空指针安全",
+    },
     ...overrides,
   };
 }
@@ -441,6 +474,7 @@ test("规则 Skill：Phase 1–5 与无规则包逐字节相同，Phase 6 追加
     fetch: baselineScript.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -550,7 +584,7 @@ test("规则 Skill：Phase 1–5 与无规则包逐字节相同，Phase 6 追加
   expect(invocationMessage.role).toBe("user");
   const invocationText = invocationMessage.content.map((block) => block.text ?? "").join("");
   expect(invocationText).toContain('<skill name="sample-rule"');
-  expect(invocationText).toContain("Rule-skill review pass");
+  expect(invocationText).toContain("规则 Skill 检视遍（本会话）");
   expect(messages.at(-1)?.role).toBe("assistant");
 
   // skill 候选走同一拦截链（rule = skill 名），无规则包时无 findings
@@ -685,6 +719,7 @@ test("skill 会话解析失败：status=failed/parse，Phase 6 无候选清单�
     fetch: baselineScript.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -695,6 +730,7 @@ test("skill 会话解析失败：status=failed/parse，Phase 6 无候选清单�
     OK_REPLY,
     candidatesReply([]),
     { text: "not a JSON reply at all", usage: ZERO }, // skill 会话产出不可解析
+    { text: "still not the candidate JSON", usage: ZERO }, // ADR-0108：同会话重试仍失败
     allPassVerdicts([]),
   ]);
   const run = await runReview({
@@ -706,6 +742,7 @@ test("skill 会话解析失败：status=failed/parse，Phase 6 无候选清单�
     fetch: script.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [SAMPLE_RULE_SKILL],
   });
 
@@ -774,6 +811,7 @@ test("装载降级：不跑会话，主路径字节不变（ruleSkill[] 带 degr
     fetch: baselineScript.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
   const script = fakeFetch(sixPhaseNoToolCorpus());
@@ -786,6 +824,7 @@ test("装载降级：不跑会话，主路径字节不变（ruleSkill[] 带 degr
     fetch: script.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [degradedSkill],
   });
 
@@ -939,7 +978,7 @@ test.skipIf(!existsSync(repoFixturePath("sample")))(
   300_000,
 );
 
-test("limits.testFiles.skip：默认剔除测试文件，关闭后原样保留", async () => {
+test("limits.testFiles.skip：默认包含测试文件，开启后整块剔除", async () => {
   const diff = [
     [
       "diff --git a/src/main/java/com/example/Alpha.java b/src/main/java/com/example/Alpha.java",
@@ -971,10 +1010,37 @@ test("limits.testFiles.skip：默认剔除测试文件，关闭后原样保留",
     ruleSkillLoader: async () => [],
   } as const;
 
-  // 默认（skip = true）：测试文件块整块剔除，初始消息与 Phase 5 提示同步
+  // 默认（skip = false）：测试文件原样进 diff，无 mrFilter，Phase 5 提示为包含
+  const included = await runReview({
+    ...base,
+    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    runsRoot: tempRunsRoot(),
+    runtime: sixPhaseRuntime(),
+  });
+  expect(included.mrFilter).toBeUndefined();
+  const includedAudit = readAudit(included.auditPath);
+  const includedInitial = (
+    JSON.parse(includedAudit.requests[0].wireBody) as { messages: { content: string }[] }
+  ).messages[1]?.content ?? "";
+  expect(includedInitial).toContain("src/main/java/com/example/Alpha.java");
+  expect(includedInitial).toContain("AlphaTest.java");
+  const includedPhase5 = (
+    JSON.parse(includedAudit.requests[4].wireBody) as { messages: { content: string }[] }
+  ).messages.at(-1)?.content ?? "";
+  expect(includedPhase5).toContain("测试文件已按配置包含在本 diff 中");
+
+  // 开启（skip = true）：测试文件块整块剔除，初始消息与 Phase 5 提示同步
   const skipped = await runReview({
     ...base,
     fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    runtime: {
+      ...DEFAULT_REVIEW_RUNTIME,
+      limits: {
+        ...DEFAULT_REVIEW_RUNTIME.limits,
+        loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+        testFiles: { skip: true },
+      },
+    },
     runsRoot: tempRunsRoot(),
   });
   expect(skipped.mrFilter?.reasons.test).toBe(1);
@@ -987,28 +1053,7 @@ test("limits.testFiles.skip：默认剔除测试文件，关闭后原样保留",
   const skippedPhase5 = (
     JSON.parse(skippedAudit.requests[4].wireBody) as { messages: { content: string }[] }
   ).messages.at(-1)?.content ?? "";
-  expect(skippedPhase5).toContain("test files are excluded");
-
-  // 关闭（skip = false）：测试文件原样进 diff，无 mrFilter，Phase 5 提示反转
-  const included = await runReview({
-    ...base,
-    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
-    runtime: {
-      ...DEFAULT_REVIEW_RUNTIME,
-      limits: { ...DEFAULT_REVIEW_RUNTIME.limits, testFiles: { skip: false } },
-    },
-    runsRoot: tempRunsRoot(),
-  });
-  expect(included.mrFilter).toBeUndefined();
-  const includedAudit = readAudit(included.auditPath);
-  const includedInitial = (
-    JSON.parse(includedAudit.requests[0].wireBody) as { messages: { content: string }[] }
-  ).messages[1]?.content ?? "";
-  expect(includedInitial).toContain("AlphaTest.java");
-  const includedPhase5 = (
-    JSON.parse(includedAudit.requests[4].wireBody) as { messages: { content: string }[] }
-  ).messages.at(-1)?.content ?? "";
-  expect(includedPhase5).toContain("test files are included");
+  expect(skippedPhase5).toContain("测试文件已按配置从本 diff 中剔除");
 }, 120_000);
 
 test("limits.findingScope：默认只保留 diff hunk ±10 行内的意见，关闭后保留全部", async () => {
@@ -1068,8 +1113,8 @@ test("limits.findingScope：默认只保留 diff hunk ±10 行内的意见，关
   ]);
   expect(filteredAudit.rejectionCounts).toEqual({
     SCHEMA_INVALID: 0,
-    NON_ENGLISH: 0,
     NO_EVIDENCE: 0,
+    EVIDENCE_UNGROUNDED: 0,
     VERIFICATION_FAILED: 0,
     OUT_OF_SCOPE: 2,
     DUPLICATE_ID: 0,
@@ -1118,4 +1163,120 @@ test("ADR-0078：include 过滤后 0 个文件 → NoReviewableFilesError，且�
     }),
   ).rejects.toBeInstanceOf(NoReviewableFilesError);
   expect(script.requests).toHaveLength(0);
+});
+
+test("仓库快照侧别：base 侧随结果返回，且不进审计字节", async () => {
+  const repoPath = mkdtempSync(path.join(tmpdir(), "review-pi-repo-side-"));
+  tempDirs.push(repoPath);
+  mkdirSync(path.join(repoPath, "src"), { recursive: true });
+  writeFileSync(path.join(repoPath, "src", "A.java"), "class A {\n    old();\n}\n", "utf8");
+  const diff = [
+    "diff --git a/src/A.java b/src/A.java",
+    "--- a/src/A.java",
+    "+++ b/src/A.java",
+    "@@ -1,3 +1,3 @@",
+    " class A {",
+    "-    old();",
+    "+    new();",
+    " }",
+  ].join("\n");
+
+  const result = await runReview({
+    caseId: "SIDE-1",
+    repoPath,
+    diff,
+    issueDescription: "Side detection fixture.",
+    apiKey: "offline-test",
+    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+
+  expect(result.repoSnapshotSide).toMatchObject({
+    side: "base",
+    baseVotes: 1,
+    headVotes: 0,
+    filesChecked: 1,
+  });
+  // 旁路观测：不进审计 / RunRecord 字节
+  expect(readFileSync(result.auditPath, "utf8")).not.toContain("repoSnapshotSide");
+  // ADR-0109：base 侧把可执行提示注入初始 user 消息
+  expect(firstUserMessage(result.auditPath)).toContain("改前（base）侧");
+  expect(firstUserMessage(result.auditPath)).toContain("新增的文件可能不存在");
+});
+
+test("仓库快照侧别：head 侧不注入模型提示（请求字节不变）", async () => {
+  const repoPath = mkdtempSync(path.join(tmpdir(), "review-pi-repo-side-head-"));
+  tempDirs.push(repoPath);
+  mkdirSync(path.join(repoPath, "src"), { recursive: true });
+  writeFileSync(path.join(repoPath, "src", "A.java"), "class A {\n    new();\n}\n", "utf8");
+  const diff = [
+    "diff --git a/src/A.java b/src/A.java",
+    "--- a/src/A.java",
+    "+++ b/src/A.java",
+    "@@ -1,3 +1,3 @@",
+    " class A {",
+    "-    old();",
+    "+    new();",
+    " }",
+  ].join("\n");
+
+  const result = await runReview({
+    caseId: "SIDE-2",
+    repoPath,
+    diff,
+    issueDescription: "Side detection fixture.",
+    apiKey: "offline-test",
+    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+
+  expect(result.repoSnapshotSide).toMatchObject({ side: "head", headVotes: 1, baseVotes: 0 });
+  expect(firstUserMessage(result.auditPath)).not.toContain("改前（base）侧");
+  expect(firstUserMessage(result.auditPath)).not.toContain("注意：本会话的 --repo");
+});
+
+/** 审计首请求的第一条 user 消息（用于侧别提示断言） */
+function firstUserMessage(auditPath: string): string {
+  const audit = JSON.parse(readFileSync(auditPath, "utf8")) as {
+    readonly requests: readonly { readonly wireBody: string }[];
+  };
+  const body = JSON.parse(audit.requests[0]!.wireBody) as {
+    readonly messages: readonly { readonly role: string; readonly content: unknown }[];
+  };
+  const user = body.messages.find((message) => message.role === "user");
+  return typeof user?.content === "string" ? user.content : JSON.stringify(user?.content);
+}
+
+test("失败路径：coverage.json 旁路落盘，未覆盖 hunk 标 flow-error", async () => {
+  const runsRoot = tempRunsRoot();
+  const script = fakeFetch([
+    { text: "blocked", finishReason: "content_filter", usage: ZERO },
+  ]);
+
+  await expect(
+    runReview({
+      caseId: "VUL4J-1",
+      repoPath: repoFixturePath("sample"),
+      diff: goldenFixture("vul4j-1.diff"),
+      issueDescription: VUL4J_1_ISSUE,
+      apiKey: "offline-test",
+      fetch: script.fetch,
+      runsRoot,
+      rep: 1,
+      ruleSkillLoader: async () => [],
+    }),
+  ).rejects.toThrow(/检视回合失败/);
+
+  const coveragePath = path.join(runsRoot, "runs", "coverage.json");
+  expect(existsSync(coveragePath)).toBe(true);
+  const coverage = JSON.parse(readFileSync(coveragePath, "utf8")) as {
+    counts: { hunks: number; notReached: number; byCause: Record<string, number> };
+  };
+  expect(coverage.counts.hunks).toBe(1);
+  expect(coverage.counts.notReached).toBe(1);
+  expect(coverage.counts.byCause["flow-error"]).toBe(1);
 });

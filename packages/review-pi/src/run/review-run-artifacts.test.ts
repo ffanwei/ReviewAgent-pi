@@ -14,12 +14,25 @@ import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
 import { VUL4J_1_ISSUE } from "../testing/vul4j1-script.js";
-import { SYSTEM_PROMPT } from "../zonea/system-prompt.js";
+import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import { runReview } from "./review-run.js";
+import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 
 // 落盘产物（ADR-0013）：检视转录 `session-*.json`（`{ info, messages, view }`）
-// + 检视意见导出 `reviews_en.json`。断言面 = 磁盘文件与其形状（S1 = runReview
+// + 检视意见导出 `reviews_all.json`。断言面 = 磁盘文件与其形状（S1 = runReview
 // 公共入口），不窥探内核内部状态。零网络（fake 适配器）。
+
+
+/** 六阶段手写脚本：默认运行时已切 compact（ADR-0113），显式钉 off。 */
+function sixPhaseRuntime(): ReviewRuntime {
+  return {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+    },
+  };
+}
 
 const tempDirs: string[] = [];
 
@@ -135,6 +148,7 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
   const runsRoot = tempRunsRoot();
   const repoPath = repoFixturePath("sample");
   const { record, auditPath, transcriptPath, reviewsPath } = await runReview({
+    runtime: sixPhaseRuntime(),
     caseId: "VUL4J-1",
     repoPath,
     diff: goldenFixture("vul4j-1.diff"),
@@ -215,7 +229,7 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
   expect(firstUser["timestamp"] as number).toBeGreaterThan(0);
   expect(String(doc.messages[1]?.["content"])).toContain("Merge request under review.");
   for (let phase = 0; phase < 6; phase += 1) {
-    expect(doc.messages[2 + phase * 2]?.["content"]).toBe(buildPhaseInstruction(phase, true));
+    expect(doc.messages[2 + phase * 2]?.["content"]).toBe(buildPhaseInstruction(phase, false));
   }
   // assistant 回复文本（脚本原文）+ 时间戳/usage 原样在场
   expect([0, 1, 2, 3, 4, 5].map((phase) => textOf(doc.messages[3 + phase * 2]))).toEqual([
@@ -367,7 +381,7 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
   expect(doc.info["cost"]).toEqual(summed.cost);
 
   // 检视意见导出：与转录同目录（<out>/runs/）、保序等于 record.baseline.findings
-  expect(reviewsPath).toBe(path.join(dir, "reviews_en.json"));
+  expect(reviewsPath).toBe(path.join(dir, "reviews_all.json"));
   const envelope = JSON.parse(readFileSync(reviewsPath ?? "", "utf8")) as Record<string, unknown>;
   expect(Object.keys(envelope).sort()).toEqual(
     ["generatedAt", "runId", "source", "caseId", "rep", "model", "findings"].sort(),
@@ -379,7 +393,7 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
   expect(envelope["model"]).toBe("deepseek-v4-flash");
   expect(envelope["findings"]).toEqual(record.baseline.findings);
 
-  // 形状零漂移：审计与运行记录不携带转录/导出键（路径只出现在返回结果里）
+  // 形状零漂移：除单遍主转录路径（ADR-0088）外，审计与运行记录不携带转录/导出键。
   const audit = JSON.parse(readFileSync(auditPath, "utf8")) as Record<string, unknown>;
   expect(Object.keys(record)).toEqual([
     "source",
@@ -399,8 +413,9 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
     "toolCalls",
     "audit",
     "auditPath",
+    "transcriptPath",
   ]);
-  for (const key of ["transcript", "transcriptPath", "session", "reviews", "reviewsPath"]) {
+  for (const key of ["transcript", "session", "reviews", "reviewsPath"]) {
     expect(key in audit).toBe(false);
     expect(key in record.baseline).toBe(false);
   }
@@ -423,6 +438,7 @@ test("检视转录：assistant toolCall 与 toolResult 原样保留（链接键 
   ]);
   const runsRoot = tempRunsRoot();
   const { transcriptPath } = await runReview({
+    runtime: sixPhaseRuntime(),
     caseId: "VUL4J-1",
     repoPath: repoFixturePath("sample"),
     diff,

@@ -1,16 +1,20 @@
 import { expect, test, vi } from "vitest";
-import type { Context, FetchFunction, UserMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context, FetchFunction, UserMessage } from "@earendil-works/pi-ai";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { setRequestTimelineSink, type RequestTimelineEntry } from "../observability/request-timeline.js";
 import { fakeFetch } from "./fake-fetch.js";
 import {
   GATEWAY_MAX_TOKENS,
   LOCKED_EFFORT_LABEL,
+  LOCKED_REASONING_EFFORT,
   REVIEW_MODEL_ID,
   assistantText,
+  captureWire,
   maxTokensFor,
   reviewModelOf,
   reviewStreamFn,
-  runReviewTurn,
+  type WireCapture,
 } from "./pi-client.js";
 
 // pi-ai 序列化缝（内核变量面）：真 provider + 真 SDK 序列化路径 + fake 传输适配器。
@@ -30,6 +34,54 @@ const BASE_CONTEXT: Context = {
   systemPrompt: "You are the reviewer.",
   messages: [user("Review the diff.")],
 };
+
+interface TurnInput {
+  readonly context: Context;
+  readonly apiKey: string;
+  readonly modelId?: string;
+  readonly baseUrl?: string;
+  readonly maxOutputTokens?: number | null;
+  readonly maxRetries?: number;
+  readonly maxRetryDelayMs?: number;
+  readonly timeoutMs?: number;
+  readonly fetch?: FetchFunction;
+}
+
+/**
+ * 单回合 harness：直接走 provider 序列化点（原生产 `runReviewTurn` 测试入口已删，
+ * ADR-0089）。测试与生产使用同一条 `deepseekProvider().stream` 路径。
+ */
+async function runReviewTurn(
+  input: TurnInput,
+): Promise<{ readonly message: AssistantMessage; readonly wire: WireCapture }> {
+  const model = reviewModelOf(input.modelId, input.baseUrl);
+  const maxTokens = maxTokensFor(model.baseUrl, input.maxOutputTokens);
+  let wire: WireCapture | undefined;
+  const stream = deepseekProvider().stream(model, input.context, {
+    apiKey: input.apiKey,
+    ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    reasoningEffort: LOCKED_REASONING_EFFORT,
+    ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+    ...(input.maxRetryDelayMs !== undefined
+      ? { maxRetryDelayMs: input.maxRetryDelayMs }
+      : {}),
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    onPayload: (payload) => {
+      wire = captureWire(payload);
+    },
+  });
+  const message = await stream.result();
+  if (message.stopReason === "error") {
+    throw new Error(
+      `review turn failed: ${message.errorMessage ?? "provider returned an error stop reason"}`,
+    );
+  }
+  if (wire === undefined) {
+    throw new Error("pi-ai did not reach the onPayload serialization point (wire capture missing)");
+  }
+  return { message, wire };
+}
 
 test("runReviewTurn：onPayload 序列化点捕获 wireBody 原文（模型 / 锁档 effort / 无 max_tokens / 无 tools）", async () => {
   const script = fakeFetch([
@@ -376,4 +428,353 @@ test("reviewStreamFn ???????????????? replay 0/1", async () => {
   expect(requests[1]?.error).toBeNull();
   // ??????? onPayload??? requests[] / requestId ???
   expect(payloadCalls).toBe(1);
+});
+
+// ADR-0101：干净 EOF（body 正常读完、但没有任何 finish_reason）也按流截断重放。
+function truncatedSseResponse(): Response {
+  const frame = `data: ${JSON.stringify({
+    id: "chatcmpl-truncated",
+    object: "chat.completion.chunk",
+    model: "deepseek-v4-flash",
+    choices: [{ index: 0, delta: { content: "partial" }, finish_reason: null }],
+  })}\n\n`;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(frame));
+      // 干净 EOF：没有 finish_reason、没有 [DONE]，但 body 正常结束。
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+function requestLines(entries: readonly RequestTimelineEntry[]) {
+  return entries.filter(
+    (entry): entry is Extract<RequestTimelineEntry, { kind: "request" }> => entry.kind === "request",
+  );
+}
+
+test("干净 EOF（无 finish_reason）按流截断重放（ADR-0101）", async () => {
+  const entries: RequestTimelineEntry[] = [];
+  setRequestTimelineSink((entry) => entries.push(entry));
+  const script = fakeFetch([
+    { text: "recovered", usage: { promptTokens: 3, completionTokens: 2, cacheReadTokens: 0 } },
+  ]);
+  let calls = 0;
+  let payloadCalls = 0;
+  const fetch: FetchFunction = async (input, init) => {
+    calls += 1;
+    return calls === 1 ? truncatedSseResponse() : script.fetch(input, init);
+  };
+  try {
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      timeline: {
+        scope: () => ({ site: "main", round: 1, phase: "risk_classification", phaseIndex: 2 }),
+      },
+      replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const stream = await streamFn(
+      reviewModelOf(undefined, "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      { onPayload: () => { payloadCalls += 1; } },
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("stop");
+  } finally {
+    setRequestTimelineSink(null);
+  }
+
+  expect(calls).toBe(2);
+  const requests = requestLines(entries);
+  expect(requests.map((entry) => entry.replay)).toEqual([0, 1]);
+  expect(requests[0]?.stopReason).toBe("error");
+  expect(requests[0]?.error?.kind).toBe("provider");
+  expect(requests[0]?.error?.message).toContain("Stream ended without finish_reason");
+  expect(requests[1]?.stopReason).toBe("stop");
+  expect(payloadCalls).toBe(1);
+});
+
+test("content_filter（有 finish_reason）不重放（ADR-0101 排除项）", async () => {
+  const entries: RequestTimelineEntry[] = [];
+  setRequestTimelineSink((entry) => entries.push(entry));
+  const script = fakeFetch([
+    { text: "blocked", finishReason: "content_filter", usage: { promptTokens: 3, completionTokens: 2, cacheReadTokens: 0 } },
+    { text: "unused", usage: { promptTokens: 3, completionTokens: 2, cacheReadTokens: 0 } },
+  ]);
+  try {
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch: script.fetch,
+      timeline: { scope: () => ({ site: "main" }) },
+      replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const stream = await streamFn(
+      reviewModelOf(undefined, "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      {},
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("error");
+  } finally {
+    setRequestTimelineSink(null);
+  }
+
+  expect(script.requests).toHaveLength(1);
+  const requests = requestLines(entries);
+  expect(requests.map((entry) => entry.replay)).toEqual([0]);
+  expect(requests[0]?.error?.message).toContain("content_filter");
+});
+
+test("没有 start 的失败（HTTP 4xx）不重放（ADR-0101 排除项）", async () => {
+  const entries: RequestTimelineEntry[] = [];
+  setRequestTimelineSink((entry) => entries.push(entry));
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: { message: "bad request" } }), {
+      status: 400,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      timeline: { scope: () => ({ site: "main" }) },
+      replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const stream = await streamFn(
+      reviewModelOf(undefined, "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      {},
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("error");
+  } finally {
+    setRequestTimelineSink(null);
+  }
+
+  expect(calls).toBe(1);
+  const requests = requestLines(entries);
+  expect(requests.map((entry) => entry.replay)).toEqual([0]);
+});
+
+test("aborted 不重放（ADR-0101 排除项）", async () => {
+  const entries: RequestTimelineEntry[] = [];
+  setRequestTimelineSink((entry) => entries.push(entry));
+  const controller = new AbortController();
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    const frame = `data: ${JSON.stringify({
+      id: "chatcmpl-aborted",
+      object: "chat.completion.chunk",
+      model: "deepseek-v4-flash",
+      choices: [{ index: 0, delta: { content: "partial" }, finish_reason: null }],
+    })}\n\n`;
+    const stream = new ReadableStream<Uint8Array>({
+      start(inner) {
+        inner.enqueue(new TextEncoder().encode(frame));
+        controller.abort();
+        inner.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  try {
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      timeline: { scope: () => ({ site: "main" }) },
+      replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const stream = await streamFn(
+      reviewModelOf(undefined, "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      { signal: controller.signal },
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("aborted");
+  } finally {
+    setRequestTimelineSink(null);
+  }
+
+  expect(calls).toBe(1);
+  const requests = requestLines(entries);
+  expect(requests.map((entry) => entry.replay)).toEqual([0]);
+});
+
+// ADR-0102：B = 发送前按窗口收窄输出预算；A = 溢出 400 时减半重试。
+
+function maxTokensOf(init: RequestInit | undefined): number | undefined {
+  const raw = init?.body;
+  const text =
+    typeof raw === "string"
+      ? raw
+      : raw instanceof Uint8Array
+        ? new TextDecoder().decode(raw)
+        : undefined;
+  if (text === undefined) {
+    return undefined;
+  }
+  const parsed = JSON.parse(text) as { max_tokens?: number };
+  return parsed.max_tokens;
+}
+
+function overflow400(): Response {
+  return new Response(
+    JSON.stringify({
+      code: "InvalidParameter",
+      type: "invalid_request_error",
+      message:
+        "This model's maximum context length is 204800 tokens. However, you requested 32768 output tokens and your prompt contains at least 172033 input tokens, for a total of at least 204801 tokens. Please reduce the length of the input prompt or the number of requested output tokens. (parameter=input_tokens, value=172033)",
+      param: null,
+    }),
+    { status: 400, headers: { "content-type": "application/json" } },
+  );
+}
+
+test("B：配置 contextWindow 后发送前收窄 max_tokens（ADR-0102）", async () => {
+  const longContext: Context = {
+    systemPrompt: BASE_CONTEXT.systemPrompt,
+    messages: [user("x".repeat(20_000))],
+  };
+  const bodies: (number | undefined)[] = [];
+  const script = fakeFetch([
+    { text: "ok", usage: { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0 } },
+  ]);
+  const fetch: FetchFunction = async (input, init) => {
+    bodies.push(maxTokensOf(init));
+    return script.fetch(input, init);
+  };
+  const streamFn = reviewStreamFn({
+    apiKey: API_KEY,
+    fetch,
+    maxOutputTokens: 32_768,
+    contextWindow: 20_000,
+  });
+  const stream = await streamFn(
+    reviewModelOf(undefined, "https://gw.example.com/v1"),
+    longContext,
+    {},
+  );
+  await stream.result();
+
+  const estimate = estimateContextTokens(longContext);
+  const estimatedInput =
+    estimate.usageTokens + Math.ceil(estimate.trailingTokens * 1.25);
+  const expected = Math.min(32_768, 20_000 - estimatedInput - 4_096);
+  expect(bodies).toEqual([expected]);
+  expect(expected).toBeLessThan(32_768);
+  expect(expected).toBeGreaterThanOrEqual(2_048);
+});
+
+test("B：输入逼近窗口时本地 fail fast，零请求（ADR-0102）", () => {
+  const hugeContext: Context = {
+    systemPrompt: BASE_CONTEXT.systemPrompt,
+    messages: [user("x".repeat(100_000))],
+  };
+  let calls = 0;
+  const streamFn = reviewStreamFn({
+    apiKey: API_KEY,
+    fetch: async () => {
+      calls += 1;
+      throw new Error("should not be called");
+    },
+    maxOutputTokens: 32_768,
+    contextWindow: 10_000,
+  });
+  expect(() =>
+    streamFn(reviewModelOf(undefined, "https://gw.example.com/v1"), hugeContext, {}),
+  ).toThrow(/context window exceeded before request/);
+  expect(calls).toBe(0);
+});
+
+test("A：溢出 400 减半 max_tokens 后重试成功（ADR-0102）", async () => {
+  const entries: RequestTimelineEntry[] = [];
+  setRequestTimelineSink((entry) => entries.push(entry));
+  const bodies: (number | undefined)[] = [];
+  const script = fakeFetch([
+    { text: "recovered", usage: { promptTokens: 3, completionTokens: 2, cacheReadTokens: 0 } },
+  ]);
+  let calls = 0;
+  const fetch: FetchFunction = async (input, init) => {
+    calls += 1;
+    bodies.push(maxTokensOf(init));
+    return calls === 1 ? overflow400() : script.fetch(input, init);
+  };
+  try {
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      maxOutputTokens: 32_768,
+      timeline: { scope: () => ({ site: "main" }) },
+      replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const stream = await streamFn(
+      reviewModelOf(undefined, "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      {},
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("stop");
+  } finally {
+    setRequestTimelineSink(null);
+  }
+
+  expect(calls).toBe(2);
+  expect(bodies).toEqual([32_768, 16_384]);
+  const requests = requestLines(entries);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.overflowRetry).toBeUndefined();
+  expect(requests[1]?.overflowRetry).toBe(1);
+});
+
+test("A：非溢出 400 不重试（ADR-0102）", async () => {
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: { message: "invalid parameter" } }), {
+      status: 400,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const streamFn = reviewStreamFn({
+    apiKey: API_KEY,
+    fetch,
+    maxOutputTokens: 32_768,
+    replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  const stream = await streamFn(
+    reviewModelOf(undefined, "https://gw.example.com/v1"),
+    BASE_CONTEXT,
+    {},
+  );
+  const message = await stream.result();
+  expect(message.stopReason).toBe("error");
+  expect(calls).toBe(1);
+});
+
+test("A：持续溢出最多重试两次后失败（ADR-0102）", async () => {
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    return overflow400();
+  };
+  const streamFn = reviewStreamFn({
+    apiKey: API_KEY,
+    fetch,
+    maxOutputTokens: 32_768,
+    replay: { attempts: 2, budgetMs: 0, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  const stream = await streamFn(
+    reviewModelOf(undefined, "https://gw.example.com/v1"),
+    BASE_CONTEXT,
+    {},
+  );
+  const message = await stream.result();
+  expect(message.stopReason).toBe("error");
+  expect(calls).toBe(3); // 首次 + 两次降预算重试
 });

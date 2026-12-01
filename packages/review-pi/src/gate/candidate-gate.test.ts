@@ -1,11 +1,11 @@
 import { expect, test } from "vitest";
 import { findingContentKey } from "../finding/finding-key.js";
-import type { VerificationVerdict } from "../loop/parse.js";
+import type { VerificationVerdict } from "../shared/parse.js";
 import { applyCandidateGate } from "./candidate-gate.js";
 import { buildDiffScope } from "./diff-scope.js";
 
 // 候选拦截链（测量常量面：六阶段语义的一部分）。
-// 顺序：SCHEMA_INVALID → NON_ENGLISH → NO_EVIDENCE → VERIFICATION_FAILED → OUT_OF_SCOPE → DUPLICATE_ID，
+// 顺序：SCHEMA_INVALID → NO_EVIDENCE → VERIFICATION_FAILED → OUT_OF_SCOPE → DUPLICATE_ID（ADR-0090：NON_ENGLISH 已退役），
 // 每个候选最多留痕一条（首个失败阶段）。
 
 const VALID_CANDIDATE = {
@@ -52,14 +52,23 @@ test("schema 失败优先于后续一切阶段（首个失败阶段留痕）", (
   expect(out.rejections[0]?.candidateId).toBe("F001");
 });
 
-test("含 CJK 字符的候选被 NON_ENGLISH 拦截", () => {
+test("中文候选不再被语言拦截（ADR-0090：NON_ENGLISH 已退役）", () => {
   const out = applyCandidateGate({
-    candidates: [{ ...VALID_CANDIDATE, title: "空指针解引用" }],
+    candidates: [
+      {
+        ...VALID_CANDIDATE,
+        title: "空指针解引用",
+        description: "对象可能为 null。",
+        evidence: ["a.ts:1 x"],
+      },
+    ],
     verdicts: verdicts({ F001: { pass: true, reason: "" } }),
     emittedIds: new Set(),
     round: 1,
   });
-  expect(out.rejections[0]?.stage).toBe("NON_ENGLISH");
+  expect(out.findings).toHaveLength(1);
+  expect(out.rejections).toHaveLength(0);
+  expect(out.findings[0]?.title).toBe("空指针解引用");
 });
 
 test("evidence 空或全空白被 NO_EVIDENCE 拦截（No Evidence, No Finding）", () => {
@@ -244,3 +253,178 @@ test("OUT_OF_SCOPE 先于 DUPLICATE_ID：范围外的重复候选只留一条拦
   expect(out.rejections[0]?.stage).toBe("OUT_OF_SCOPE");
 });
 
+
+test("同一文件 ±5 行内的同根因候选只保留第一条", () => {
+  const second = {
+    ...VALID_CANDIDATE,
+    id: "F002",
+    line: 44,
+    title: "Same root cause, different wording",
+    description: "Another symptom of the same ternary expression.",
+  };
+  const out = applyCandidateGate({
+    candidates: [VALID_CANDIDATE, second],
+    verdicts: verdicts({
+      F001: { pass: true, reason: "" },
+      F002: { pass: true, reason: "" },
+    }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  expect(out.findings).toHaveLength(1);
+  expect(out.rejections).toHaveLength(1);
+  expect(out.rejections[0]?.stage).toBe("DUPLICATE_ID");
+  expect(out.rejections[0]?.reason).toContain("同根因");
+});
+
+test("同一文件相距较远的两条候选都保留", () => {
+  const far = { ...VALID_CANDIDATE, id: "F002", line: 120, title: "Another independent defect" };
+  const out = applyCandidateGate({
+    candidates: [VALID_CANDIDATE, far],
+    verdicts: verdicts({
+      F001: { pass: true, reason: "" },
+      F002: { pass: true, reason: "" },
+    }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  expect(out.findings.map((finding) => finding.id)).toEqual(["F001", "F002"]);
+  expect(out.rejections).toEqual([]);
+});
+
+test("同一文件相邻行但类别不同的候选都保留", () => {
+  const other = { ...VALID_CANDIDATE, id: "F002", line: 44, category: "SECURITY", title: "Independent issue" };
+  const out = applyCandidateGate({
+    candidates: [VALID_CANDIDATE, other],
+    verdicts: verdicts({
+      F001: { pass: true, reason: "" },
+      F002: { pass: true, reason: "" },
+    }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  expect(out.findings.map((finding) => finding.id)).toEqual(["F001", "F002"]);
+  expect(out.rejections).toEqual([]);
+});
+
+test("同一文件相邻行、同类但 rule 与标题都不同的候选都保留", () => {
+  const other = {
+    ...VALID_CANDIDATE,
+    id: "F002",
+    line: 44,
+    title: "Missing validation for empty input",
+    rule: "ROBUSTNESS-001",
+  };
+  const out = applyCandidateGate({
+    candidates: [VALID_CANDIDATE, other],
+    verdicts: verdicts({
+      F001: { pass: true, reason: "" },
+      F002: { pass: true, reason: "" },
+    }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  expect(out.findings.map((finding) => finding.id)).toEqual(["F001", "F002"]);
+  expect(out.rejections).toEqual([]);
+});
+
+test("同一文件相邻行、标题高相似但 rule 不同仍按同根因拦截", () => {
+  const sameIssue = {
+    ...VALID_CANDIDATE,
+    id: "F002",
+    line: 44,
+    rule: "OTHER-001",
+  };
+  const out = applyCandidateGate({
+    candidates: [VALID_CANDIDATE, sameIssue],
+    verdicts: verdicts({
+      F001: { pass: true, reason: "" },
+      F002: { pass: true, reason: "" },
+    }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  expect(out.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(out.rejections[0]?.stage).toBe("DUPLICATE_ID");
+});
+
+test("跨轮：同一文件相邻行的不同内容候选仍被同根因桶拦截", () => {
+  const first = applyCandidateGate({
+    candidates: [VALID_CANDIDATE],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  const second = applyCandidateGate({
+    candidates: [{ ...VALID_CANDIDATE, id: "F002", line: 44, title: "Different title" }],
+    verdicts: verdicts({ F002: { pass: true, reason: "" } }),
+    emittedIds: first.emittedIds,
+    emittedContentKeys: first.emittedContentKeys,
+    emittedRootKeys: first.emittedRootKeys,
+    round: 2,
+  });
+  expect(second.findings).toEqual([]);
+  expect(second.rejections[0]?.stage).toBe("DUPLICATE_ID");
+});
+
+const GROUNDED_FILE = "void run() {\n  const value = compute(alpha, beta);\n}\n";
+
+test("F-04 warn：evidence 无法定位只计数，不丢候选", () => {
+  const out = applyCandidateGate({
+    candidates: [
+      {
+        ...VALID_CANDIDATE,
+        evidence: ["src/Foo.java:42 — totallyFabricated(input);"],
+      },
+    ],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+    evidence: {
+      mode: "warn",
+      minMatchChars: 30,
+      fileText: () => GROUNDED_FILE,
+    },
+  });
+  expect(out.findings).toHaveLength(1);
+  expect(out.rejections).toEqual([]);
+  expect(out.evidenceGrounding).toEqual({
+    checked: 1,
+    grounded: 0,
+    unverified: 1,
+    unverifiable: 0,
+    dropped: 0,
+  });
+});
+
+test("F-04 drop：evidence 无法定位拒绝；可定位放行", () => {
+  const out = applyCandidateGate({
+    candidates: [
+      { ...VALID_CANDIDATE, id: "F001", evidence: ["src/Foo.java:2 — const value = compute(alpha, beta);"] },
+      { ...VALID_CANDIDATE, id: "F002", evidence: ["src/Foo.java:42 — totallyFabricated(input);"] },
+    ],
+    verdicts: verdicts({
+      F001: { pass: true, reason: "" },
+      F002: { pass: true, reason: "" },
+    }),
+    emittedIds: new Set(),
+    round: 1,
+    evidence: { mode: "drop", minMatchChars: 30, fileText: () => GROUNDED_FILE },
+  });
+  expect(out.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(out.rejections.map((rejection) => rejection.stage)).toEqual(["EVIDENCE_UNGROUNDED"]);
+  expect(out.evidenceGrounding).toMatchObject({ checked: 2, grounded: 1, unverified: 1, dropped: 1 });
+});
+
+test("F-04 drop：文件不可读 fail-open（unverifiable 不拒绝）", () => {
+  const out = applyCandidateGate({
+    candidates: [{ ...VALID_CANDIDATE, evidence: ["src/Foo.java:42 — anything();"] }],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+    evidence: { mode: "drop", minMatchChars: 30, fileText: () => null },
+  });
+  expect(out.findings).toHaveLength(1);
+  expect(out.rejections).toEqual([]);
+  expect(out.evidenceGrounding).toMatchObject({ unverifiable: 1, dropped: 0 });
+});

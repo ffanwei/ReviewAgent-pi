@@ -1,5 +1,8 @@
 # 0045. MCP 业务 tool：任务生命周期、片级结果与总结上报
 
+> **后续修订（[ADR-0090](0090-chinese-native-review.md)，2026-11-14）**：「片级报文经统一语义生成产出」的部分被取代——语义字段随候选直接产出（`Finding.tips`），报文组装变为确定性投影（零模型调用）；四 tool 顺序契约与旁路纪律不变。
+> **后续修订（[ADR-0106](0106-tips-full-projection-with-unreported-log.md)，2026-11-19）**：`reviews_tips_zh.json` 不再沿用 ADR-0023 的 `(file,line)` 去重——tips 改为全量 eligible findings 投影；code 不可读 / 上报失败的意见仍保留，平台未收到的在 stderr 逐条标记。MCP 报文与 `submittedFindingKeys` 口径不变。
+
 **状态**：已接受（2026-11-06，用户经 grilling 逐轮决策）
 **关联**：ADR-0037（MCP 上报：进度事件流——本 ADR 在其上加**业务调用**层，不改事件面）、ADR-0039（分片检视——片级回调的执行缝）、ADR-0017（分组意见 tips——「同源不同译」边界）、ADR-0010（呈现投影——总结调用的模型档）、ADR-0033（`--taskId` 任务目录）
 **范围**：本仓 pi 线 0045。只加 MCP 业务调用与 CLI 编排；六阶段骨架、检视请求字节、审计与 stdout 契约不动。
@@ -16,7 +19,7 @@
 
 **后续修订**（2026-11-07，四）：**`saveReviewSummary` 的正文参数改名为 `markdownContent`**（原 `description`）。这是服务端契约的字段名校正：报文即 `{ taskId, markdownContent }`，正文语义（Markdown 总结报告）不变。仅改参数字段名，不涉及调用时机、顺序与降级语义。
 
-**后续修订**（2026-11-07，五）：[ADR-0057](0057-summary-covers-only-reported-findings.md) 改了决策 2 的**总结输入口径**——不再是本地 findings 全量，而是 `mrReviewResult` 实际成功上报的意见集合（合并键登记；片级生成失败 / 校验跳过 / 上报失败 / 置信度过滤的条目一律不计入）。有已上报意见时仍「模型 → 失败降级确定性模板」；零已上报意见且本地有 findings 时发固定文案「本次检视未向平台上报任何检视意见。」，**不谎报「未发现缺陷」**。裁剪发生时报一行 stderr 差额。
+**后续修订**（2026-11-07，五）：[ADR-0057](0057-summary-covers-only-reported-findings.md) 改了决策 2 的**总结输入口径**——不再是本地 findings 全量，而是 `mrReviewResult` 实际成功上报的意见集合（合并键登记；片级生成失败 / 校验跳过 / 上报失败 / 置信度过滤的条目一律不计入）。有已上报意见时仍「模型 → 失败降级确定性模板」；零已上报意见且本地有 findings 时发固定文案「本次检视未向平台上报任何检视意见。」，**不谎报「未发现缺陷」**。裁剪发生时报一行 stderr 差额。**再修订**（[ADR-0100](0100-unified-summary-shape-except-diff-too-large.md)，2026-11-18）：零上报与无可检视文件改发与零意见相同的四节模板，总结正文不再区分三种零。
 
 **后续修订**（2026-11-07，五）：**决策 3 的「单次尝试，不重试」被 [ADR-0050](0050-mcp-business-tool-retry-and-timeout.md) 取代**——四个业务 tool 改为共 3 次尝试（2 次重试，退避 100 / 400 ms），且**仅传输 / 超时 / HTTP 5xx 类瞬时失败重试**；`server-error`、`isError: true`、4xx 等确定性失败仍不重试。同时 `mcp.servers.*.timeoutMs` 缺省值由 10 s 改为 60 s。旁路纪律（不抛错、只落 stderr 一行、不改退出码）与其余决策不变。
 

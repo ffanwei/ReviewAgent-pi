@@ -1,7 +1,7 @@
 import type { ContextLedger } from "../contracts/ledger.js";
 import type { KnowledgeEntry } from "../contracts/knowledge.js";
 import type { MicroLimits } from "../shared/config.js";
-import type { RepoContext } from "../zoneb/repo-context.js";
+import type { RepoContext } from "../analysis/repo-context.js";
 
 /**
  * 工具运行时上下文与执行器形状（#6 P3a）。
@@ -28,6 +28,12 @@ export interface ToolRunContext {
   readonly history: readonly KnowledgeEntry[];
   /** Context Ledger（run 私有；唯一形态恒为功能态，惰性态只留给测试夹具） */
   readonly ledger: ContextLedger;
+  /**
+   * 规则 Skill 会话的包根（SKILL.md 所在目录）。只在该会话注入：
+   * `review.get_file` 的仓库读取失败后回退到这里，`skill://` 前缀强制读包。
+   * 主会话缺省 = 无（行为与既有逐字节一致）。
+   */
+  readonly skillPackRoot?: string;
 }
 
 /**

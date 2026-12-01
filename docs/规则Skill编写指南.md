@@ -10,7 +10,7 @@ review-pi review --mr-diff change.diff --taskId t1 --rule-skill-zip my-rules.zip
  ├─ ① 输入预处理（harness 负责）        ← 不需要你做
  ├─ ② 六阶段主检视会话（harness 负责）   ← skill 会话以 Phase-5 快照为种子
  ├─ ③ 规则 Skill 会话（你的包在这里跑）  ← 每个包一个独立会话
- │     ├─ 七只 review.* 检视工具
+ │     ├─ 八只 review.* 检视工具
  │     └─ bash（跑你包里的脚本）
  ├─ ④ 候选拦截链 + 合并 + Phase 6 验证（harness 负责）
  └─ ⑤ 产物落盘 / 中文 tips / MCP 上报（harness 负责） ← 不需要你做
@@ -32,9 +32,9 @@ skill 会话是一条**独立模型会话**，它已经包含：
 
 也就是说：**MR 是什么、改了哪些文件，会话开局就知道**。你的 SKILL.md 不要重复贴 diff，直接写「怎么检视」。
 
-### 1.2 八只工具
+### 1.2 九只工具
 
-前七只与主会话完全相同（只读、面向仓库快照）：
+前八只与主会话完全相同（只读、面向仓库快照）：
 
 | 工具 | 参数 | 用途 |
 |---|---|---|
@@ -43,10 +43,11 @@ skill 会话是一条**独立模型会话**，它已经包含：
 | `review.get_file` | `path`（仓库相对 POSIX 路径）、可选 `startLine`/`endLine` | 读快照文件（可按 1-based 行区间读） |
 | `review.find_references` | `symbol` | 名字级引用查找（整词、大小写敏感；不区分重载/覆写） |
 | `review.get_call_chain` | `symbol` | 名字级调用链（hop-1/hop-2 调用方 + 被调方） |
+| `review.search_code` | `query`（必填）、可选 `regex` / `caseSensitive` / `glob` / `limit` | 仓库快照文本 / 正则检索（ripgrep 默认 Rust regex；`glob` 支持 `!` 负向） |
 | `review.search_rule` | `query`（大小写不敏感子串） | 搜项目规则库（按 run 静态配置，多数仓为空） |
 | `review.search_history` | `query` | 搜历史检视/缺陷记录（同上） |
 
-第八只是 skill 会话**专属**的：
+第九只是 skill 会话**专属**的：
 
 | 工具 | 说明 |
 |---|---|
@@ -67,7 +68,7 @@ skill 会话最后一条 assistant 回复会被解析成候选（candidates）�
 2. **路径净化**：候选里出现你包的宿主绝对路径会被替换成占位符（包内路径**不得**回流到主会话请求）；
 3. **跨 skill 去重合并**；
 4. 并入主会话 **Phase 6（Evidence Verification）**，由主会话按同一标准逐条验证——**证据不足的候选会被丢弃**；
-5. 存活者与主会话 findings 合并、重编号，进 `reviews_en.json` → 中文 tips → MCP 上报。
+5. 存活者与主会话 findings 合并、重编号，进 `reviews_all.json` → 中文 tips → MCP 上报。
 
 所以你的候选不是「直接出货」，而是「提交给主会话复核的提案」。写候选时就要按「能被独立验证」的标准写证据。
 
@@ -83,10 +84,10 @@ skill 会话最后一条 assistant 回复会被解析成候选（candidates）�
 | **六阶段主检视** | 变更理解 → 风险分类 → 上下文决策 → 上下文检索 → 深度推理 → 证据验证，主会话已跑完 |
 | **通用缺陷检视** | 主会话本身就产出通用 findings；你只补**你的规则特有的**问题 |
 | **候选字段校验/修复** | schema 校验、非法字段的有界修复，都在拦截链里 |
-| **去重与合并** | 同 file+line+title 跨 skill / 跨片去重 |
+| **去重与合并** | 跨 skill / 跨片按同根因语义去重（同文件 / 同 category / ±5 行 + rule 或标题相似度）；不同意见保留 |
 | **英文→中文 tips** | `reviews_tips_zh.json` 由 harness 的统一生成链产出，**你只写英文** |
 | **意见上报（MCP）** | `mrReviewResult` / `saveReviewSummary` / `endTask` 等业务上报全部由 harness 在收尾统一执行，**skill 绝不做任何上报** |
-| **产物落盘 / 审计 / 转录** | reviews_en.json、审计、session、trace 等 |
+| **产物落盘 / 审计 / 转录** | reviews_all.json、审计、session、trace 等 |
 
 一句话：**你的 skill 是「规则检视器」，不是「流水线」**。输入已就绪、输出有固定契约，中间的检视逻辑才是你的地盘。
 
@@ -96,8 +97,8 @@ skill 会话最后一条 assistant 回复会被解析成候选（candidates）�
 
 - ❌ **数据预处理**：不要解析/装载/过滤 diff，不要对输入做归一化——上下文里已有 diff，harness 已做过滤。
 - ❌ **意见上报**：不要尝试调用任何上报接口、写任何「平台」格式的文件。上报只发生在 harness 收尾。
-- ❌ **写被检视仓库**：七只 review 工具全部只读；`bash` 的 cwd 是**你的包根**，不是被检仓库。不要试图改仓库或产出「修复补丁」。
-- ❌ **输出中文 findings**：候选的 id/title/description/category/evidence **必须全英文**，否则会被 `NON_ENGLISH` 拦截丢弃。中文是 harness 后处理的事。
+- ❌ **写被检视仓库**：八只 review 工具全部只读；`bash` 的 cwd 是**你的包根**，不是被检仓库。不要试图改仓库或产出「修复补丁」。
+- ✅ **候选直接产出中文与 tips**（ADR-0090）：`title` / `description` / `tips.{review,suggestion,subcategory}` 用中文；`category` 用中文七类（可维护 / 安全 / 可靠性 / 可测试性 / 性能 / 可移植 / 可读性）；`id` / `file` / `line` / `rule` / `evidence` 里的代码摘录保持英文原样。
 - ❌ **依赖宿主环境变量 / 密钥**：bash 拿不到白名单之外的 env（网关 key、CI 变量都不可见）。脚本别设计成「需要 `SOME_TOKEN` 才能跑」。
 - ❌ **声明新的工具或改工具边界**：八只工具的 schema、超时、env 白名单是核内常量，**不读你包里的任何声明**。
 - ❌ **假设有 shell**：没有管道、重定向、`cd`、`&&`。每条 bash 命令是单个进程。
@@ -197,7 +198,7 @@ description: >
 （或：直接按顺序读 rules/，每个文件很短。）
 
 ## 3. 检视方法
-怎么组合七只工具 + bash：先 get_diff 定位改动行，再 get_file/read 规则，
+怎么组合八只工具 + bash：先 get_diff 定位改动行，再 get_file/read 规则，
 find_references 查影响面…… 写成可遵循的步骤。
 
 ## 4. 证据标准
@@ -270,7 +271,7 @@ tags: [sql, injection, concatenation]
 
 **给「不报」的出口。** 每条规则都写清「什么情况看起来相关但不适用」（例如 optional 链已判空、测试代码豁免）。压误报比压漏报更能提高存活率——每个误报都会消耗 Phase 6 验证预算。
 
-**复用七工具而不是重造。** 查符号用 `review.get_symbol` / `find_references`，不要让脚本自己 grep 仓库（工具走索引且结果已预算；脚本输出也占预算但没索引）。`bash` 留给你包内的数据处理（筛规则、解析 references）。
+**复用八工具而不是重造。** 查符号用 `review.get_symbol` / `find_references`，不要让脚本自己 grep 仓库（工具走索引且结果已预算；脚本输出也占预算但没索引）；只有字面线索（配置键、错误文案、日志消息）才用 `review.search_code`。`bash` 留给你包内的数据处理（筛规则、解析 references）。
 
 **多包拆分。** 规则域差别大就拆成多个包（`--rule-skill-zip a.zip,b.zip`），每个包会话聚焦、上下文小、互不干扰。顺序 = CLI 传入顺序。
 
@@ -287,7 +288,7 @@ tags: [sql, injection, concatenation]
 | 收尾行 `skill xxx FAILED · … · …` + 审计 `degradedReason` | 会话异常 / provider 错误 / 解析失败 | 看 `degradedReason` 原文与 `failureStage`（见下） |
 | `failureStage: "parse"` | 最后一条回复不是合法 `{"candidates":[…]}` JSON | SKILL.md 的输出契约段强调「只回一个 JSON 对象，无代码栅栏」；规则太多挤掉了输出预算时精简规则 |
 | 候选被 `SCHEMA_INVALID` 丢弃 | 字段缺失 / severity 不是 P0-P3 / line 非整数 / confidence 越界 | 对照 §4 的字段表 |
-| 候选被 `NON_ENGLISH` 丢弃 | title/description/category/evidence 里出现中文 | 同上：全英文 |
+| ~~候选被 `NON_ENGLISH` 丢弃~~ | ADR-0090 已删除该拦截门：中文候选合法 | 不再适用 |
 | 候选被 `NO_EVIDENCE` 丢弃 | evidence 空 / 只是复述结论 | evidence 每条都要 `path:line — 摘录` |
 | 候选被 `VERIFICATION_FAILED` 丢弃 | Phase 6 验证不通过：证据不足以支撑结论 | 证据给「可达路径」，不只给现象行 |
 | `skill xxx FAILED · … · terminated` | 上游模型流被网络/网关切断（内部错误，非手动停止） | 重跑即可；频发查网关 |

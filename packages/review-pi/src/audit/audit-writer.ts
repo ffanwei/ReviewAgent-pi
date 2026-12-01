@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { CoverageLedger } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LedgerEntry } from "../contracts/ledger.js";
 import type { LlmUsage } from "../contracts/llm.js";
@@ -8,6 +9,8 @@ import type {
   CandidateNormalizationRecord,
   CandidateRejection,
   CandidateRejectionCounts,
+  CoverageRepairAudit,
+  RetrievalBudgetAudit,
   MrBoundaryRecord,
   MrFilterRecord,
   ModelFallbackRecord,
@@ -18,6 +21,7 @@ import type {
   SeverityFilterRecord,
   ShardAuditRecord,
   ShardTruncationRecord,
+  SkillReviewRecord,
   TipsFilterRecord,
   ToolCallRecord,
   WireRequest,
@@ -95,6 +99,20 @@ export interface AuditFileContent {
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
   /** 候选拦截链阶段计数（P1）：只在有拦截时在场 */
   readonly rejectionCounts?: CandidateRejectionCounts;
+  /** Skill 包检视留痕：只在本次 diff 命中 skill 根时在场（缺省省键） */
+  readonly skillReview?: SkillReviewRecord;
+  /**
+   * 覆盖账本（F-01a）：文件 × hunk 三态；只在 pass 携带时出现。
+   * 键序在 config / modelFallback 之前，保持 modelFallback 为最后一个可选键。
+   */
+  readonly coverage?: CoverageLedger;
+  /**
+   * 覆盖缺口补漏（F-01b）：只在启用补漏时出现；缺省省键。
+   * 键序紧接 coverage，config / modelFallback 仍在尾部。
+   */
+  readonly coverageRepair?: CoverageRepairAudit;
+  /** 检索预算计数（F-08b）：只在配置了上限时出现 */
+  readonly retrievalBudget?: RetrievalBudgetAudit;
   /**
    * 生效配置快照（ADR-0025）：全量非秘密生效值 + 来源 + digest；秘密只记
    * `set|missing`。只进审计文件（stdout 键集不变）。直调内核（测试/嵌入）可缺省。
@@ -173,6 +191,17 @@ export function buildAuditFileContent(args: {
       : {}),
     ...(args.audit.rejectionCounts !== undefined
       ? { rejectionCounts: args.audit.rejectionCounts }
+      : {}),
+    ...(args.audit.evidenceGrounding !== undefined
+      ? { evidenceGrounding: args.audit.evidenceGrounding }
+      : {}),
+    ...(args.audit.skillReview !== undefined ? { skillReview: args.audit.skillReview } : {}),
+    ...(args.audit.coverage !== undefined ? { coverage: args.audit.coverage } : {}),
+    ...(args.audit.coverageRepair !== undefined
+      ? { coverageRepair: args.audit.coverageRepair }
+      : {}),
+    ...(args.audit.retrievalBudget !== undefined
+      ? { retrievalBudget: args.audit.retrievalBudget }
       : {}),
     ...(args.config !== undefined ? { config: args.config } : {}),
     // 模型替换留痕（ADR-0080）：无替换整键缺席（零字节漂移）

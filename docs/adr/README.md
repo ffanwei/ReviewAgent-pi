@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0079）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0111）。
 
 ## 记录纪律
 
@@ -27,6 +27,15 @@
 | ADR-0017（severity/confidence 分档） | ADR-0052 | `severity` 三档 → 四档；confidence 高/中分界 0.8 → 0.7；新增中文 tips 置信度过滤 |
 | ADR-0010（控制台呈现档经核外翻译投影） | ADR-0065 | 取消控制台翻译：stdout 恒英文、无 `presentation` 键；中文 tips 只由片级语义生成产出 |
 | ADR-0045（业务关闭时 tips 由呈现引擎产出 / 全灭回落引擎） | ADR-0065 | 统一生成成为唯一真源（业务关闭也兜底生成）；移除引擎回落 |
+| ADR-0070（`excludeGlobs` 缺省四条，含 `**/*.md`） | ADR-0092 | 缺省收紧为 lockfile / fixtures / snapshot；Markdown 与测试文件默认进入检视 |
+| ADR-0025（模型 `--model` > `model.default` 优先级链） | ADR-0093 | 检视模型只取配置 `model.default`；`--model` 阶段 1 忽略并告警、阶段 2 删除 |
+| ADR-0080（`--model` 探测与单边降级） | ADR-0093 | 触发前提消失：键阶段 1 保留告警、恒 off；阶段 2 删除 |
+| ADR-0097（决策 6 / 8）、ADR-0057（决策 3）、ADR-0078（决策 5） | ADR-0100 | 零意见 / 零上报 / 无可检视文件的总结形态统一为四节模板 |
+| ADR-0077（决策 2：重放触发条件） | ADR-0101 | 干净 EOF 截断也重放；排除项与预算语义不变 |
+| ADR-0100（决策 2）、ADR-0097（决策 5 判据文案） | ADR-0103 | 三种零恢复诚实区分；星级判据只陈述计数 |
+| ADR-0046（`complete` 严格 `=== true` 的解析口径） | ADR-0105 | 只有显式布尔 `false` 才续轮；缺字段/非布尔值按完成处理 |
+| ADR-0023（tips 同文件同行去重） | ADR-0106 | 取消同行去重；tips 改为全量 eligible 投影，平台未收到的逐条留痕 |
+| ADR-0014（决策 9 的 `(file, line, category)` 精确键） | ADR-0110 | skill 候选预合并改为同根因语义判定（±5 行 + rule/标题相似度） |
 
 ## 0037 起的新增决策（不逐条列全，只作导航）
 
@@ -76,6 +85,40 @@
 | [ADR-0078](0078-review-scope-include-exclude-regex.md) | 检视范围正则：`--include` / `--exclude` 与 `limits.mrFilter.includeRegex` / `excludeRegex`（先白名单后黑名单；0 文件跳过检视仍上报） |
 | [ADR-0079](0079-version-command.md) | 版本面：`review-pi version` / `--version`（人读单行、`--json` 含 Node 与内核四包实际版本；不加载配置；日志头与 `config show` 带版本） |
 | [ADR-0080](0080-model-fallback-on-model-not-found.md) | `--model` 不可用时的前置探测与单边降级：`reviewer.modelFallback`（缺省 `off`）、只认 model-not-found、探针只做顾问、一次 run 一个生效模型 |
+| [ADR-0081](0081-delivery-module-boundary.md) | 交付 module：把 `runReview` 之后的收尾从 `main` 抽进 `cli/delivery.ts`；显式输入、返回值与 ports、线性顺序、三切片迁移、输入输出逐字节不变 |
+| [ADR-0082](0082-pass-assembly-context-and-descriptor.md) | pass 装配：单遍与分片共享 `ReviewRunContext` / `PassDescriptor`，`runPasses` 统一执行、回调与时序；`ReviewPassInput` 叶子不变 |
+| [ADR-0083](0083-admission-as-data-and-deliver-skip.md) | 准入结果化：`runReviewOutcome` 返回 `reviewed / skipped` 数据，`runReview` 保留抛错契约；跳过交付收口到 `deliverSkip` |
+| [ADR-0084](0084-stage-ledger-timings-from-run-layer.md) | 阶段账本：`ReviewRunResult.timings` 由 run 层产出，分片路径不再靠事件反推/重复计时；单遍字节不变 |
+| [ADR-0085](0085-single-agent-tool-adapter.md) | 工具适配器：七工具 → `AgentTool` 只保留一份投影；预算/审计/计数由 hooks 注入 |
+| [ADR-0086](0086-mcp-task-lifecycle-facade.md) | MCP 任务生命周期 facade：start/result/summary/finish 与两段沉降收进 `mcp/task-lifecycle.ts` |
+| [ADR-0087](0087-retry-policy-single-source-and-dead-backoff.md) | Agent stream 重试策略单源（`reviewTurnStreamOptions`）；MCP 退避序列清死值 |
+| [ADR-0088](0088-run-artifact-layout-single-source.md) | run 产物布局单源（`export/run-artifacts.ts`）；单遍记录 `baseline.transcriptPath`，读者不再反推 |
+| [ADR-0089](0089-request-timeline-recorder-and-replay-policy.md) | 请求时间线 recorder：两种行与生命周期单源；replay 策略纯函数；进程级 requestId |
+| [ADR-0090](0090-chinese-native-review.md) | 中文原生检视：提示词 / 候选 / tips 直接中文，删除 NON_ENGLISH 门与二次语义生成；`reviews_all.json` |
+| [ADR-0091](0091-retire-presentation-layer.md) | 呈现投影层退役：`presentation` 源码 / 制品 / 配置键 / 构建腿整层删除；保留 tips 12 键类型 |
+| [ADR-0092](0092-loosen-default-review-scope.md) | 放宽缺省检视范围：测试文件不再默认跳过、Markdown 不再默认排除；回放 lane 钉住旧值 |
+| [ADR-0093](0093-single-source-review-model.md) | 检视模型单源（阶段 1）：忽略 `--model`、配置必须显式 `model.default`；降级键留告警、阶段 2 删除 |
+| [ADR-0096](0096-phase-json-parse-retry.md) | Phase 5/6 JSON 解析失败：离线 salvage + 同会话重试 + 短窗口修复（审计可区分恢复来源） |
+| [ADR-0097](0097-summary-fixed-structure-and-stars.md) | 收尾总结固定结构（总览 / 意见分布 / 速览 / 星级）：数字与星级由代码确定性计算；零意见同模板且不评星级 |
+| [ADR-0098](0098-structural-reorg-diff-and-module-renames.md) | 模块结构重整：统一 `diff/` 解析层（块 / 宽松 / 头扫描 / 严格度量四视图）；解环（运行时依赖图无环）；`zonea`/`zoneb`/`experiment` 等目录改名；根层与构建清理 |
+| [ADR-0099](0099-tool-code-search.md) | 八工具面：新增 `review.search_code`（仓库快照文本检索；字面/正则、glob、每文件+全局上限、预算留痕、Ledger）；取代「工具面零改动」表述 |
+| [ADR-0100](0100-unified-summary-shape-except-diff-too-large.md) | 收尾总结形态统一：除超大 diff 外，零意见 / 零上报 / 无可检视文件都走四节模板（「未发现缺陷」+ ⭐⭐⭐⭐） |
+| [ADR-0101](0101-retry-clean-eof-stream-truncation.md) | 干净 EOF 截断（无 `finish_reason`、body 正常读完）也纳入流重放；排除 content_filter / aborted / 无 start |
+| [ADR-0102](0102-context-window-budget-and-overflow-retry.md) | 上下文窗口预算：`reviewer.contextWindow` + 发送前收窄输出；溢出 400 时减半 `max_tokens` 重试 |
+| [ADR-0103](0103-honest-zero-summaries-and-count-only-star-criteria.md) | 三种「零」恢复诚实区分（保留四节结构）；星级判据只陈述计数 |
+| [ADR-0104](0104-summary-output-sanitization-and-truncation.md) | 收尾总结输出面守门：结构与内容校验（表格 / 速览 / 星级）+ 截断（`finish_reason=length`）降级 + 思考 token 观测；不改请求字节与 thinking |
+| [ADR-0105](0105-explicit-false-only-round-continuation.md) | Phase 6 `complete` 只认显式布尔 `false` 才续轮；缺字段 / 非布尔值按完成处理；整段不可解析仍可轮级恢复 |
+| [ADR-0106](0106-tips-full-projection-with-unreported-log.md) | 取消 `reviews_tips_zh` 同行去重：tips 为全量 eligible 投影；code 不可读/上报失败仍保留；平台未收到的在 stderr 逐条标记 |
+| [ADR-0107](0107-skill-get-file-pack-fallback.md) | 规则 Skill 会话的 `review.get_file` 支持包内读取：仓库缺失回退 pack 根，`skill://` 强制读包；主会话字节不变 |
+| [ADR-0108](0108-skill-session-parse-retry-and-contract.md) | Skill 会话解析失败同会话重试一次；输出外壳以宿主契约为准，禁止 findings/issues/violations 等其它键 |
+| [ADR-0109](0109-repo-side-model-note.md) | `--repo` 停在 base / mixed 侧时把可执行提示注入初始 user 消息；head / unknown 请求字节不变 |
+| [ADR-0110](0110-semantic-aware-skill-candidate-merge.md) | 规则 Skill 候选预合并改为同根因语义判定：同文件/同 category/±5 行 + rule 或标题相似度；不同意见不再被提前吞掉 |
+| [ADR-0111](0111-tip-markdown-output-formatting.md) | 上报 tips 的 `review` / `suggestion` 在输出面按 `影响评估` / `代码示例` 确定性断段；不改请求字节与候选流 |
+| [ADR-0112](0112-shard-concurrency.md) | 分片检视有界并行：`limits.split.concurrency` 1–8（默认 1）、按片序聚合/回调、AsyncLocalStorage 隔离请求时间线 |
+| [ADR-0116](0116-revert-compact-and-budget-defaults.md) | 全量基准显著回退：compact 与检索预算默认值回退为 off/0，功能保留 opt-in |
+| [ADR-0114](0114-retrieval-budget-and-defaults.md) | 检索预算默认 3/4/40 万、`confidence.min` 0.3、`evidence.mode` warn；不做区间切片 |
+| [ADR-0115](0115-oneshot-empty-reply-retry.md) | 一次性调用空 content / `finish_reason=length` 翻倍预算重试一次，`retryOnTruncation` 可关 |
+| [ADR-0113](0113-stage-compression.md) | 阶段压缩默认 `compact`：合并 Phase 1+2、Phase 1 禁工具、`neededContext` 为空时跳过 Phase 4；`off` 可回滚 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

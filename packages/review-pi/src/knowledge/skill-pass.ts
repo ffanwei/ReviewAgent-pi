@@ -12,15 +12,16 @@ import {
   reviewModelOf,
   reviewStreamFn,
 } from "../provider/pi-client.js";
+import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { addUsage, piUsageToLlmUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
-import { fromWireToolName, toWireToolName } from "../tools/registry.js";
+import { toWireToolName } from "../tools/registry.js";
 import { buildSkillBashTool, SKILL_BASH_TOOL_NAME } from "../tools/skill-bash.js";
-import { knownArgumentKeys, stripUnknownArguments } from "../tools/tool-arguments.js";
+import { buildAgentTools } from "../tools/tool-adapter.js";
 import { withToolProgress } from "../tools/tool-progress.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
-import { parseCandidatesReply } from "../loop/parse.js";
-import { createRequestProgress } from "../loop/request-progress.js";
+import { parseCandidatesReply } from "../shared/parse.js";
+import { createRequestProgress } from "../shared/request-progress.js";
 import type { RuleSkill } from "./rule-skill.js";
 import { buildSkillPassInvocation } from "./skill-pass-brief.js";
 
@@ -31,8 +32,9 @@ import { buildSkillPassInvocation } from "./skill-pass-brief.js";
  * 首条 user 消息 = `formatSkillInvocation(skill)` + 输出契约。skill 之间、
  * skill 与主会话之间互不可见（同一快照各自分叉）。
  *
- * 工具面：七检视工具 + `bash`（八只；bash 边界见 `tools/skill-bash.ts`）。
- * 七工具跑在**按 Phase-5 ledger 快照分叉**的 toolkit 上——直接共享主实例会
+ * 工具面：主会话可见检视工具（空语料下 6 个）+ `bash`；bash 边界见
+ * `tools/skill-bash.ts`。检视工具跑在**按 Phase-5 ledger 快照分叉**的 toolkit 上——
+ * 直接共享主实例会
  * 让后跑的 skill 拿到它没经历过的 "Already loaded" 引用。
  *
  * 失败语义：会话异常 / provider 错误 / 解析失败 ⇒ `failed`（带
@@ -49,7 +51,7 @@ export interface SkillPassOptions {
   readonly systemPrompt: string;
   /** Phase 5 结束时的 messages 快照（原样作为会话历史） */
   readonly seedMessages: readonly AgentMessage[];
-  /** 七工具执行面（ledger 已按快照分叉） */
+  /** 八工具执行面（ledger 已按快照分叉） */
   readonly toolkit: ReviewToolkit;
   readonly apiKey: string;
   readonly baseUrl?: string;
@@ -57,6 +59,11 @@ export interface SkillPassOptions {
   readonly fetch?: FetchFunction;
   readonly timeoutMs?: number;
   readonly resultBudgetChars?: number;
+  /**
+   * 本次被检视的 diff 命中 skill / 文档：通用输出契约改用模态中性证据口径
+   * （文档可用引文 + 路径 + get_file），并让位给专用 SKILL.md。缺省 = 代码口径。
+   */
+  readonly docMode?: boolean;
   /**
    * 检视运行时（ADR-0025）：skill 会话超时 / bash 超时与输出上限 / 微限 /
    * 输出预算 / 模型元数据覆盖全从这里取；缺省 = 今天的缺省行为。
@@ -117,10 +124,24 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
   };
 
   const tools: AgentTool[] = [
-    ...reviewAgentTools(options.toolkit, () => {
-      toolCallCount += 1;
+    ...buildAgentTools(options.toolkit, {
+      beforeExecute: () => {
+        toolCallCount += 1;
+        return { kind: "run" };
+      },
+      // 进度包装与主 loop 同源（ADR-0016）：名用点分审计名。
+      progress: { emit: emitProgress, limits: progressLimits },
     }).map((tool) =>
-      withToolProgress(tool, fromWireToolName(tool.name), emitProgress, progressLimits),
+      // 只改 skill 会话的工具描述（非测量档）：让模型知道包内文件也能用
+      // review.get_file 读——相对路径仓库缺失时回退包根，skill:// 强制读包。
+      tool.name === toWireToolName("review.get_file")
+        ? {
+            ...tool,
+            description:
+              `${tool.description} 在规则 Skill 会话中，本 skill 包内的相对路径也可读取` +
+              `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`,
+          }
+        : tool,
     ),
     withToolProgress(
       countToolCalls(
@@ -154,11 +175,9 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       apiKey: options.apiKey,
       ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
       maxOutputTokens: runtime.maxOutputTokens,
-      // ADR-0051：skill 会话与主会话同档（次数 -1 换算 pi-ai 重试语义）；
-      // 外层 skillPassMs 仍是整会话总预算，重试不会绕过它。
-      maxRetries: Math.max(0, runtime.limits.retry.reviewTurnAttempts - 1),
-      maxRetryDelayMs: runtime.limits.retry.maxRetryAfterMs,
-      timeoutMs: runtime.limits.timeouts.reviewTurnMs,
+      ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
+      // ADR-0051 / ADR-0077：skill 会话与主会话同档；外层 skillPassMs 仍是硬上限。
+      ...reviewTurnStreamOptions(runtime),
       // ADR-0076：skill 会话独立 StreamFn → requestId 按本会话自增
       timeline: {
         scope: () => ({
@@ -167,13 +186,6 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
           ...(options.shard !== undefined ? { shard: options.shard } : {}),
           round,
         }),
-      },
-      // ADR-0077：流中断重放（与主会话同档；外层 skillPassMs 仍是硬上限）
-      replay: {
-        attempts: runtime.limits.retry.streamAttempts,
-        budgetMs: runtime.limits.retry.streamReplayBudgetMs,
-        baseDelayMs: runtime.limits.retry.baseDelayMs,
-        maxDelayMs: runtime.limits.retry.maxDelayMs,
       },
     }),
     toolExecution: "sequential",
@@ -197,16 +209,8 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
   });
 
   const timeoutMs = options.timeoutMs ?? runtime.limits.timeouts.skillPassMs;
-  let session: "done" | "timeout";
-  let sessionError: unknown;
-  try {
-    session = await runWithTimeout(agent, buildSkillPassInvocation(skill), timeoutMs);
-  } catch (error) {
-    session = "done";
-    sessionError = error;
-  }
-
-  const capture: AgentTranscriptCapture | undefined =
+  const startedAt = Date.now();
+  const captureNow = (): AgentTranscriptCapture | undefined =>
     firstRequestAt === undefined
       ? undefined
       : {
@@ -215,35 +219,61 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
           model: { id: model.id, baseUrl: model.baseUrl },
         };
 
-  const failure = (reason: string, stage: RuleSkillPassRecord["failureStage"]): SkillPassOutcome => ({
-    record: {
-      round,
-      skill: skill.name,
-      status: "failed",
-      requestCount,
-      toolCallCount,
-      candidateCount: 0,
-      mergedCount: 0,
-      degradedReason: reason,
-      ...(stage !== undefined ? { failureStage: stage } : {}),
-    },
-    candidates: [],
-    usage,
-    ledgerHitCount: options.toolkit.ledger.hitCount(),
-    bashCallCount,
-    ...(capture !== undefined
-      ? {
-          transcript: {
-            round,
-            skill: skill.name,
-            capture,
-            complete: false,
-            truncated: false,
-            seedCount: options.seedMessages.length,
-          },
-        }
-      : {}),
-  });
+  const failure = (reason: string, stage: RuleSkillPassRecord["failureStage"]): SkillPassOutcome => {
+    const capture = captureNow();
+    return {
+      record: {
+        round,
+        skill: skill.name,
+        status: "failed",
+        requestCount,
+        toolCallCount,
+        candidateCount: 0,
+        mergedCount: 0,
+        degradedReason: reason,
+        ...(stage !== undefined ? { failureStage: stage } : {}),
+      },
+      candidates: [],
+      usage,
+      ledgerHitCount: options.toolkit.ledger.hitCount(),
+      bashCallCount,
+      ...(capture !== undefined
+        ? {
+            transcript: {
+              round,
+              skill: skill.name,
+              capture,
+              complete: false,
+              truncated: false,
+              seedCount: options.seedMessages.length,
+            },
+          }
+        : {}),
+    };
+  };
+
+  const providerError = (): AssistantMessage | undefined =>
+    agent.state.messages.find(
+      (message): message is AssistantMessage =>
+        message.role === "assistant" && message.stopReason === "error",
+    );
+
+  let session: "done" | "timeout";
+  let sessionError: unknown;
+  try {
+    session = await runWithTimeout(
+      agent,
+      buildSkillPassInvocation(
+        skill,
+        {},
+        options.docMode !== undefined ? { docMode: options.docMode } : {},
+      ),
+      timeoutMs,
+    );
+  } catch (error) {
+    session = "done";
+    sessionError = error;
+  }
 
   if (sessionError !== undefined) {
     return failure(errorMessage(sessionError), "session");
@@ -253,10 +283,7 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
   }
 
   // provider 错误不 reject（pi-ai 语义）：显式扫描错误回合，错误永不静默成成功
-  const errored = agent.state.messages.find(
-    (message): message is AssistantMessage =>
-      message.role === "assistant" && message.stopReason === "error",
-  );
+  const errored = providerError();
   if (errored !== undefined) {
     return failure(
       errored.errorMessage ?? "provider returned an error stop reason",
@@ -264,11 +291,45 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
     );
   }
 
-  const reply = lastAssistantText(agent.state.messages);
-  const parsed = parseCandidatesReply(reply);
+  let reply = lastAssistantText(agent.state.messages);
+  let parsed = parseCandidatesReply(reply);
+  let retried = false;
   if (parsed.note !== undefined) {
-    return failure(parsed.note, "parse");
+    // 同一会话内追加一次严格的格式提醒再解析（ADR-0108）。总时长仍以
+    // skillPassMs 为硬上限：首轮已用尽预算就不重试。
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    if (remainingMs > 0) {
+      retried = true;
+      try {
+        session = await runWithTimeout(agent, skillParseRetryMessage(parsed.note), remainingMs);
+      } catch (error) {
+        return failure(errorMessage(error), "session");
+      }
+      if (session === "timeout") {
+        return failure(
+          `rule-skill session timed out after ${timeoutMs}ms (format retry)`,
+          "session",
+        );
+      }
+      const retryErrored = providerError();
+      if (retryErrored !== undefined) {
+        return failure(
+          retryErrored.errorMessage ?? "provider returned an error stop reason",
+          "session",
+        );
+      }
+      reply = lastAssistantText(agent.state.messages);
+      parsed = parseCandidatesReply(reply);
+    }
   }
+  if (parsed.note !== undefined) {
+    return failure(
+      retried ? `${parsed.note}（已重试 1 次）` : `${parsed.note}（剩余时间不足，未重试）`,
+      "parse",
+    );
+  }
+
+  const capture = captureNow();
 
   // 路径洁净副本（ADR-0014 验收 6：主会话请求不得含宿主绝对路径——skill
   // 会话里可以有，它的产出不行）。原始措辞留在本会话的独立转录里。
@@ -360,6 +421,19 @@ function lastAssistantText(messages: readonly AgentMessage[]): string {
   return "";
 }
 
+/**
+ * skill 会话解析失败后的一次性格式提醒（ADR-0108）：只在同一会话里追加，
+ * 不重发 skill 内容、不重跑工具检索；严格限定候选 JSON 外壳。
+ */
+export function skillParseRetryMessage(note: string): string {
+  return [
+    `上一次回复无法解析为规则 Skill 的候选清单（${note}）。`,
+    "请只输出一个 JSON 对象：{\"candidates\":[...]}；没有候选就输出 {\"candidates\":[]}。",
+    "不要解释，不要 Markdown 围栏，不要使用 findings / issues / violations 等其它键。",
+    "输出格式以本次检视的宿主契约为准；SKILL.md 只覆盖规则、证据与严重级。",
+  ].join("\n");
+}
+
 /** 候选引用的规则 id（首见序、去重；非字符串/空串忽略） */
 function collectRuleIds(candidates: readonly unknown[]): readonly string[] {
   const ids: string[] = [];
@@ -429,37 +503,4 @@ function packRootOf(skill: RuleSkill): string {
     throw new Error(`internal error: skill "${skill.name}" has no loaded SKILL.md path`);
   }
   return path.dirname(skill.filePath);
-}
-
-/**
- * 七工具 → AgentTool（skill 会话版）：无审计留痕、无预算截断——只计调用数，
- * 与 loop 侧包装保持同一 wire 名、同一入参投影、同一 "Error: " 失败文本口径
- * （入参投影见 `tools/tool-arguments.ts`）。
- */
-function reviewAgentTools(
-  toolkit: ReviewToolkit,
-  onToolCall: () => void,
-): readonly AgentTool[] {
-  return toolkit.schemas.map((schema) => {
-    const parameters = JSON.parse(schema.parametersJson) as Record<string, unknown>;
-    const knownKeys = knownArgumentKeys(parameters);
-    return {
-      name: toWireToolName(schema.name),
-      label: schema.name,
-      description: schema.description,
-      parameters,
-      prepareArguments: (args) => stripUnknownArguments(args, knownKeys),
-      execute: async (_toolCallId, params) => {
-        onToolCall();
-        const args = params as Record<string, unknown>;
-        try {
-          const text = await toolkit.executeTool(schema.name, args);
-          return { content: [{ type: "text", text }], details: {} };
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          return { content: [{ type: "text", text: `Error: ${message}` }], details: {} };
-        }
-      },
-    } satisfies AgentTool;
-  });
 }

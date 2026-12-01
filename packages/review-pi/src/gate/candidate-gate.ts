@@ -1,16 +1,27 @@
 // 候选拦截链（测量常量面：六阶段语义的 Evidence Gate 部分）。
-// "No Evidence, No Finding"：SCHEMA_INVALID → NON_ENGLISH → NO_EVIDENCE
+// "No Evidence, No Finding"：SCHEMA_INVALID → NO_EVIDENCE
 // → VERIFICATION_FAILED → OUT_OF_SCOPE → DUPLICATE_ID，每候选至多留痕一条
-// （首个失败阶段）。
+// （首个失败阶段）。ADR-0090：NON_ENGLISH 拦截已随中文原生检视退役。
 //
 // 跨轮去重口径（P1）：**按内容键** `(normalize(file), line, normalize(title))`
 // 判重，不按模型给的 `id`。模型每轮都可能从 F001 重新编号，id 复用不代表
 // 同一问题；只有内容相同才丢弃。
-import type { Finding } from "../contracts/finding.js";
+// 同根因去重（P2）：模型常把同一处代码的同一根因拆成两条（例如三元表达式
+// 的两个分支各报一条），标题不同但位置相邻。内容键抓不到它们，因此再按
+// `(normalize(file), category, ±5 行)` 定位相邻候选，并且只有**标题高相似**
+// （字符二元组 Jaccard ≥ 0.5）或 **rule 相同**时才判同一根因；只保留先到的一条。
+// 带 category 与相似度/rule 是为了避免把相邻但不同根因的独立缺陷一起吞掉。
+import type { Finding, FindingTips } from "../contracts/finding.js";
 import type { CandidateRejection } from "../contracts/run.js";
-import { findingContentKey } from "../finding/finding-key.js";
+import {
+  addRootCauseKey,
+  findingContentKey,
+  hasRootCauseKey,
+  ROOT_CAUSE_WINDOW_LINES,
+} from "../finding/finding-key.js";
 import { validateFinding } from "../finding/finding-schema.js";
-import type { VerificationVerdict } from "../loop/parse.js";
+import { groundFindingEvidence, type EvidenceGroundingResult } from "./evidence-grounding.js";
+import type { VerificationVerdict } from "../shared/parse.js";
 import { describeScopeRejection, type DiffScope } from "./diff-scope.js";
 
 export interface GateInput {
@@ -22,12 +33,25 @@ export interface GateInput {
   readonly emittedIds: ReadonlySet<string>;
   /** 已产出 Finding 的内容键集合（跨轮去重的真实依据；不会被本函数修改） */
   readonly emittedContentKeys?: ReadonlySet<string>;
+  /** 已产出 Finding 的同根因位置桶（跨轮去重；不会被本函数修改） */
+  readonly emittedRootKeys?: ReadonlySet<string>;
   readonly round: number;
   /**
    * 非 diff 区域过滤（`limits.findingScope`）：缺省 undefined = 不过滤
    * （内核直调 / 单测零漂移）；run 层按配置构建后传入。
    */
   readonly scope?: DiffScope;
+  /**
+   * 证据接地（F-04）：缺省 undefined = 不核对（零行为变化）。
+   * `fileText` 返回 null 表示不可核对（文件缺失 / side 非 head），fail-open。
+   */
+  readonly evidence?: EvidenceGateOptions;
+}
+
+export interface EvidenceGateOptions {
+  readonly mode: "warn" | "drop";
+  readonly minMatchChars: number;
+  readonly fileText: (file: string) => string | null;
 }
 
 export interface GateOutput {
@@ -35,6 +59,15 @@ export interface GateOutput {
   readonly rejections: readonly CandidateRejection[];
   readonly emittedIds: ReadonlySet<string>;
   readonly emittedContentKeys: ReadonlySet<string>;
+  readonly emittedRootKeys: ReadonlySet<string>;
+  /** 只在 `evidence` 启用且检查过候选时在场 */
+  readonly evidenceGrounding?: {
+    readonly checked: number;
+    readonly grounded: number;
+    readonly unverified: number;
+    readonly unverifiable: number;
+    readonly dropped: number;
+  };
 }
 
 export function applyCandidateGate(input: GateInput): GateOutput {
@@ -42,16 +75,32 @@ export function applyCandidateGate(input: GateInput): GateOutput {
   const rejections: CandidateRejection[] = [];
   const emittedIds = new Set(input.emittedIds);
   const emittedContentKeys = new Set(input.emittedContentKeys ?? []);
+  const emittedRootKeys = new Set(input.emittedRootKeys ?? []);
   const resolvedVerdicts = resolveVerdicts(input.candidates, input.verdicts, input.round);
+  const evidenceCounts = { checked: 0, grounded: 0, unverified: 0, unverifiable: 0, dropped: 0 };
 
   input.candidates.forEach((candidate, index) => {
     const candidateId = readCandidateId(candidate, input.round, index);
+    const grounding =
+      input.evidence !== undefined &&
+      validateFinding(candidate).length === 0 &&
+      hasEvidence(candidate)
+        ? groundCandidate(candidate, input.evidence)
+        : undefined;
+    if (grounding !== undefined) {
+      evidenceCounts.checked += 1;
+      evidenceCounts[grounding.status] += 1;
+    }
     const rejection = firstFailingStage(
       candidate,
       candidateId,
       resolvedVerdicts[index],
       emittedContentKeys,
+      emittedRootKeys,
       input.scope,
+      input.evidence !== undefined && grounding !== undefined
+        ? { mode: input.evidence.mode, grounding }
+        : undefined,
     );
     if (rejection !== undefined) {
       rejections.push(rejection);
@@ -61,9 +110,22 @@ export function applyCandidateGate(input: GateInput): GateOutput {
     findings.push(finding);
     emittedIds.add(candidateId);
     emittedContentKeys.add(findingContentKey(finding));
+    addRootCauseKey(emittedRootKeys, finding);
   });
 
-  return { findings, rejections, emittedIds, emittedContentKeys };
+  if (input.evidence?.mode === "drop") {
+    evidenceCounts.dropped = rejections.filter(
+      (rejection) => rejection.stage === "EVIDENCE_UNGROUNDED",
+    ).length;
+  }
+  return {
+    findings,
+    rejections,
+    emittedIds,
+    emittedContentKeys,
+    emittedRootKeys,
+    ...(evidenceCounts.checked > 0 ? { evidenceGrounding: evidenceCounts } : {}),
+  };
 }
 
 /**
@@ -108,27 +170,37 @@ function firstFailingStage(
   candidateId: string,
   verdict: VerificationVerdict | undefined,
   emittedContentKeys: ReadonlySet<string>,
+  emittedRootKeys: ReadonlySet<string>,
   scope: DiffScope | undefined,
+  evidence: { readonly mode: "warn" | "drop"; readonly grounding: EvidenceGroundingResult } | undefined,
 ): CandidateRejection | undefined {
   const schemaErrors = validateFinding(candidate);
   if (schemaErrors.length > 0) {
     return { candidateId, stage: "SCHEMA_INVALID", reason: schemaErrors.join("; ") };
   }
-  if (containsNonEnglish(candidate)) {
-    return { candidateId, stage: "NON_ENGLISH", reason: "finding text must be English only" };
-  }
   if (!hasEvidence(candidate)) {
-    return { candidateId, stage: "NO_EVIDENCE", reason: "no evidence cited (No Evidence, No Finding)" };
+    return { candidateId, stage: "NO_EVIDENCE", reason: "未引用证据（No Evidence, No Finding）" };
+  }
+  if (
+    evidence !== undefined &&
+    evidence.mode === "drop" &&
+    evidence.grounding.status === "unverified"
+  ) {
+    return {
+      candidateId,
+      stage: "EVIDENCE_UNGROUNDED",
+      reason: "证据无法在 head 侧文件里定位到代码片段（Evidence must be checkable）",
+    };
   }
   if (verdict === undefined) {
-    return { candidateId, stage: "VERIFICATION_FAILED", reason: "no verification verdict for candidate" };
+    return { candidateId, stage: "VERIFICATION_FAILED", reason: "没有该候选的裁决结论" };
   }
   if (!verdict.pass) {
-    const detail = verdict.reason.length > 0 ? `: ${verdict.reason}` : "";
+    const detail = verdict.reason.length > 0 ? `：${verdict.reason}` : "";
     return {
       candidateId,
       stage: "VERIFICATION_FAILED",
-      reason: `evidence verification rejected the candidate${detail}`,
+      reason: `证据裁决驳回了该候选${detail}`,
     };
   }
   if (scope !== undefined) {
@@ -146,20 +218,31 @@ function firstFailingStage(
     return {
       candidateId,
       stage: "DUPLICATE_ID",
-      reason: "a finding with the same (file, line, title) was already emitted in an earlier round",
+      reason: "同 (file, line, title) 的意见在更早的轮次已产出",
+    };
+  }
+  const located = candidate as Pick<Finding, "file" | "line" | "category" | "rule" | "title">;
+  if (hasRootCauseKey(emittedRootKeys, located)) {
+    return {
+      candidateId,
+      stage: "DUPLICATE_ID",
+      reason: `同一文件 ±${String(ROOT_CAUSE_WINDOW_LINES)} 行内、标题高度相似或 rule 相同的同根因意见已产出`,
     };
   }
   return undefined;
 }
 
-/** 检查候选文本字段是否含 CJK 字符（输出全英文纪律） */
-const CJK_PATTERN = /[㐀-䶿一-鿿豈-﫿　-〿＀-￯]/;
-
-function containsNonEnglish(candidate: unknown): boolean {
-  const record = candidate as Record<string, unknown>;
-  const evidence = Array.isArray(record.evidence) ? record.evidence : [];
-  const texts = [record.title, record.description, ...evidence];
-  return texts.some((text) => typeof text === "string" && CJK_PATTERN.test(text));
+function groundCandidate(
+  candidate: unknown,
+  options: EvidenceGateOptions,
+): EvidenceGroundingResult {
+  const file = (candidate as { file?: unknown }).file;
+  const fileText = typeof file === "string" ? options.fileText(file) : null;
+  return groundFindingEvidence(
+    candidate as { evidence?: unknown },
+    fileText,
+    options.minMatchChars,
+  );
 }
 
 function hasEvidence(candidate: unknown): boolean {
@@ -182,6 +265,7 @@ function toFinding(candidate: unknown): Finding {
     evidence: readonly string[];
     rule: string;
     confidence: number;
+    tips?: FindingTips;
   };
   return {
     id: record.id,
@@ -194,5 +278,6 @@ function toFinding(candidate: unknown): Finding {
     evidence: [...record.evidence],
     rule: record.rule,
     confidence: record.confidence,
+    ...(record.tips !== undefined ? { tips: record.tips } : {}),
   };
 }
