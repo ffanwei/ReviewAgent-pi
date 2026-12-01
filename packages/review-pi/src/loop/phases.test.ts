@@ -42,6 +42,8 @@ test("Phase 5（MR / repo）都要求 tips 用简单直白的中文（ADR-0127�
     expect(instruction).toContain("用简单直白的中文");
     expect(instruction).toContain("先一句话说清");
     expect(instruction).toContain("不堆术语");
+    expect(instruction).toContain("关键证据不能省");
+    expect(instruction).toContain("可复核的最小失败路径");
   }
 });
 

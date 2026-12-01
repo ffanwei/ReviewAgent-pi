@@ -129,7 +129,7 @@
 | [ADR-0124](0124-oneshot-thinking-off.md) | 一次性调用按模型前缀关闭思维链（`limits.coverage.repair.thinkingOff` + `wireExtras` + 400/422 摘除回退）；补漏/验证不再翻倍重发截断回包；补漏回包预算 8,192 → 4,096 |
 | [ADR-0125](0125-diff-only-ablation.md) | 新增 `limits.retrieval.diffOnly`（缺省 false）：true 时不暴露任何 review.* 工具，模型只看 prompt 里的 diff；108 条消融 B +1.2pp，暂不设缺省 |
 | [ADR-0126](0126-repo-review-retry-budget.md) | 全仓检视请求级重试恢复为首次 + 3 次、流重放 4 次；组重试缺省 3 次；新增组墙钟预算 10 分钟；空错误信息按临时失败处理 |
-| [ADR-0127](0127-plain-language-review-tips.md) | `tips.review` / `tips.suggestion` 统一用简单直白的中文：先讲问题与后果，短句、不堆术语；只改提示口径，不改 schema 与过滤链 |
+| [ADR-0127](0127-plain-language-review-tips.md) | `tips.review` / `tips.suggestion` 统一用简单直白的中文：先讲问题与后果，短句、不堆术语；补充完整性下限（触发条件/失败路径/关键证据不省，P0/P1 需可复核的最小失败路径） |
 | [ADR-0128](0128-generic-review-suppress-p2-p3.md) | `limits.genericReview.suppress` 缺省由 P3 扩到 **P2/P3**（三类软类别），P0/P1 永不抑制；仍只影响中文 tips 与 MCP 上报 |
 | [ADR-0129](0129-repo-current-tips-per-batch.md) | 仓检视 `fullRepoFilerCurrentTips` 改为按批次上报本批新增失效（服务端按 tipsId 累积），收尾只补发未上报项 |
 | [ADR-0130](0130-smoke-streaming-and-thinking-probe.md) | `smoke` 增加流式探针（只支持非流式的网关直接失败）与 thinking-off 字段实测探针；verified 时自动回写配置（保注释） |

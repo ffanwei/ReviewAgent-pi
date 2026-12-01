@@ -13,6 +13,9 @@ test("两份系统提示都带 tips 通俗表达口径（ADR-0127）", () => {
     expect(prompt).toContain("刚接触这段代码的同事也能看懂");
     expect(prompt).toContain("第一句说清哪里有问题、会导致什么后果");
     expect(prompt).toContain("不写「存在隐患」「不够健壮」这类没有信息量的抽象结论");
+    expect(prompt).toContain("简单不等于省略");
+    expect(prompt).toContain("触发条件、失败路径、影响范围、关键证据");
+    expect(prompt).toContain("可复核的最小失败路径");
   }
 });
 
