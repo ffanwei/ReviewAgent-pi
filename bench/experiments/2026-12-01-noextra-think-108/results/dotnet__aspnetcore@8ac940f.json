@@ -1,0 +1,55 @@
+{
+  "instance_id": "dotnet__aspnetcore@8ac940f",
+  "repo": "dotnet/aspnetcore",
+  "base_commit": "7ba02e8ac71eeba562476953d5ff6030b8eda765",
+  "head_commit": "8ac940ff581aa344ab8f859874f6d4c0ecaec6b6",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 143.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs",
+      "line": 397,
+      "summary": "构造器中途抛异常时，租借的 ArrayPool 数组不会归还",
+      "failure_scenario": "`ArrayPool<int>.Shared.Rent` 拿到的数组只在所有 purpose 都处理完后才 `Return`。但两趟循环里的 `SecureUtf8Encoding.GetByteCount` / `GetBytes` 都可能抛异常：`SecureUtf8Encoding` 是 `throwOnInvalidBytes: true` 的 UTF8Encoding（src/DataProtection/shared/src/EncodingUtil.cs:11），purpose 里出现孤立代理项（如 \"\\uD800\"）会抛 ArgumentException，purpose 为 null 会抛 ArgumentNullException。异常一抛，这次租借就丢了，池里少一个数组。调用方 `CreateProtector` 每次都会新建 protector（KeyRingBasedDataProtector.cs:63-72），如果某条 purpose 链就是这样构造出来的，反复调用会不断从池里拿走数组却不还，池被逐步掏空，之后的 Rent 只能新分配数组，本次优化想省掉的分配又回来了。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "RESOURCE-001"
+    },
+    {
+      "file": "src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs",
+      "line": 398,
+      "summary": "手算的 AAD 缓冲区大小只靠 Debug.Assert 兜底，出错时是静默的数据格式破坏",
+      "failure_scenario": "AAD 缓冲区长度是第一趟循环用 `GetByteCount` 累加出来的，第二趟循环再按池里记的长度前缀和 `GetBytes` 实际字节往里写。两者一旦不一致，唯一的检查是 `Debug.Assert(index == targetArr.Length)`，而它在 Release 下完全不执行：写得少了，多出来的尾部 0 字节会留在 AAD 里；写得多了，`targetSpan.Slice(index)` 会抛 ArgumentException。前者更危险——AAD 与旧实现不再一致，现有已加密的数据在 Unprotect 时验签失败，表现为“密钥没问题但解不开”，而且编译期、运行期都没有任何提示。这个结构的硬约束是字节序列必须长期逐字节稳定，却把校验降级成了调试期断言。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.45,
+      "rule": "MAINTAINABILITY-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\dotnet__aspnetcore\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\dotnet__aspnetcore@8ac940f.diff\n  caseId              dotnet__aspnetcore@8ac940f\n  --issue             (未传)\n  --taskId            dotnet__aspnetcore@8ac940f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 3 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 3/4 / 新候选 0 / no-issue 3 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 137.6s · 模型调用 11 次 · token 输入 10,548（未命中） · 输出 15,906 · 缓存命中 158,720（93.8%） · 工具 14 次（主会话 14 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0064\n[time] 阶段耗时 | 总墙钟 139.6s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.9s (1.3%)\n[time] 阶段 | 六阶段审计 131.1s (93.9%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 6.6s (4.7%)\n[time] 审计明细 | P1 6.4s (4.9%) | P2 3.5s (2.7%) | P3 7.2s (5.5%) | P4 90.9s (69.4%) | P5 17.0s (12.9%) | P6 6.1s (4.6%)\n[usage] 任务总计 | 模型调用 13 次（Agent 11 + 一次性 2） | token 输入 13,803（未命中） | 输出 16,664 | 缓存命中 158,720（92.0%） | $0.0070\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 1,555 / 输出 679 / 缓存 0） | 独立证伪 1 次（输入 1,700 / 输出 79 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\dotnet__aspnetcore@8ac940f\\audit\\20261201_052719_682.json",
+  "token_usage": {
+    "input_tokens": 13803,
+    "output_tokens": 16664,
+    "cache_read_input_tokens": 158720
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 10548,
+      "output_tokens": 15906,
+      "cache_read_input_tokens": 158720
+    },
+    "coverage_repair": {
+      "input_tokens": 3255,
+      "output_tokens": 758,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

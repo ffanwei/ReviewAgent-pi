@@ -1,0 +1,75 @@
+{
+  "instance_id": "mpv-player__mpv@dbd327d",
+  "repo": "mpv-player/mpv",
+  "base_commit": "30869ddb904f800ad1b858ac99c5fb81690f0cb7",
+  "head_commit": "dbd327d36fd0dc80ebd6e5517c102a92e31a0836",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 174.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "misc/random.c",
+      "line": 92,
+      "summary": "min<max 只用调试断言保护，正式构建下传 min==max 会让函数永不返回",
+      "failure_scenario": "新增的 mp_rand_in_range32 只用 mp_assert(min < max) 检查参数，但 mpv 的正式构建定义 NDEBUG，此时 mp_assert 是空操作。若调用方传 min == max，range 为 0，mp_round_next_power_of_2(0) 返回 1，mask 变成 0，do-while 里 ret 恒为 0 且 ret >= range 永远成立，函数永不返回，把调用线程卡死（洗牌和临时文件创建都会走到这个函数）；传 min > max 时 range 无符号回绕成极大值，返回值还会越出 [min, max)。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "misc/random.c",
+      "line": 56,
+      "summary": "用函数指针转整数来混熵，不符合标准且在部分平台会告警或截断",
+      "failure_scenario": "种子回退路径里用 seed ^= (uintptr_t)&mp_rand_seed 取函数地址混熵。C 标准只保证对象指针与整数互转，函数指针转整数是实现定义行为（严格说属于约束违规），在函数指针与数据指针宽度不同的平台和 -Wpedantic 下会告警甚至编译失败，也拿不到它想要的地址随机化信息。这行只是增加熵，换成任意静态数据对象的地址即可。",
+      "severity": "P3",
+      "category": "可移植",
+      "confidence": 0.35,
+      "rule": "PORTABILITY-001"
+    },
+    {
+      "file": "misc/random.c",
+      "line": 52,
+      "summary": "随机字节不混合直接当状态，全零时生成器会永远输出 0",
+      "failure_scenario": "av_random_bytes 返回 0 时，新代码把 32 字节随机数据直接当作 xoshiro256** 的状态并立即返回，没有经过 splitmix64 混合。旧实现即使随机源给出全零种子，也会走 splitmix64 让 state[1..3] 变成非零，生成器仍能工作；新实现一旦随机源“成功”但填入全零（退化的桩实现），状态就永久为零，mp_rand_next 永远返回 0：playlist_shuffle 变成不洗牌，mp_mkostemps 每次都生成同一个临时文件名，而且整个过程静默无报错。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.25,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "common/playlist.c",
+      "line": 174,
+      "summary": "洗牌改用固定种子 0，每次洗牌顺序完全相同",
+      "failure_scenario": "playlist_shuffle 现在用 mp_rand_seed(0) 初始化随机状态，随机源被固定成同一个种子，导致同一播放列表每次调用 shuffle 得到的排列完全一致；用户连续点“随机播放”会反复得到相同顺序，失去随机洗牌效果。原实现使用全局 mp_rand_next_double()，种子来自全局 RNG，不受此影响。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "随机数生成应使用不可预测或随时间变化的种子，避免固定种子导致可重现序列"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mpv-player__mpv\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\mpv-player__mpv@dbd327d.diff\n  caseId              mpv-player__mpv@dbd327d\n  --issue             (未传)\n  --taskId            mpv-player__mpv@dbd327d\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 2 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 3/5 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 173.1s · 模型调用 10 次 · token 输入 12,846（未命中） · 输出 23,244 · 缓存命中 155,520（92.4%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0087\nreview-pi: 置信度过滤丢弃 1 条检视意见（阈值 0.3），仅影响中文 tips\n[time] 阶段耗时 | 总墙钟 174.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.5%)\n[time] 阶段 | 六阶段审计 157.4s (90.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 15.8s (9.0%)\n[time] 审计明细 | P1 3.0s (1.9%) | P2 11.4s (7.3%) | P3 3.4s (2.1%) | P4 122.6s (77.9%) | P5 12.4s (7.9%) | P6 4.6s (2.9%)\n[usage] 任务总计 | 模型调用 18 次（Agent 10 + 一次性 8） | token 输入 19,925（未命中） | 输出 24,792 | 缓存命中 156,032（88.7%） | $0.0102\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 4,073 / 输出 1,332 / 缓存 512） | 独立证伪 3 次（输入 3,006 / 输出 216 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\mpv-player__mpv@dbd327d\\audit\\20261201_052259_079.json",
+  "token_usage": {
+    "input_tokens": 19925,
+    "output_tokens": 24792,
+    "cache_read_input_tokens": 156032
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 12846,
+      "output_tokens": 23244,
+      "cache_read_input_tokens": 155520
+    },
+    "coverage_repair": {
+      "input_tokens": 7079,
+      "output_tokens": 1548,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

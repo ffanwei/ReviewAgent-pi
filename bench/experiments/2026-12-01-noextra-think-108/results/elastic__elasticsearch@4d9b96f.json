@@ -1,0 +1,75 @@
+{
+  "instance_id": "elastic__elasticsearch@4d9b96f",
+  "repo": "elastic/elasticsearch",
+  "base_commit": "ba5a9c83310ce6fbe27ff251aba00e37fad1d205",
+  "head_commit": "4d9b96f4ac1af0cb871f1d3b77169f9f1e83d194",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 139.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "libs/entitlement/src/main/java/org/elasticsearch/entitlement/runtime/policy/PolicyManager.java",
+      "line": 328,
+      "summary": "非默认 FileSystem 的路径被无条件放过，文件权限检查可以绕过",
+      "failure_scenario": "checkFileRead/checkFileWrite 在路径所属 FileSystem 的类不是 DEFAULT_FILESYSTEM_CLASS 时直接 return，不再判断 entitlement。问题在于“FileSystem 不是默认的”并不等于“碰不到真实文件”：包装型 FileSystem 会把所有 IO 转发给默认文件系统，zip 类 FileSystem 也会读取磁盘上的真实文件。并且 FileSystemProvider 的 instrumentation 只挂在默认 provider 的类上，插件自己写的 provider 及其 Path 不受检查。这样插件只要拿到（或自己造出）一个非默认 FileSystem 的 Path，之后对这些 Path 的读写就完全不受策略约束，而日志只在 debug 级别留下一行，运维和测试都不会发现检查已被跳过。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.78,
+      "rule": "SECURITY-001"
+    },
+    {
+      "file": "libs/entitlement/src/main/java/org/elasticsearch/entitlement/runtime/policy/PolicyManager.java",
+      "line": 65,
+      "summary": "默认文件系统类只在类加载时取一次快照，默认文件系统被替换后所有文件检查会静默失效",
+      "failure_scenario": "DEFAULT_FILESYSTEM_CLASS 是 static final，在 PolicyManager 类初始化时就固定下来；但 PathUtils.DEFAULT 是 volatile、注释说明“can be changed by tests”，测试框架会通过 PathUtilsForTesting.installMock 把它换成 mock。一旦替换发生在快照之后，之后新建的 Path 都属于另一个类，于是全部被当成“非默认文件系统”而跳过检查；反过来先 installMock 再加载 PolicyManager，则 `file.toPath()`（绑定 JDK 真实默认文件系统）产生的路径会被跳过。两种顺序下都有一整类调用点的 entitlement 检查被无声关掉，只留一条 debug 日志，测试会误判通过。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.66,
+      "rule": "RELIABILITY-001"
+    },
+    {
+      "file": "libs/entitlement/src/main/java/org/elasticsearch/entitlement/runtime/policy/FileAccessTree.java",
+      "line": 206,
+      "summary": "每次文件读写检查都新增一条 debug 日志，isParent 每比较一次也记一条",
+      "failure_scenario": "checkPath 由 canRead/canWrite 调用，而 canRead/canWrite 会被每个被 instrument 的文件操作触发（ElasticsearchEntitlementChecker 里 100 多个 check$... 调用点最终都落到这里）。新增的这条日志要拼接全部允许路径（String.join(\",\", paths)），再加上 isParent 里的那条日志——一次检查可能输出多条记录。开 debug 排查问题时，日志量和字符串拼接开销会随文件操作次数放大，反而干扰定位。",
+      "severity": "P3",
+      "category": "性能",
+      "confidence": 0.6,
+      "rule": "PERFORMANCE-001"
+    },
+    {
+      "file": "libs/entitlement/src/main/java/org/elasticsearch/entitlement/runtime/policy/FileAccessTree.java",
+      "line": 224,
+      "summary": "isParent 每次递归比较都构造 debug 日志字符串",
+      "failure_scenario": "新增的 logger.debug(() -> Strings.format(...)) 位于 isParent 内，而 isParent 会在路径逐段比较中被反复调用。即使 debug 未开启，每条路径检查也会创建 lambda 捕获对象并在 debug 开启时对每个前缀片段执行字符串格式化，导致文件访问校验（每次文件读写都要走权限检查）产生成倍的对象分配与 String.format 开销，属于热路径上的日志放大。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.65,
+      "rule": "热路径上的日志调用应避免无条件构造参数/字符串，或应以更粗粒度记录（例如仅在结果确定后记录一次）"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\elastic__elasticsearch\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\elastic__elasticsearch@4d9b96f.diff\n  caseId              elastic__elasticsearch@4d9b96f\n  --issue             (未传)\n  --taskId            elastic__elasticsearch@4d9b96f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 2 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 3/4 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 131.4s · 模型调用 15 次 · token 输入 21,745（未命中） · 输出 15,427 · 缓存命中 257,024（92.2%） · 工具 17 次（主会话 17 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0081\n[time] 阶段耗时 | 总墙钟 132.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.2s (0.9%)\n[time] 阶段 | 六阶段审计 125.1s (94.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 6.4s (4.8%)\n[time] 审计明细 | P1 3.7s (3.0%) | P2 2.2s (1.7%) | P3 3.6s (2.9%) | P4 95.9s (76.6%) | P5 15.2s (12.2%) | P6 4.6s (3.7%)\n[usage] 任务总计 | 模型调用 18 次（Agent 15 + 一次性 3） | token 输入 24,265（未命中） | 输出 16,040 | 缓存命中 257,536（91.4%） | $0.0086\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 1,460 / 输出 529 / 缓存 512） | 独立证伪 1 次（输入 1,060 / 输出 84 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\elastic__elasticsearch@4d9b96f\\audit\\20261201_053949_451.json",
+  "token_usage": {
+    "input_tokens": 24265,
+    "output_tokens": 16040,
+    "cache_read_input_tokens": 257536
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 21745,
+      "output_tokens": 15427,
+      "cache_read_input_tokens": 257024
+    },
+    "coverage_repair": {
+      "input_tokens": 2520,
+      "output_tokens": 613,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "instance_id": "mrdoob__three.js@b55b9e9",
+  "repo": "mrdoob/three.js",
+  "base_commit": "de413e2112ff1ae80599f145b101354a1476976c",
+  "head_commit": "b55b9e97f6d0f5829e4d8fc364949e72b0d9e98c",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 135.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "src/renderers/webgpu/nodes/WGSLNodeBuilder.js",
+      "line": 1903,
+      "summary": "workgroupSize 长度不为 3 时直接抛错，废掉原来合法的单元素写法",
+      "failure_scenario": "新增的校验在 workgroupSize 长度不是 3 时抛 Error。但仓库里公开文档示例一直用单元素数组，例如 compute(512, [128])、compute(12, [3])，这类代码以前会生成合法的 @workgroup_size( 128 )，现在构建着色器阶段直接抛异常，整个 compute 无法运行。而且 ComputeNode.updateDispatchCount 和 GLSL 后端的 getInvocationLocalIndex 都是用累乘/求积处理任意长度数组，只有 WebGPU 这一侧把门槛改成必须 3 个元素，同一份代码在 WebGL 回退路径能跑、在 WebGPU 上抛错。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.68,
+      "rule": "COMPAT-001"
+    },
+    {
+      "file": "src/renderers/common/Renderer.js",
+      "line": 2314,
+      "summary": "renderer 还没初始化时 dispatchSize 被丢掉，这次派发不会生效",
+      "failure_scenario": "compute() 新增了 dispatchSize 参数，但它只在 L2393 传给 backend。当渲染器尚未初始化时，L2322 走的是 computeAsync( computeNodes )，只传了节点、没有传 dispatchSize，而 computeAsync 本身也没有这个形参，于是调用方明确给出的派发尺寸在这一条路径上静默消失。配合本次新增的「只给 workgroupSize、不给 count」写法（此时 dispatchCount 为 0），首帧调用 compute(node, [x,y,z]) 会变成零个 workgroup 的派发，什么都不算，且没有任何报错或警告。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RELIABILITY-010"
+    },
+    {
+      "file": "src/nodes/gpgpu/ComputeNode.js",
+      "line": 233,
+      "summary": "省略 count 时 dispatchCount 变成 0，compute 静默不执行任何工作项",
+      "failure_scenario": "第二参数是数组时把 count 置为 null，而 updateDispatchCount 用的是 Math.ceil( count / size )，null 参与运算得到 0，dispatchCount 也就是 0。WebGPU 后端在没拿到有效 dispatchSize 时直接用这个值作为 x 派发，dispatchWorkgroups(0, ...) 不会执行任何工作项，也没有任何报错或警告。也就是说新支持的 compute( shader, [ 64, 1, 1 ] ) 写法如果不额外显式给派发尺寸，就是静默空跑——用户只能看到结果缓冲区一直没被写入。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-020"
+    },
+    {
+      "file": "src/renderers/webgpu/WebGPUBackend.js",
+      "line": 1329,
+      "summary": "回退分支把 dispatchSize 指向节点数据对象，初始化好的 dispatchSize 缓存变成死代码",
+      "failure_scenario": "L1329 在没有有效派发尺寸时执行 dispatchSize = computeNodeData，于是后面 L1364-1369 的 dispatchSize.x / .y = ... 实际写的是 computeNodeData 自己的 x/y/z 属性，而不是 L1360 刚建好的 computeNodeData.dispatchSize 对象——那个对象建完就再也没被读过。副作用是：每次派发都会往节点数据对象上塞三个数字属性（污染缓存对象），并且在 dispatchCount 不大于上限时 y、z 从未被赋值，最终把 undefined 传进 dispatchWorkgroups(x, undefined, undefined)。目前浏览器的 WebIDL 会把 undefined 按默认值 1 处理，所以看起来「碰巧能跑」，但这种依赖默认值的写法一旦换成二维/三维 dispatch 或者代码被改写就会直接派发错误的工作组数量。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-030"
+    },
+    {
+      "file": "src/renderers/webgpu/WebGPUBackend.js",
+      "line": 1350,
+      "summary": "外部传入的 dispatchSize 未校验上限，超过设备限制会让整个 compute pass 校验失败",
+      "failure_scenario": "自动计算的路径会把 x 夹到 maxComputeWorkgroupsPerDimension 以内，但新增的「直接用调用方 dispatchSize」路径完全没有这个限制，也不检查是否为整数。用户只要传入大于设备上限的值（WebGPU 常见上限是每维 65535），dispatchWorkgroups 就会触发 WebGPU 校验错误，导致整个 compute pass 无效、结果不更新。而这次新增 dispatchSize 参数，恰恰给了用户手写任意尺寸的入口（省略 count 的写法更是只能靠它），踩到这个坑的概率不低。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "VALIDATION-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mrdoob__three.js\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\mrdoob__three.js@b55b9e9.diff\n  caseId              mrdoob__three.js@b55b9e9\n  --issue             (未传)\n  --taskId            mrdoob__three.js@b55b9e9\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 3 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 3/5 / 新候选 0 / no-issue 3 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 134.2s · 模型调用 11 次 · token 输入 16,291（未命中） · 输出 17,421 · 缓存命中 166,912（91.1%） · 工具 11 次（主会话 11 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0076\n[time] 阶段耗时 | 总墙钟 135.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 120.5s (89.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 13.8s (10.2%)\n[time] 审计明细 | P1 11.9s (9.9%) | P2 3.7s (3.1%) | P3 5.5s (4.5%) | P4 68.7s (57.0%) | P5 22.8s (18.9%) | P6 7.8s (6.5%)\n[usage] 任务总计 | 模型调用 16 次（Agent 11 + 一次性 5） | token 输入 21,914（未命中） | 输出 19,009 | 缓存命中 166,912（88.4%） | $0.0089\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 2,959 / 输出 1,374 / 缓存 0） | 独立证伪 2 次（输入 2,664 / 输出 214 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\mrdoob__three.js@b55b9e9\\audit\\20261201_053723_160.json",
+  "token_usage": {
+    "input_tokens": 21914,
+    "output_tokens": 19009,
+    "cache_read_input_tokens": 166912
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 16291,
+      "output_tokens": 17421,
+      "cache_read_input_tokens": 166912
+    },
+    "coverage_repair": {
+      "input_tokens": 5623,
+      "output_tokens": 1588,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

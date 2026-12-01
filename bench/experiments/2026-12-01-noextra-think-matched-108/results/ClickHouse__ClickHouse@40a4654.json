@@ -1,0 +1,65 @@
+{
+  "instance_id": "ClickHouse__ClickHouse@40a4654",
+  "repo": "ClickHouse/ClickHouse",
+  "base_commit": "83afa5c6704737ed4afc5a178f96bf49c39e5e4c",
+  "head_commit": "40a4654d7b114f1d42f48680d57007ae80897cd1",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 326.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+      "line": 279,
+      "summary": "resetProcessing 的响应下标与请求个数不匹配，Keeper 会话过期会被当成 LOGICAL_ERROR",
+      "failure_scenario": "新的 resetProcessing 只往 multi 里放了两个请求（删除 processing_id 节点、删除 processing 节点），但下标常量仍按旧的三个请求（含已被删掉的 check 请求）编号：remove_processing_id_path_idx=1 实际指向“删除 processing 节点”的响应，remove_processing_path_idx=2 直接越界。结果是：Keeper 会话过期、临时 processing 节点已被自动删除这种注释里明确写着“正常”的情况（第 0 个请求成功、第 1 个请求返回 ZNONODE），会走进 unexpected_error 分支抛出 LOGICAL_ERROR。这个异常会从 setFailed 抛出并传播到 commit，导致后面还没提交的文件被跳过、appendLogElement 不再执行，甚至覆盖掉 generate() 里原本要抛出的原始异常。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-ZK-INDEX-001"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueUnorderedFileMetadata.cpp",
+      "line": 133,
+      "summary": "删掉 check 请求后，setProcessedImpl 的请求下标没同步，会话过期会抛 LOGICAL_ERROR",
+      "failure_scenario": "这次改动把 setProcessedImpl 里唯一的 check 请求删掉了，requests 变成 [0]=删除 processing_id、[1]=删除 processing、[2]=创建 processed。但 request_index 仍然是旧的映射（SET_PROCESSED_PATH=3，实际创建 processed 在下标 2）。于是：Keeper 会话过期时第 1 个请求返回 ZNONODE，被当成“删除 processing_id 失败”而判为 unexpected_error，抛出 LOGICAL_ERROR（改动前这个场景只是打 warning）；反过来，创建 processed 节点失败（例如节点已存在返回 ZNODEEXISTS）会被当成“删除 processing 失败”这种可忽略情况，只打一条 warning 就返回，真正的 SET_PROCESSED_PATH 分支永远走不到，其中的 chassert(3 < responses.size()) 还会在 debug 构建下直接 abort。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.83,
+      "rule": "CORRECTNESS-ZK-INDEX-002"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+      "line": 608,
+      "summary": "读取中途失败不再抛异常，已写入目标表的半个文件会被重试导入重复数据",
+      "failure_scenario": "读文件出错时，新代码直接 return {}（旧代码在 processed_rows > 0 时是 throw），相当于告诉上游“这个 source 读完了”。generate() 收到空 chunk 就按“insert 成功”调用 commit(true)（流式模式则由 StorageObjectStorageQueue 在 pipeline 正常结束后 commit(true)），于是失败文件之前已经读出去、已经写进目标表的那部分行不会被回滚，同时这个文件又被 setFailed(..., reduce_retry_count=true) 标成可重试。下次重试会从头再读一遍整个文件，目标表就出现重复行。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ClickHouse__ClickHouse\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\ClickHouse__ClickHouse@40a4654.diff\n  caseId              ClickHouse__ClickHouse@40a4654\n  --issue             (未传)\n  --taskId            ClickHouse__ClickHouse@40a4654\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 10 / not-reached 19（no-signal=14 budget=5）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 10/24 / 新候选 0 / no-issue 10 / 预算跳过 5 / 验证拒绝 12\n✓ 完成 · 耗时 314.5s · 模型调用 23 次 · token 输入 33,765（未命中） · 输出 36,593 · 缓存命中 936,320（96.5%） · 工具 28 次（主会话 28 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0176\n[time] 阶段耗时 | 总墙钟 315.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.3%)\n[time] 阶段 | 六阶段审计 260.8s (82.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 54.1s (17.1%)\n[time] 审计明细 | P1 4.2s (1.6%) | P2 2.5s (0.9%) | P3 4.2s (1.6%) | P4 224.9s (86.3%) | P5 17.4s (6.7%) | P6 7.6s (2.9%)\n[usage] 任务总计 | 模型调用 37 次（Agent 23 + 一次性 14） | token 输入 51,895（未命中） | 输出 42,569 | 缓存命中 944,128（94.8%） | $0.0218\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 6,689 / 输出 5,117 / 缓存 5,760） | 独立证伪 6 次（输入 11,441 / 输出 859 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\ClickHouse__ClickHouse@40a4654\\audit\\20261201_063912_960.json",
+  "token_usage": {
+    "input_tokens": 51895,
+    "output_tokens": 42569,
+    "cache_read_input_tokens": 944128
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 33765,
+      "output_tokens": 36593,
+      "cache_read_input_tokens": 936320
+    },
+    "coverage_repair": {
+      "input_tokens": 18130,
+      "output_tokens": 5976,
+      "cache_read_input_tokens": 7808
+    }
+  }
+}

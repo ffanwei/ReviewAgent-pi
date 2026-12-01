@@ -1,0 +1,105 @@
+{
+  "instance_id": "ollama__ollama@2ed14f2",
+  "repo": "ollama/ollama",
+  "base_commit": "4ea4d2b18952a104a47079df00ac0bfe4706f3aa",
+  "head_commit": "2ed14f2a28867c017426b41a9ff6bfc52c981a43",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 293.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 7,
+  "review_output": [
+    {
+      "file": "server/internal/client/ollama/registry.go",
+      "line": 487,
+      "summary": "分块下载的启动错误被吞掉，Pull 仍返回成功并写入模型链接",
+      "failure_scenario": "Pull 里有两处只把错误交给 trace 回调就继续：第 477-481 行 c.Chunked 失败后 `continue`，第 485-489 行 chunksums 迭代出错后 `break`。这两种情况都不会让 g.Wait() 返回错误，函数最后仍会把 manifest blob 写进缓存并 c.Link，返回 nil。结果是拉取大层时（chunksums 端点返回 404/401/500、响应格式不对、或本地建文件失败）用户看到 pull 成功，实际 blob 缺失或不完整，之后 ollama run 才报错。改动前这些请求错误都是由 goroutine 返回并最终从 Pull 抛出。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.87,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "server/internal/client/ollama/registry.go",
+      "line": 499,
+      "summary": "下载 blob 的请求绕过了 newRequest，丢失 Authorization 和 User-Agent",
+      "failure_scenario": "分块/整层下载现在用 `http.NewRequestWithContext(ctx, \"GET\", cs.URL, nil)` 直接构造请求，而原来的写法是 `r.newRequest(...)`。newRequest 会加上 `Authorization: Bearer <签名>` 和 User-Agent；DefaultRegistry 会把 ~/.ollama/id_ed25519 读进 Registry.Key，所以生产环境这个头是必需的。现在所有 blob 下载（包括小于阈值的层，也走 chunksums 的整块分支）都不再带鉴权头，私有模型拉取会被 registry 以 401/403 拒绝，User-Agent 也一起丢了。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.82,
+      "rule": "SECURITY-002"
+    },
+    {
+      "file": "server/internal/client/ollama/registry_test.go",
+      "line": 535,
+      "summary": "新的分块下载路径没有任何测试覆盖，唯一的用例被 t.Skip 跳过",
+      "failure_scenario": "TestRegistryPullChunking 里加了 `t.Skip(\"TODO: BRING BACK BEFORE LANDING\")`，而它正是覆盖本次新增 chunksums/Chunker 下载路径的用例（用例体里还在设置已被废弃的 rc.MaxChunkSize，并断言旧的 0/3/6 进度序列，说明已与实现脱节）。仓库里也没有任何 /chunksums 端点的实现或桩，等于改动最大的下载链路完全靠线上验证，上面提到的错误吞掉、丢失鉴权头都无法在 CI 里被发现。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.85,
+      "rule": "TESTABILITY-001"
+    },
+    {
+      "file": "server/internal/registry/server.go",
+      "line": 318,
+      "summary": "流式 /api/pull 成功时不再发送 status=success，进度事件的 status 为空字符串",
+      "failure_scenario": "新的流式分支在 Pull 成功返回时只调用一次 pushUpdate 就 return，不再像改动前那样发送 `{\"status\":\"success\"}` 之类的终态对象；中途的进度对象也没有填 Status（序列化出来是 `{\"status\":\"\",\"digest\":\"<model>\",...}`）。CLI 自己靠 digest 和 completed 判断没问题，但其它按 status 判定的客户端（ollama-python/ollama-js、WebUI 等把 status 直接显示或当成完成信号）会看到空状态，依赖 success 才结束的客户端可能一直等或误判失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "API-COMPAT-001"
+    },
+    {
+      "file": "cmd/cmd.go",
+      "line": 801,
+      "summary": "进度条初始值改为 0，续传时进度会从 0 显示",
+      "failure_scenario": "新建进度条时把 Completed 参数从 resp.Completed 改成 0，但 Total 仍然是 resp.Total。当响应里 Completed 大于 0（例如断点续传或分层已部分下载）时，进度条重置为 0 而不是从已完成量开始，导致进度显示与实际不符。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "进度初始化应使用实际已完成量"
+    },
+    {
+      "file": "server/internal/cache/blob/chunked.go",
+      "line": 38,
+      "summary": "预校验命中时返回的 Chunker 文件句柄为 nil，Close/Put 行为不一致",
+      "failure_scenario": "Chunked 在 os.Stat 成功且大小匹配时返回 &Chunker{}，此时 f 为 nil。该对象上调用 Close() 会执行 c.f.Close()，对 nil *os.File 调用方法会 panic（os.File.Close 内部访问 f.file 空指针）。而 Put 对 nil 已做保护返回 nil，Close 却没有。调用方按正常流程 defer Close() 时，在“文件已存在且大小正确”这一常见路径上会崩溃。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "资源释放路径需对所有构造返回的对象安全，nil 句柄需判空"
+    },
+    {
+      "file": "server/internal/chunks/chunks.go",
+      "line": 35,
+      "summary": "Parse 改为泛型后接受 []byte，但格式化输出不一致",
+      "failure_scenario": "Parse 由 func Parse(string) 改成泛型 func Parse[S ~string | ~[]byte]，但 fmt.Errorf 里仍用 %q 打印 s。对 string 类型 %q 会输出带引号的字符串，对 []byte 类型 %q 输出的是字节切片（如 [49 45 50]）而不是可读文本，同一非法输入的错误信息形态随类型不同而不同，调用方按字符串匹配/展示错误信息时会不一致。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.6,
+      "rule": "泛型函数在格式化参数时应先统一转换为 string，避免 %q 对 []byte 输出字节序列"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ollama__ollama\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\ollama__ollama@2ed14f2.diff\n  caseId              ollama__ollama@2ed14f2\n  --issue             (未传)\n  --taskId            ollama__ollama@2ed14f2\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 6 / no-issue 21 / not-reached 17（no-signal=5 budget=12）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 24/29 / 新候选 3 / no-issue 21 / 预算跳过 12 / 验证拒绝 5\n✓ 完成 · 耗时 291.6s · 模型调用 30 次 · token 输入 35,264（未命中） · 输出 33,525 · 缓存命中 1,520,000（97.7%） · 工具 41 次（主会话 41 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0186\n[time] 阶段耗时 | 总墙钟 292.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.3%)\n[time] 阶段 | 六阶段审计 247.3s (84.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.1s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 44.7s (15.3%)\n[time] 审计明细 | P1 131.9s (53.4%) | P2 2.9s (1.2%) | P3 8.1s (3.3%) | P4 57.9s (23.4%) | P5 39.0s (15.8%) | P6 7.4s (3.0%)\n[usage] 任务总计 | 模型调用 45 次（Agent 30 + 一次性 15） | token 输入 47,097（未命中） | 输出 38,746 | 缓存命中 1,533,696（97.0%） | $0.0217\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 5,094 / 输出 4,551 / 缓存 7,552） | 独立证伪 7 次（输入 6,739 / 输出 670 / 缓存 6,144）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\ollama__ollama@2ed14f2\\audit\\20261201_061920_979.json",
+  "token_usage": {
+    "input_tokens": 47097,
+    "output_tokens": 38746,
+    "cache_read_input_tokens": 1533696
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 35264,
+      "output_tokens": 33525,
+      "cache_read_input_tokens": 1520000
+    },
+    "coverage_repair": {
+      "input_tokens": 11833,
+      "output_tokens": 5221,
+      "cache_read_input_tokens": 13696
+    }
+  }
+}

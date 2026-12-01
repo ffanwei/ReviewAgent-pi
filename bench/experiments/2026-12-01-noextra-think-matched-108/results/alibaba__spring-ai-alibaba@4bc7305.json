@@ -1,0 +1,105 @@
+{
+  "instance_id": "alibaba__spring-ai-alibaba@4bc7305",
+  "repo": "alibaba/spring-ai-alibaba",
+  "base_commit": "71e7eeb27dfe42c5a805da413ef6e9faf84fe9d0",
+  "head_commit": "4bc73055c7b33f53433d9725eab5010b85a59632",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 165.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 7,
+  "review_output": [
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java",
+      "line": 51,
+      "summary": "先滚动页面再按原坐标点击，点击位置会偏移",
+      "failure_scenario": "新增的滚动逻辑把目标点滚到视窗中央，但随后的 page.mouse().move(x, y)/click(x, y) 仍然使用滚动前的视窗坐标，导致实际点击点与预期元素位置相差 (scrollX, scrollY)。凡是 x > 视窗宽度/2 或 y > 视窗高度/2（即页面下半部分、右侧大部分元素）都会触发，点击落空或点到旁边的元素、链接。传入的坐标是视窗相对坐标：get_element_position 用 boundingBox 计算中心点，并用 position: fixed 画高亮，说明同一组 x/y 就是视窗坐标。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java",
+      "line": 79,
+      "summary": "JS 兜底写入后不校验实际值就报告成功，受控组件会静默失败",
+      "failure_scenario": "新的第三级兜底用 el.value = value 加派发 input 事件来输入，随后无论结果如何都返回“成功输入”。对 React/Vue 这类受控组件，直接赋值会被框架状态覆盖，输入框实际仍为空，但工具返回成功，agent 会带着错误假设继续执行后续步骤。原实现用逐字符敲键（真实键盘事件），依赖框架状态更新，不会有这个问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "RELIABILITY-003"
+    },
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java",
+      "line": 63,
+      "summary": "三级重试都没设超时，元素不可交互时会连续阻塞两分钟",
+      "failure_scenario": "新的降级链里 fill(\"\")、fill(\"\")、fill(text)、evaluate 四处调用都没有传 timeout，走 Playwright 默认 30 秒。当元素隐藏、被遮挡或 disabled 时，一次 input_text 会依次等 30s + 30s + 30s + 30s，约两分钟才返回失败，期间占住执行线程；原实现只在 click 处等一次。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.6,
+      "rule": "PERFORMANCE-001"
+    },
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java",
+      "line": 43,
+      "summary": "URL 前缀硬编码 https://，非 http 协议与大写协议会被改成非法地址",
+      "failure_scenario": "新增的前缀补全只认小写的 http:// 和 https://，其余一律拼上 https://。传入 file:///tmp/a.html 会变成 https://file:///tmp/a.html，about:blank、data:...、大写写法的 HTTP://example.com 也同样被破坏，page.navigate 直接抛异常，导航失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/service/AgentServiceImpl.java",
+      "line": 200,
+      "summary": "清空废弃字段改用 \" \" 后，合并分支恒成立，每次读写 agent 都报一条误导性 WARN",
+      "failure_scenario": "systemPrompt 现在默认是 \" \"、清理时也写 \" \"，而 mergePrompts 的判断是 getSystemPrompt() != null || !getSystemPrompt().trim().isEmpty()，非 null 的 \" \" 让这个判断永远为 true。结果是每次创建、更新、读取 agent（getAllAgents 会逐个调用 mapToAgentConfig）都打印一条“SystemPrompt不为空…本次将 agent 的内容合并”的 WARN，但该分支算出的 nextPrompt 并没有写回实体，日志与注释都在误导排查者。正确的修法是把判空逻辑改对，而不是用空格绕过。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "MAINTAINABILITY-001"
+    },
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java",
+      "line": 73,
+      "summary": "debug 标记的移除没放在 finally，点击失败时红点会残留在页面上",
+      "failure_scenario": "红色标记 div 的注入和移除分在 try 的两处，一旦 page.mouse().click 抛异常（例如页面正在跳转、浏览器断开），流程直接跳到 catch 返回，标记不会被删除，后续截图和取元素都会带着这个红点，debug 模式下反而更难排查。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.55,
+      "rule": "RESOURCE-001"
+    },
+    {
+      "file": "spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/entity/DynamicAgentEntity.java",
+      "line": 48,
+      "summary": "systemPrompt 默认值改为单个空格，会把“无提示词”状态变成非空字符串",
+      "failure_scenario": "该字段原本是 null，现在默认初始化为 \" \"。数据库读取历史行（不存在该列或为 NULL）后，该字段仍为 \" \"。下游如果只做非空判断，就会误判为配置了系统提示词，并把一个空格拼进提示词或发给模型；如果需要的是 null 才有意义的旧逻辑（例如回退默认 prompt），现在会失效。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "字段默认值不应引入语义上不等价的非 null 占位，避免下游非空判断误判"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\alibaba__spring-ai-alibaba\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\alibaba__spring-ai-alibaba@4bc7305.diff\n  caseId              alibaba__spring-ai-alibaba@4bc7305\n  --issue             (未传)\n  --taskId            alibaba__spring-ai-alibaba@4bc7305\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 2 / not-reached 0\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 3/3 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 163.5s · 模型调用 19 次 · token 输入 24,908（未命中） · 输出 20,951 · 缓存命中 458,880（94.9%） · 工具 28 次（主会话 28 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0106\n[time] 阶段耗时 | 总墙钟 164.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.5%)\n[time] 阶段 | 六阶段审计 156.5s (95.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 7.2s (4.4%)\n[time] 审计明细 | P1 52.4s (33.5%) | P2 2.8s (1.8%) | P3 5.3s (3.4%) | P4 48.0s (30.7%) | P5 40.7s (26.0%) | P6 7.2s (4.6%)\n[usage] 任务总计 | 模型调用 23 次（Agent 19 + 一次性 4） | token 输入 26,877（未命中） | 输出 21,563 | 缓存命中 460,416（94.5%） | $0.0111\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 1,047 / 输出 521 / 缓存 1,536） | 独立证伪 1 次（输入 922 / 输出 91 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\alibaba__spring-ai-alibaba@4bc7305\\audit\\20261201_062829_575.json",
+  "token_usage": {
+    "input_tokens": 26877,
+    "output_tokens": 21563,
+    "cache_read_input_tokens": 460416
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 24908,
+      "output_tokens": 20951,
+      "cache_read_input_tokens": 458880
+    },
+    "coverage_repair": {
+      "input_tokens": 1969,
+      "output_tokens": 612,
+      "cache_read_input_tokens": 1536
+    }
+  }
+}

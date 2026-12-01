@@ -1,0 +1,145 @@
+{
+  "instance_id": "opencv__opencv@79afad9",
+  "repo": "opencv/opencv",
+  "base_commit": "868fc5c581228f8f47bf4bc3ee84427acc99226a",
+  "head_commit": "79afad939ecfaa332af0541db473fa94f8f425b6",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 369.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 11,
+  "review_output": [
+    {
+      "file": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+      "line": 23,
+      "summary": "Java 流回调抛异常会被静默吞掉，读取被当成文件结束",
+      "failure_scenario": "JavaStreamReader 调用 Java 的 read/seek 之后从不检查 JNI 异常状态。用户 Java 实现一旦抛异常（比如随机读文件时的 IOException），CallLongMethod 只返回 0，挂起的 Java 异常既没 ExceptionCheck 也没 ExceptionClear。于是 C++ 侧拿到 0 当成读到文件尾，ffmpeg 把视频静默截断；而那个挂起的异常会拖到后面某个无关的 JNI 调用返回时才抛出，报错位置和真实原因对不上。构造时 GetMethodID 失败留下的异常同样没人处理。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "JNI-EXC-001"
+    },
+    {
+      "file": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+      "line": 3,
+      "summary": "JavaStreamReader 缓存 JNIEnv*，换线程使用时会让 JVM 崩溃",
+      "failure_scenario": "JNIEnv* 只对创建它的线程有效。JavaStreamReader 把它存成成员 env，并在 read、seek 和析构函数里长期使用。生成器给每个 Java 类都加了 finalize() 调 delete(nativeObj)，所以当用户没显式 release 而靠 GC 回收 VideoCapture 时，Ptr<IStreamReader> 会在 finalize 线程析构，析构里的 env->DeleteGlobalRef(obj) 就是拿别的线程的 JNIEnv 调 JNI，属于未定义行为，通常直接崩掉整个 JVM；把 VideoCapture 的创建和使用放在不同线程时 read/seek 也会踩同样的问题。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "JNI-THREAD-001"
+    },
+    {
+      "file": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+      "line": 5,
+      "summary": "流对象为 null 时没判空，直接崩溃而不是抛 Java 异常",
+      "failure_scenario": "Java 侧完全可能传 null，例如 new VideoCapture(null, apiPreference, params)。构造函数里 NewGlobalRef(NULL) 返回 NULL，紧接着 GetObjectClass(NULL)、以及之后 read/seek 里的 CallLongMethod(NULL, ...) 都是非法使用 JNI 引用，通常表现为 JVM 崩溃或行为不可预期，而不是一个能看懂的 NullPointerException。构造函数里没有任何对 _obj 的判空。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "JNI-NULL-001"
+    },
+    {
+      "file": "modules/java/generator/gen_java.py",
+      "line": 98,
+      "summary": "新增的 byte[] 类型映射只 GetByteArrayElements 不释放，每次调用都泄漏",
+      "failure_scenario": "byte[] 的 jni_var 在函数开头用 GetByteArrayElements 取数组指针，但生成器只把它拼进 c_prologue，函数结束时不会生成 ReleaseByteArrayElements，也没有回写步骤。这样每次走到这个原生方法都会泄漏一份数组副本，或者长期 pin 住 Java 数组。又因为缺少按 mode 0 的释放，Java 侧对 buffer 的写入也回传不到原生内存。目前由本次新加的 IStreamReader.read 触发，以后任何模块用 byte[] 当参数都会继承这个泄漏。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "JNI-RES-001"
+    },
+    {
+      "file": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+      "line": 24,
+      "summary": "回拷用的是请求长度 size，而不是 Java 实际读到的 res",
+      "failure_scenario": "Java 的 read 返回的是实际读到的字节数 res，但拷回 C++ 缓冲区时用的是请求长度 size。正常读到文件尾时 res 小于 size，这里仍把整个 size 拷回去，缓冲区尾部被填成临时数组里的 0；反过来如果用户的 Java 实现返回了大于 size 的值（例如误把剩余长度当读取数返回），这里只拷 size 字节却把更大的 res 返回给上层，调用方会以为缓冲区里有 res 字节可用。这里也缺少「res 不能超过 size」的校验。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "modules/videoio/misc/java/test/VideoCaptureTest.java",
+      "line": 123,
+      "summary": "测试中打开的文件流未关闭，导致文件句柄泄漏",
+      "failure_scenario": "testConstructorStream 中通过 new RandomAccessFile(...) 打开了 768x576.avi，但在测试方法结束或断言失败抛出异常时都没有调用 f.close()。异常路径下（例如 assertTrue(capture.isOpened()) 或 read 断言失败）文件句柄会一直保持打开，在 Windows 上还会阻止文件删除/重命名，多次运行可能累积泄漏句柄。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "打开的资源应在 finally 或 try-with-resources 中释放，保证所有退出路径都关闭句柄"
+    },
+    {
+      "file": "modules/videoio/misc/java/test/VideoCaptureTest.java",
+      "line": 126,
+      "summary": "IStreamReader.read 未使用 size 参数，可能返回超过请求长度的数据",
+      "failure_scenario": "接口回调 read(byte[] buffer, long size) 的语义是至多读取 size 字节，但实现直接调用 f.read(buffer)，忽略了 size。若传入的 buffer 长度大于 size，会读入超过 size 的字节并返回该长度，违反流读取契约，可能导致上层解析错误或行为异常。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "实现回调时应遵守协议参数约定，读取长度不得超过 size"
+    },
+    {
+      "file": "modules/videoio/misc/java/test/VideoCaptureTest.java",
+      "line": 131,
+      "summary": "seek 对非零 origin 静默返回当前文件指针，语义不完整",
+      "failure_scenario": "seek(long offset, int origin) 只在 origin == 0 时调用 f.seek(offset)，其他 origin（相对当前位置或文件末尾）被忽略且仍返回当前指针，调用方会误以为定位成功。若上层用非零 origin 做定位，会读到错误位置的数据且不易发现。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "seek 实现应处理所有约定的 origin 取值，或对不支持的情况显式报错"
+    },
+    {
+      "file": "modules/videoio/misc/java/test/VideoCaptureTest.java",
+      "line": 37,
+      "summary": "setUp 在缺少环境变量时直接抛异常，导致所有测试失败而非跳过",
+      "failure_scenario": "setUp 中当 OPENCV_TEST_DATA_PATH 未定义时直接 throw new Exception，会使所有继承该测试类的用例（包括不需要测试数据的 testGrab 等）全部失败而不是被跳过。同时原先的 isTestCaseEnabled = false 被移除，改变了测试启用逻辑。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "缺少可选测试资源时应跳过测试而非让整个测试类失败"
+    },
+    {
+      "file": "modules/videoio/include/opencv2/videoio.hpp",
+      "line": 730,
+      "summary": "给接收 char* 缓冲区的 read 接口加 CV_WRAP，绑定层无法安全传缓冲区",
+      "failure_scenario": "在 IStreamReader::read(char* buffer, long long size) 上添加 CV_WRAP 后，该纯虚接口会进入 Python/Java 等语言绑定。绑定生成器无法表达“调用方提供一块可写内存、由被调方写入 size 字节”的语义：char* 通常被映射为只读字符串或不可控指针，且缺少输入输出长度标注。若绑定按普通指针生成，调用方无法分配足够缓冲区，可能导致越界写入或接口在绑定中不可用。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.55,
+      "rule": "导出到语言绑定的接口需避免裸 char* 输出缓冲区，应使用可表达输入输出长度与所有权的类型或加 CV_WRAP_AS/CV_OUTPUT 等标注"
+    },
+    {
+      "file": "modules/videoio/include/opencv2/videoio.hpp",
+      "line": 739,
+      "summary": "seek 的 origin 参数无枚举约束，导出到绑定后调用方易传错值",
+      "failure_scenario": "给 seek(long long offset, int origin) 加 CV_WRAP 后，origin 以裸 int 暴露给语言绑定，绑定生成器不会生成 SEEK_SET/SEEK_CUR/SEEK_END 常量；注释仅写 “@see fseek”，调用方需自行传 0/1/2，易传错导致定位错误甚至读取异常。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "导出接口的参数应使用具名枚举代替魔法整数，避免绑定端无约束取值"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\opencv__opencv\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\opencv__opencv@79afad9.diff\n  caseId              opencv__opencv@79afad9\n  --issue             (未传)\n  --taskId            opencv__opencv@79afad9\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 6 / no-issue 1 / not-reached 7（no-signal=5 budget=2）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 5/10 / 新候选 6 / no-issue 1 / 预算跳过 2 / 验证拒绝 5\n✓ 完成 · 耗时 365.2s · 模型调用 31 次 · token 输入 39,916（未命中） · 输出 45,588 · 缓存命中 1,556,096（97.5%） · 工具 50 次（主会话 50 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0227\n[time] 阶段耗时 | 总墙钟 366.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.3%)\n[time] 阶段 | 六阶段审计 323.3s (88.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 42.6s (11.6%)\n[time] 审计明细 | P1 5.2s (1.6%) | P2 2.9s (0.9%) | P3 10.4s (3.2%) | P4 279.3s (86.4%) | P5 19.9s (6.2%) | P6 5.5s (1.7%)\n[usage] 任务总计 | 模型调用 46 次（Agent 31 + 一次性 15） | token 输入 53,173（未命中） | 输出 50,107 | 缓存命中 1,560,064（96.7%） | $0.0258\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 4,036 / 输出 3,727 / 缓存 3,968） | 独立证伪 7 次（输入 9,221 / 输出 792 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\opencv__opencv@79afad9\\audit\\20261201_063918_809.json",
+  "token_usage": {
+    "input_tokens": 53173,
+    "output_tokens": 50107,
+    "cache_read_input_tokens": 1560064
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 39916,
+      "output_tokens": 45588,
+      "cache_read_input_tokens": 1556096
+    },
+    "coverage_repair": {
+      "input_tokens": 13257,
+      "output_tokens": 4519,
+      "cache_read_input_tokens": 3968
+    }
+  }
+}

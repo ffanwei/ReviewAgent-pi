@@ -1,0 +1,75 @@
+{
+  "instance_id": "microsoft__typescript-go@b970689",
+  "repo": "microsoft/typescript-go",
+  "base_commit": "bc3195e0f2727d11a48ed9fc61f37a90c9b7deb4",
+  "head_commit": "b970689fe86e0b6ef4f5285b18343ddf16b294eb",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 350.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "internal/parser/reparser.go",
+      "line": 120,
+      "summary": "没有 import 子句的 `@import` 标签会让 reparser 解引用空指针",
+      "failure_scenario": "reparser 直接对 `importTag.ImportClause` 调用 `Clone`，但这个字段在没有子句时是 nil：`tryParseImportClause` 在既没有标识符、当前 token 也不是 `*` 或 `{` 时返回 nil，也就是 `/** @import \"mod\" */`、`/** @import */` 这类写法。此时 `(*ast.Node)(nil).Clone` 会解引用空指针，在解析 JS/JSX 文件的 JSDoc 阶段直接 panic，编译进程或语言服务会话一起崩溃。即使补上判空，后续 `internal/transformers/typeeraser.go:260` 还会把 ImportClause 为 nil 的该节点当成真正的顶层 `import \"mod\";` 保留下来，被 printer 输出到 .js 里，凭空多出一条运行时副作用导入。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.82,
+      "rule": "CORRECTNESS-NIL-001"
+    },
+    {
+      "file": "internal/checker/checker.go",
+      "line": 2208,
+      "summary": "`@import Foo, { I }` 会多报一个 TS1363 错误",
+      "failure_scenario": "重解析出来的 `KindJSImportDeclaration` 现在会走普通 import 的完整检查 `checkImportDeclaration`，而 reparser 又把子句强制设成 type-only，于是 `checkGrammarImportClause` 里「type-only import 不能同时有 default 和命名绑定」的规则被触发。结果 `/** @import Foo, { I } from \"./a\" */` 这种写法会报 TS1363，而参考实现（Strada）对同样的注释不报错——基线 importTag16 由原来的 0 个错误变成 1 个错误，并因此新增了一份 submoduleAccepted 差异文件。影响：合法的 JSDoc `@import` 写法被判成错误，`tsc` 直接失败，用户被迫改写注释。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "DIAGNOSTIC-FALSEPOSITIVE-002"
+    },
+    {
+      "file": "testdata/baselines/reference/submodule/conformance/importTag3.types",
+      "line": 18,
+      "summary": "`@import Foo from` 的默认导入在类型显示里退化成 `default`",
+      "failure_scenario": "重解析成真实 import 声明后，默认导入的名字在展示类型时丢掉了用户写的别名，变成模块导出符号的名字 `default`。基线 importTag3.types 从 `(foo: Foo) => void` 变成 `(foo: default) => void`，importTag16.types 也出现同样的退化，并且本次为它们新增了 submoduleAccepted 差异文件——说明该输出和参考实现不一致只是被接受了。影响：hover、签名帮助里用户看到的是 `default` 这种不存在的名字，原来的 `Foo` 别名信息丢失，排查类型问题时更难对上代码。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "DISPLAY-REGRESSION-003"
+    },
+    {
+      "file": "internal/ls/utilities.go",
+      "line": 23,
+      "summary": "模块说明符查找遗漏 JSDoc 导入标签",
+      "failure_scenario": "switch 分支把 ast.KindJSDocImportTag 换成了 ast.KindJSImportDeclaration，导致 JSDoc 导入标签（如 @import）中的模块说明符不再被识别。这会使依赖该函数的功能（如 go-to-definition、导入自动补全、重命名）在 JSDoc import 场景下失效或行为回退。新增 KindJSImportDeclaration 本身可能合理，但不应同时移除既有支持的 JSDocImportTag。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "不应在新增分支时移除已支持且仍然有效的语法节点类型"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\microsoft__typescript-go\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\microsoft__typescript-go@b970689.diff\n  caseId              microsoft__typescript-go@b970689\n  --issue             (未传)\n  --taskId            microsoft__typescript-go@b970689\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 5 / not-reached 44（no-signal=2 budget=42）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 6/8 / 新候选 1 / no-issue 5 / 预算跳过 42 / 验证拒绝 2\n✓ 完成 · 耗时 333.3s · 模型调用 33 次 · token 输入 58,226（未命中） · 输出 32,817 · 缓存命中 1,918,848（97.1%） · 工具 46 次（主会话 46 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0227\n[time] 阶段耗时 | 总墙钟 334.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.3%)\n[time] 阶段 | 六阶段审计 313.4s (93.7%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 20.2s (6.0%)\n[time] 审计明细 | P1 138.5s (44.3%) | P2 3.6s (1.2%) | P3 6.5s (2.1%) | P4 121.8s (38.9%) | P5 36.0s (11.5%) | P6 6.5s (2.1%)\n[usage] 任务总计 | 模型调用 44 次（Agent 33 + 一次性 11） | token 输入 71,685（未命中） | 输出 34,521 | 缓存命中 1,920,384（96.4%） | $0.0251\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 10,896 / 输出 1,484 / 缓存 1,536） | 独立证伪 3 次（输入 2,563 / 输出 220 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\microsoft__typescript-go@b970689\\audit\\20261201_051918_925.json",
+  "token_usage": {
+    "input_tokens": 71685,
+    "output_tokens": 34521,
+    "cache_read_input_tokens": 1920384
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 58226,
+      "output_tokens": 32817,
+      "cache_read_input_tokens": 1918848
+    },
+    "coverage_repair": {
+      "input_tokens": 13459,
+      "output_tokens": 1704,
+      "cache_read_input_tokens": 1536
+    }
+  }
+}

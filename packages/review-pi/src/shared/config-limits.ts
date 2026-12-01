@@ -224,21 +224,45 @@ export interface MicroLimits {
  * - `enabled = false`（缺省）= 不补漏，行为与 F-01a 完全一致；
  * - `maxRequests` 是每个 pass 的请求硬上限，超出保持 `not-reached(budget)`；
  * - `maxChars` 是单个请求的 hunk 正文字符预算（文件头与提示词另计）；
- * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数；
- * - `thinkingOff` 是「按模型 id 前缀关闭思维链」的请求体映射：补漏/验证是一次性
- *   调用，不经过主链路的锁档适配层；不同供应商关思考的字段不同，由配置映射。
- *   请求带 extras 被 400/422 拒绝时，one-shot 层会摘掉 extras 重发一次。
+ * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数。
+ *
+ * 关思考不再挂在这里：统一由 `limits.thinking` 按调用类别控制（ADR-0131）。
  */
 export interface CoverageRepairLimits {
   readonly enabled: boolean;
   readonly maxRequests: number;
   readonly maxChars: number;
   readonly maxHunksPerRequest: number;
-  readonly thinkingOff: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
 export interface CoverageLimits {
   readonly repair: CoverageRepairLimits;
+}
+
+/** 可独立控制思考的一次性调用类别（主检视 / smoke 不在内，另行锁档） */
+export const THINKING_CATEGORIES = [
+  "coverage-repair",
+  "candidate-repair",
+  "reply-repair",
+  "summary",
+  "history-verdict",
+] as const;
+
+export type ThinkingCategory = (typeof THINKING_CATEGORIES)[number];
+export type ThinkingMode = "on" | "off";
+
+/**
+ * 按调用类别控制思维链（ADR-0131）。
+ *
+ * - `categories[cat] = "off"` 时，该类别命中 `off` 映射的模型前缀会携带
+ *   供应商关思考字段；`"on"` = 不干预（模型默认行为）。
+ * - `off` 是按模型 id 前缀（/ 分段、最长匹配）的请求体映射；请求带 extras
+ *   被 400/422 拒绝时，one-shot 层会摘掉 extras 重发一次。
+ * - `coverage-repair` 同时覆盖补漏生成与补漏候选验证（两者共用同一 llm）。
+ */
+export interface ThinkingLimits {
+  readonly categories: Readonly<Record<ThinkingCategory, ThinkingMode>>;
+  readonly off: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
 /**
@@ -343,6 +367,7 @@ export interface Limits {
   readonly archive: ArchiveLimits;
   readonly micro: MicroLimits;
   readonly retrieval: RetrievalLimits;
+  readonly thinking: ThinkingLimits;
   readonly coverage: CoverageLimits;
   readonly repoScan: RepoScanLimits;
   readonly languageRules: LanguageRulesLimits;
@@ -410,11 +435,20 @@ export const DEFAULT_LIMITS: Limits = {
       maxRequests: 8,
       maxChars: 24_000,
       maxHunksPerRequest: 12,
-      thinkingOff: {
-        deepseek: { thinking: { type: "disabled" } },
-        qwen: { chat_template_kwargs: { enable_thinking: false } },
-        glm: { thinking: { type: "disabled" } },
-      },
+    },
+  },
+  thinking: {
+    categories: {
+      "coverage-repair": "off",
+      "candidate-repair": "off",
+      "reply-repair": "off",
+      summary: "off",
+      "history-verdict": "off",
+    },
+    off: {
+      deepseek: { thinking: { type: "disabled" } },
+      qwen: { chat_template_kwargs: { enable_thinking: false } },
+      glm: { thinking: { type: "disabled" } },
     },
   },
   // 5 文件/组来自全仓实跑：单组超过 5 个文件后注意力下降。
@@ -449,7 +483,7 @@ export const DEFAULT_LIMITS: Limits = {
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "coverage", "repoScan", "languageRules"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -499,8 +533,10 @@ const COVERAGE_REPAIR_KEYS = [
   "maxRequests",
   "maxChars",
   "maxHunksPerRequest",
+  // 兼容旧配置：读取时作为 limits.thinking.off 的回退，新配置不再写在这里。
   "thinkingOff",
 ] as const;
+const THINKING_KEYS = ["categories", "off"] as const;
 const REPO_SCAN_KEYS = [
   "groupBy",
   "maxFilesPerGroup",
@@ -845,13 +881,49 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         50,
         DEFAULT_LIMITS.coverage.repair.maxHunksPerRequest,
       ),
-      thinkingOff: thinkingOffOr(
-        repairObj.thinkingOff,
-        "limits.coverage.repair.thinkingOff",
-        DEFAULT_LIMITS.coverage.repair.thinkingOff,
-      ),
     },
   };
+
+  // limits.thinking（ADR-0131）：类别开关 + 按模型前缀的关闭字段映射。
+  // 旧键 limits.coverage.repair.thinkingOff 作为 off 映射的回退，保证旧配置
+  // 不静默改变行为；同时给出迁移警告。
+  const thinkingObj = optionalObject(limits.thinking, "limits.thinking", warnings);
+  assertKnownKeys(thinkingObj, THINKING_KEYS, "limits.thinking", warnings);
+  const categoriesObj = optionalObject(
+    thinkingObj.categories,
+    "limits.thinking.categories",
+    warnings,
+  );
+  assertKnownKeys(categoriesObj, THINKING_CATEGORIES, "limits.thinking.categories", warnings);
+  const categories: Record<ThinkingCategory, ThinkingMode> = {
+    ...DEFAULT_LIMITS.thinking.categories,
+  };
+  for (const category of THINKING_CATEGORIES) {
+    const value = categoriesObj[category];
+    if (value === undefined) {
+      continue;
+    }
+    if (value !== "on" && value !== "off") {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: limits.thinking.categories.${category} must be "on" or "off"`,
+      );
+    }
+    categories[category] = value;
+  }
+  let thinkingOff = DEFAULT_LIMITS.thinking.off;
+  if (thinkingObj.off !== undefined) {
+    thinkingOff = extrasMapOr(thinkingObj.off, "limits.thinking.off", thinkingOff);
+  } else if (repairObj.thinkingOff !== undefined) {
+    thinkingOff = extrasMapOr(
+      repairObj.thinkingOff,
+      "limits.coverage.repair.thinkingOff",
+      thinkingOff,
+    );
+    warnings.push(
+      "limits.coverage.repair.thinkingOff 已废弃，改用 limits.thinking.off（当前按旧键生效）",
+    );
+  }
+  const thinking: ThinkingLimits = { categories, off: thinkingOff };
 
   const repoScanObj = optionalObject(limits.repoScan, "limits.repoScan", warnings);
   assertKnownKeys(repoScanObj, REPO_SCAN_KEYS, "limits.repoScan", warnings);
@@ -995,7 +1067,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, coverage, repoScan, languageRules };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
 }
 
 /** 历史意见失效检查配置：statuses 枚举校验（INVALIDATED 恒非法）+ 裁决开关 */
@@ -1038,7 +1110,7 @@ function parseHistoryTips(value: unknown): HistoryTipsLimits {
  * 关思考请求体映射：`{ 模型前缀: 请求体附加字段 }`，按最长前缀匹配。
  * 值必须是裸对象，避免把数组 / 标量混进请求体；用户配置整体替换缺省映射。
  */
-function thinkingOffOr(
+function extrasMapOr(
   value: unknown,
   path: string,
   fallback: Readonly<Record<string, Readonly<Record<string, unknown>>>>,

@@ -1,0 +1,65 @@
+{
+  "instance_id": "gofr-dev__gofr@b9cdcbb",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "7f1760b083ea23ffd95fdf83467bdfa21735df81",
+  "head_commit": "b9cdcbb2b9fc78499d15d51ffbb7c861592b0efe",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 130.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "pkg/gofr/http/responder.go",
+      "line": 97,
+      "summary": "未设置 Metadata 时响应体仍会输出 \"metadata\":null，omitempty 不生效",
+      "failure_scenario": "response 结构体的 Metadata 字段声明为 interface{}，而传入的是 map[string]any 类型的 nil。interface{} 里装着 nil map 时并不等于 nil，omitempty 不会生效，JSON 编码器会写出 \"metadata\":null。结果是所有返回 response.Response 的接口即使不设置 metadata，响应体也会多出一个 null 字段，与文档中「未设置 metadata 时响应只包含 data」的说法不一致；对做严格 JSON Schema 校验、golden 文件比对或按字段集合做断言的客户端会造成破坏。新增测试第 59 行已经把 `{\"metadata\":null,\"data\":...}` 写入期望值，等于把这个行为固定下来。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "SERIALIZATION-001"
+    },
+    {
+      "file": "pkg/gofr/http/responder.go",
+      "line": 32,
+      "summary": "handler 返回 Response 且带错误时，状态码会从 4xx/5xx 变成 207",
+      "failure_scenario": "handler.go 不再把 Response 解包成 Data，Responder 里 getStatusCode 拿到的 data 变成了一个非 nil 的 Response 结构体。isNil 只对 nil 接口和 nil 指针返回 true，结构体值永远不是 nil，因此 `if !isNil(data)` 恒为真：只要 err 不为空，状态码就会被强制成 207 Partial Content。例如 handler 先构造 `response.Response{}` 再返回路由错误，改动前是 404 加错误体，改动后是 207 加 `{\"metadata\":null,\"error\":{...}}`；POST 返回空 Response 时状态码也会从 202 变成 201。客户端把 207 当成功处理，重试、缓存与监控告警都会失准。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "pkg/gofr/handler.go",
+      "line": 102,
+      "summary": "移除 result = resp.Data 可能改变响应内容的序列化结果",
+      "failure_scenario": "原代码在 result 是 response.Response 时会解包其 Data 字段作为后续序列化内容；删除该行后，后续流程仍将整个 resp 对象作为 result 处理，可能导致响应体变成包裹结构或类型不匹配，改变 API 输出格式。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "响应类型分支中不应在删除解包逻辑后仍假设 result 为原始数据"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\gofr-dev__gofr@b9cdcbb.diff\n  caseId              gofr-dev__gofr@b9cdcbb\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@b9cdcbb\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 0 / not-reached 3（no-signal=3）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 1/4 / 新候选 1 / no-issue 0 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 129.4s · 模型调用 14 次 · token 输入 12,648（未命中） · 输出 12,518 · 缓存命中 233,856（94.9%） · 工具 13 次（主会话 13 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0059\n[time] 阶段耗时 | 总墙钟 130.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.5%)\n[time] 阶段 | 六阶段审计 108.8s (83.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 20.7s (15.9%)\n[time] 审计明细 | P1 39.3s (36.1%) | P2 2.8s (2.5%) | P3 8.6s (7.9%) | P4 17.7s (16.3%) | P5 36.7s (33.8%) | P6 3.7s (3.4%)\n[usage] 任务总计 | 模型调用 23 次（Agent 14 + 一次性 9） | token 输入 19,145（未命中） | 输出 13,899 | 缓存命中 238,336（92.6%） | $0.0072\n[usage] 一次性明细 | 解析修复 1 次（输入 1,328 / 输出 1,238 / 缓存 0） | 覆盖补漏 4 次（输入 969 / 输出 1,036 / 缓存 4,480） | 独立证伪 4 次（输入 5,528 / 输出 345 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\gofr-dev__gofr@b9cdcbb\\audit\\20261201_061403_510.json",
+  "token_usage": {
+    "input_tokens": 19145,
+    "output_tokens": 13899,
+    "cache_read_input_tokens": 238336
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 12648,
+      "output_tokens": 12518,
+      "cache_read_input_tokens": 233856
+    },
+    "coverage_repair": {
+      "input_tokens": 6497,
+      "output_tokens": 1381,
+      "cache_read_input_tokens": 4480
+    }
+  }
+}

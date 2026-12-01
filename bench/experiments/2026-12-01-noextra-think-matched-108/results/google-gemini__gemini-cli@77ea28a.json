@@ -1,0 +1,85 @@
+{
+  "instance_id": "google-gemini__gemini-cli@77ea28a",
+  "repo": "google-gemini/gemini-cli",
+  "base_commit": "de968877895a8ae5f0edb83a43b37fa190cc8ec9",
+  "head_commit": "77ea28a234023019ddda3f4a5f7a81b3514d3eb8",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 147.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 146,
+      "summary": "prompt 结果被 JSON.stringify 后再提交，用户看到的是带引号和 \\n 的 JSON 字面量",
+      "failure_scenario": "submit_prompt 的 content 会被原样作为用户输入发给模型。这里对 result.messages[0].content.text 调用了 JSON.stringify，于是文本两端被加上双引号、换行被转成字面的 \\n 转义。模型收到的是 `\"第一行\\n第二行\"` 这样的 JSON 字符串，而不是真正的多行 prompt，模板内容被破坏，输出质量下降甚至答非所问。同仓库 FileCommandLoader 返回 submit_prompt 时传的就是原始文本，说明这里不需要序列化。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.9,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 135,
+      "summary": "只取第一条 message 且只认 text 内容，图片或多段 prompt 会被当成空响应报错",
+      "failure_scenario": "MCP 的 prompts/get 返回的是 messages 数组，一条 prompt 常常包含多条 message（例如先给上下文再给用户问题），内容类型也不只有 text（可能是 image 或 resource）。当前实现只看 result.messages[0].content.text：第一条不是文本时直接报『Received an empty or invalid prompt response from the server.』，后面的 message 无论是否有内容都被丢弃。用户会看到莫名报错，或者提交给模型的 prompt 缺少下半部分内容。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 92,
+      "summary": "参数值用 if (value) 判断，--key=\"\" 这种显式空值会被当成没传，必需参数直接报错",
+      "failure_scenario": "从命令行解析出来的值是字符串，这里用 if (value) 判断是否提供。用户按提示补全得到的写法就是 `--key=\"\"`，填成空字符串时 value 为 ''，被判为未提供；如果该参数是 required，就会返回『Missing required argument』，用户明明传了参数却被拒绝。语义上也应该区分『没传这个参数』和『传了空值』。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 28,
+      "summary": "prompt 名直接当斜杠命令名，可能是 help/clear 这类内置命令或含空格的非法名字",
+      "failure_scenario": "命令名完全取自外部 MCP 服务器返回的 prompt.name，没有任何校验或冲突处理。BuiltinCommandLoader 把 createPromptCommands 的结果放在内置命令数组末尾，而 CommandService 里同名命令是后加载的覆盖先加载的，所以一个叫 help、mcp、clear 的 prompt 会静默顶掉对应内置命令；prompt 名里带空格或大写字母时，斜杠命令解析按空白切分，用户根本无法输入或匹配。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "RELIABILITY-004"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 26,
+      "summary": "prompt 命令只在启动时按缓存快照生成一次，之后新发现的 prompt 永远出不来",
+      "failure_scenario": "createPromptCommands 在命令加载阶段一次性读取 getMCPServerPrompts 的结果并固化成命令数组，而命令列表只在 config 变化时创建一次。如果服务器启动时连接失败、用户在会话中用 /mcp auth 重新认证或刷新，prompt 缓存会被更新、/mcp 里也能看到新的 prompt，但斜杠命令列表不会重建，用户输入新 prompt 名只会得到 Unknown command，必须重启 CLI 才行。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RELIABILITY-005"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\google-gemini__gemini-cli\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\google-gemini__gemini-cli@77ea28a.diff\n  caseId              google-gemini__gemini-cli@77ea28a\n  --issue             (未传)\n  --taskId            google-gemini__gemini-cli@77ea28a\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 23 / not-reached 7（no-signal=7）\nreview-pi: 覆盖补漏 请求 6（失败 0）/ 覆盖 hunk 23/30 / 新候选 0 / no-issue 23 / 预算跳过 0 / 验证拒绝 5\n✓ 完成 · 耗时 145.3s · 模型调用 23 次 · token 输入 22,533（未命中） · 输出 13,048 · 缓存命中 637,184（96.6%） · 工具 28 次（主会话 28 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0086\n[time] 阶段耗时 | 总墙钟 146.4s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.5%)\n[time] 阶段 | 六阶段审计 105.6s (72.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 40.0s (27.3%)\n[time] 审计明细 | P1 3.0s (2.9%) | P2 3.4s (3.2%) | P3 4.7s (4.4%) | P4 66.3s (62.8%) | P5 21.6s (20.5%) | P6 6.4s (6.1%)\n[usage] 任务总计 | 模型调用 33 次（Agent 23 + 一次性 10） | token 输入 30,513（未命中） | 输出 17,286 | 缓存命中 647,680（95.5%） | $0.0109\n[usage] 一次性明细 | 覆盖补漏 6 次（输入 2,148 / 输出 3,878 / 缓存 8,448） | 独立证伪 4 次（输入 5,832 / 输出 360 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\google-gemini__gemini-cli@77ea28a\\audit\\20261201_061311_320.json",
+  "token_usage": {
+    "input_tokens": 30513,
+    "output_tokens": 17286,
+    "cache_read_input_tokens": 647680
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 22533,
+      "output_tokens": 13048,
+      "cache_read_input_tokens": 637184
+    },
+    "coverage_repair": {
+      "input_tokens": 7980,
+      "output_tokens": 4238,
+      "cache_read_input_tokens": 10496
+    }
+  }
+}

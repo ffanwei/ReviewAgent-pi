@@ -120,7 +120,7 @@
       "ruleSkillExtractMs": 30000,       // 规则包 zip 解压超时。
       "ripgrepMs": 30000,                // ripgrep 单次调用超时。
       "probeHealthMs": 15000,            // smoke 网关健康探针超时。
-      "probeModelMs": 120000,            // smoke 模型探针超时。
+      "probeModelMs": 120000,            // smoke 模型 / 流式 / thinking 探针单次请求超时。
       "reviewTurnMs": 180000,            // 主检视回合 / 规则 Skill 会话单次请求的建立超时（流开始前的等待）。
       "oneShotMs": 300000,               // 片级报文 / 收尾总结单次请求超时。
     },
@@ -288,23 +288,34 @@
       "maxReadCharsPerRun": 0,           // 一次检视 get_file 结果字符总量上限（0 = 不限）。
       "diffOnly": false                  // true = 不向模型暴露任何工具，只看 prompt 里的 diff（消融用）。
     },
+    // 思维链控制（ADR-0131）：按调用类别开关。categories 为 off 的类别，
+    // 命中 off 映射（模型 id 前缀：/ 分段、最长匹配）时把字段直接并入请求体；
+    // 供应商 400/422 拒绝时自动摘掉重发。主检视会话 / smoke 探针不走这里。
+    // coverage-repair 同时覆盖补漏生成与补漏候选验证。
+    "thinking": {
+      "categories": {
+        "coverage-repair": "off",
+        "candidate-repair": "off",
+        "reply-repair": "off",
+        "summary": "off",
+        "history-verdict": "off"
+      },
+      "off": {
+        "deepseek": { "thinking": { "type": "disabled" } },
+        "qwen": { "chat_template_kwargs": { "enable_thinking": false } },
+        "glm": { "thinking": { "type": "disabled" } }
+      }
+    },
     // 覆盖缺口补漏（F-01b）：只对账本里 not-reached 的 hunk 发独立一次性请求。
     // enabled = false（缺省）时行为与 F-01a 完全一致；开启后每个 pass 最多
     // maxRequests 个请求，单请求最多 maxHunksPerRequest 个 hunk / maxChars 字符。
     // 因上限未发出的缺口保持 not-reached(cause=budget)。
-    // thinkingOff：按模型 id 前缀（/ 分段、最长匹配）关闭思维链，值直接并入
-    // 请求体；供应商拒绝时自动摘掉重发。整块与会话主链路的锁档互不影响。
     "coverage": {
       "repair": {
         "enabled": false,                // 是否启用补漏（缺省 false = 与 F-01a 行为完全一致）。
         "maxRequests": 8,                // 每个 pass 最多发多少个补漏请求。
         "maxChars": 24000,               // 单请求附带的 hunk 字符上限。
-        "maxHunksPerRequest": 12,        // 单请求最多带多少个 not-reached hunk。
-        "thinkingOff": {                 // 按模型 id 前缀关闭思维链；值是直接并入请求体的字段。
-          "deepseek": { "thinking": { "type": "disabled" } },
-          "qwen": { "chat_template_kwargs": { "enable_thinking": false } },
-          "glm": { "thinking": { "type": "disabled" } }
-        }
+        "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
       }
     }
   }

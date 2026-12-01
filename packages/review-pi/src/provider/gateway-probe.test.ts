@@ -5,7 +5,11 @@ import {
   modelEchoMatches,
   probeGatewayHealth,
   probeModelReachability,
+  probeStreaming,
+  probeThinkingOff,
   runSmokeProbes,
+  THINKING_PROBE_PROMPT,
+  THINKING_PROBE_PROMPTS,
 } from "./gateway-probe.js";
 
 // 冒烟双探针（#4，R4 网关+自由 id 关闭面）：网关健康（传输层可达）+
@@ -34,6 +38,14 @@ function scriptedFetch(
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+/** SSE 回包：对象帧按 `data: <json>`，字符串帧按 `data: <text>`（如 [DONE]） */
+function sseResponse(frames: readonly unknown[]): Response {
+  const body = frames
+    .map((frame) => `data: ${typeof frame === "string" ? frame : JSON.stringify(frame)}\n\n`)
+    .join("");
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
 function networkError(cause?: unknown): never {
@@ -233,35 +245,222 @@ test("模型探针：网络错误 → UNREACHABLE（探针 2 与探针 1 同归�
   expect(result.diagnostic).toContain("connection refused");
 });
 
+// ---- 探针 3：流式（非流式通过 ≠ 检视可跑） ----
+
+test("流式探针：收到 SSE chat.completion 帧 → ok（含 chunks）", async () => {
+  const { fetch, requests } = scriptedFetch(() =>
+    sseResponse([
+      { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "po" } }] },
+      { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "ng" } }] },
+      "[DONE]",
+    ]),
+  );
+  const result = await probeStreaming({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.ok).toBe(true);
+  expect(result.chunks).toBe(2);
+  expect(requests[0]?.url).toBe(`${BASE_URL}/chat/completions`);
+  const body = JSON.parse(String(requests[0]?.init.body)) as { stream?: boolean };
+  expect(body.stream).toBe(true);
+});
+
+test("流式探针：网关忽略 stream=true 回单个 JSON completion → STREAM_UNSUPPORTED", async () => {
+  const { fetch } = scriptedFetch(() =>
+    jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [{ index: 0, message: { role: "assistant", content: "pong" } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }),
+  );
+  const result = await probeStreaming({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.ok).toBe(false);
+  expect(result.failureKind).toBe("STREAM_UNSUPPORTED");
+  expect(result.diagnostic).toContain("streaming");
+  expect(result.diagnostic).toContain("reviewer.baseUrl");
+});
+
+test("流式探针：没有 SSE data 帧 → STREAM_MALFORMED", async () => {
+  const { fetch } = scriptedFetch(() => new Response("<html>login</html>", { status: 200 }));
+  const result = await probeStreaming({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.ok).toBe(false);
+  expect(result.failureKind).toBe("STREAM_MALFORMED");
+});
+
+// ---- 探针 4：thinking-off 字段（只有实测推理消失才算 verified） ----
+
+function thinkingBody(extras: Record<string, unknown>): string {
+  return JSON.stringify({
+    model: MODEL_ID,
+    messages: [{ role: "user", content: THINKING_PROBE_PROMPT }],
+    max_tokens: 192,
+    stream: false,
+    ...extras,
+  });
+}
+
+test("thinking 探针：基线有 reasoning_content，thinking.type=disabled 使其消失 → verified", async () => {
+  const { fetch, requests } = scriptedFetch(({ init }) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const disabled = JSON.stringify(body.thinking) === JSON.stringify({ type: "disabled" });
+    return jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "323",
+            ...(disabled ? {} : { reasoning_content: "17*19 = 323，逐步计算…" }),
+          },
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    });
+  });
+  const result = await probeThinkingOff({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.ok).toBe(true);
+  expect(result.thinkingObserved).toBe(true);
+  expect(result.selected?.key).toBe("thinking.type=disabled");
+  expect(result.candidates.find((item) => item.key === "thinking.type=disabled")?.disabled).toBe(true);
+  expect(requests[0]?.init.body).toBe(thinkingBody({}));
+});
+
+test("thinking 探针：基线 reasoning_tokens>0，候选 tokens=0 → verified", async () => {
+  const { fetch } = scriptedFetch(({ init }) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const disabled = JSON.stringify(body.thinking) === JSON.stringify({ type: "disabled" });
+    return jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [{ index: 0, message: { role: "assistant", content: "323" } }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 8,
+        completion_tokens_details: { reasoning_tokens: disabled ? 0 : 6 },
+      },
+    });
+  });
+  const result = await probeThinkingOff({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.selected?.key).toBe("thinking.type=disabled");
+  expect(result.baselineReasoningTokens).toBe(6);
+});
+
+test("thinking 探针：字段被接受但推理仍在 → 不 selected，不写回", async () => {
+  const { fetch } = scriptedFetch(() =>
+    jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [
+        { index: 0, message: { role: "assistant", content: "323", reasoning_content: "still thinking" } },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    }),
+  );
+  const result = await probeThinkingOff({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.ok).toBe(true);
+  expect(result.selected).toBeUndefined();
+  expect(result.diagnostic).toContain("could not be verified");
+});
+
+test("thinking 探针：简单题不思考、多步题才思考 → 自动升级并记录触发问题", async () => {
+  const { fetch, requests } = scriptedFetch(({ init }) => {
+    const body = JSON.parse(String(init.body)) as {
+      messages: { content: string }[];
+      thinking?: unknown;
+    };
+    const hardPrompt = body.messages[0]?.content === THINKING_PROBE_PROMPTS[1];
+    const disabled = JSON.stringify(body.thinking) === JSON.stringify({ type: "disabled" });
+    const reasoning = hardPrompt && !disabled;
+    return jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "323",
+            ...(reasoning ? { reasoning_content: "多步分析…" } : {}),
+          },
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    });
+  });
+  const result = await probeThinkingOff({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.thinkingObserved).toBe(true);
+  expect(result.probePrompt).toBe(THINKING_PROBE_PROMPTS[1]);
+  expect(result.selected?.key).toBe("thinking.type=disabled");
+  // 第一次简单题 + 第二次多步题 + 第一个候选（已验证即停）
+  expect(requests).toHaveLength(3);
+  expect(JSON.parse(String(requests[2]?.init.body)).messages[0].content).toBe(
+    THINKING_PROBE_PROMPTS[1],
+  );
+});
+
+test("thinking 探针：基线没有推理 → 逐级试完所有探针问题，判定不可观测、不写回", async () => {
+  const { fetch, requests } = scriptedFetch(() =>
+    jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [{ index: 0, message: { role: "assistant", content: "323" } }],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    }),
+  );
+  const result = await probeThinkingOff({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
+  expect(result.ok).toBe(true);
+  expect(result.thinkingObserved).toBe(false);
+  expect(result.candidates).toEqual([]);
+  expect(requests).toHaveLength(THINKING_PROBE_PROMPTS.length);
+  expect(result.diagnostic).toContain("did not emit reasoning");
+});
+
 // ---- 组合：runSmokeProbes + 人话汇总 ----
 
-test("runSmokeProbes：网关不可达 → 模型探针跳过 + 组合 FAILED + 汇总双行可读", async () => {
+test("runSmokeProbes：网关不可达 → 后续探针跳过 + 组合 FAILED + 汇总四行可读", async () => {
   const { fetch } = scriptedFetch(() => networkError({ code: "ENOTFOUND", message: "getaddrinfo ENOTFOUND gw.example.com" }));
   const result = await runSmokeProbes({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
   expect(result.ok).toBe(false);
   expect(result.health.reachable).toBe(false);
   expect(result.model.ok).toBe(false);
   expect(result.model.diagnostic).toContain("skipped");
+  expect(result.stream.diagnostic).toContain("skipped");
+  expect(result.thinking.diagnostic).toContain("skipped");
   const text = formatSmokeDiagnostics(result);
   expect(text).toContain("FAILED");
-  expect(text).toContain("[1/2] gateway health:");
-  expect(text).toContain("[2/2] model reachability:");
+  expect(text).toContain("[1/4] gateway health:");
+  expect(text).toContain("[2/4] model reachability (non-stream):");
+  expect(text).toContain("[3/4] streaming:");
+  expect(text).toContain("[4/4] thinking-off:");
   expect(text).toContain(BASE_URL);
   expect(text).toContain(MODEL_ID);
 });
 
-test("runSmokeProbes：双探针全过 → ok + 汇总 OK", async () => {
-  const { fetch } = scriptedFetch(({ url }) =>
-    url.endsWith("/models")
-      ? jsonResponse(200, { object: "list", data: [{ id: MODEL_ID }] })
-      : jsonResponse(200, {
-          model: MODEL_ID,
-          choices: [{ index: 0 }],
-          usage: { prompt_tokens: 9, completion_tokens: 1, prompt_cache_hit_tokens: 4 },
-        }),
-  );
+test("runSmokeProbes：四探针全过 → ok + 汇总 OK", async () => {
+  const { fetch } = scriptedFetch(({ url, init }) => {
+    if (url.endsWith("/models")) {
+      return jsonResponse(200, { object: "list", data: [{ id: MODEL_ID }] });
+    }
+    const body = JSON.parse(String(init.body)) as { stream?: boolean; messages?: { content?: string }[] };
+    if (body.stream === true) {
+      return sseResponse([
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "pong" } }] },
+        "[DONE]",
+      ]);
+    }
+    if (body.messages?.[0]?.content === THINKING_PROBE_PROMPT) {
+      // 基线不带推理 → thinking 探针判定「不需要」并跳过候选
+      return jsonResponse(200, {
+        model: MODEL_ID,
+        choices: [{ index: 0, message: { role: "assistant", content: "323" } }],
+        usage: { prompt_tokens: 9, completion_tokens: 4 },
+      });
+    }
+    return jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [{ index: 0 }],
+      usage: { prompt_tokens: 9, completion_tokens: 1, prompt_cache_hit_tokens: 4 },
+    });
+  });
   const result = await runSmokeProbes({ baseUrl: BASE_URL, apiKey: API_KEY, modelId: MODEL_ID, fetch });
   expect(result.ok).toBe(true);
+  expect(result.stream.ok).toBe(true);
+  expect(result.thinking.thinkingObserved).toBe(false);
   expect(formatSmokeDiagnostics(result)).toContain("OK");
 });
 

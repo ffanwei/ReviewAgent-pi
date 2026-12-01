@@ -39,6 +39,7 @@ import {
   type TimelineShard,
 } from "../observability/request-timeline.js";
 import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
@@ -430,6 +431,11 @@ async function executeReviewPass(
             ? buildEvidenceFileReader(input.repoPath, input.diff)
             : () => null,
         };
+  const candidateRepairExtras = thinkingExtrasFor(
+    "candidate-repair",
+    input.modelId,
+    input.runtime.limits.thinking,
+  );
   const outcome = await runAgentReviewLoop({
     systemPrompt,
     ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
@@ -463,6 +469,7 @@ async function executeReviewPass(
       timeoutMs: input.runtime.limits.timeouts.oneShotMs,
       retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
       usageScope,
+      ...(candidateRepairExtras !== undefined ? { wireExtras: candidateRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     }),
   });
@@ -493,6 +500,7 @@ async function executeReviewPass(
           ledger: mainCoverage,
           findings: outcomeFindings,
           limits: repairLimits,
+          thinking: input.runtime.limits.thinking,
           genericReview: input.runtime.limits.genericReview,
           ...(scope !== undefined ? { scope } : {}),
           llm: {

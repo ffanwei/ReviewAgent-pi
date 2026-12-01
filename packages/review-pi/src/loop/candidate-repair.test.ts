@@ -57,6 +57,21 @@ test("返回候选数组；提示词禁止编造证据且请求走结构化输�
   expect(system).not.toContain("sk-repair-sentinel");
 });
 
+test("wireExtras（candidate-repair 关思考）进入请求体", async () => {
+  const bodies: string[] = [];
+  const fetch: FetchFunction = async (_url, init) => {
+    bodies.push(String(init?.body ?? ""));
+    return completion(JSON.stringify({ candidates: [] }));
+  };
+  const repair = createCandidateRepair({
+    ...llm(fetch),
+    wireExtras: { thinking: { type: "disabled" } },
+  });
+  await repair({ round: 1, candidates: [{ id: "F001" }] });
+  const body = JSON.parse(bodies[0] ?? "{}") as { thinking?: unknown };
+  expect(body.thinking).toEqual({ type: "disabled" });
+});
+
 test("HTTP 失败 → 空数组（不外溢到检视链）", async () => {
   const fetch: FetchFunction = async () => new Response("bad request", { status: 400 });
   const repair = createCandidateRepair(llm(fetch));

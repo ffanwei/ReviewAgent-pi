@@ -1,0 +1,55 @@
+{
+  "instance_id": "infiniflow__ragflow@7051234",
+  "repo": "infiniflow/ragflow",
+  "base_commit": "b1c874698469ac999d210cd8cde59425781e4da2",
+  "head_commit": "705123406ec7cd5eb1f9be26f6c5c31357aeffc9",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 75.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "api/apps/api_app.py",
+      "line": 618,
+      "summary": "只传 doc_ids 时删除接口会 500，因为新接口没命中就返回 None",
+      "failure_scenario": "新加的 get_doc_ids_by_doc_names 查不到任何文档时直接裸 return，返回 None 而不是空列表。调用处紧接着做 `if doc_id not in doc_ids`，对 None 做 in 判断会抛 TypeError，被 628 行的 except 捕获后返回服务器错误。结果是：请求里只带 doc_ids（不带 doc_names，或带的 doc_names 都不存在）时，DELETE /document 从原来的正常删除变成 500 报错，接口不可用。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.87,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "api/db/services/document_service.py",
+      "line": 336,
+      "summary": "按名称批量取 id 没有租户过滤，会一次命中并删除其他租户的同名文档",
+      "failure_scenario": "新接口只用 `name.in_(doc_names)` 查 id，没有按 tenant_id 或 kb_id 限制范围，一次会返回所有同名文档的 id。这些 id 会被直接放进 document_rm 的删除循环，而 remove_document 用的是文档自己的 tenant_id，不会校验文档是否属于当前 token 的租户。改动前每个名字只取第一条，最多影响 1 个文档；改动后同一个名字可以一次把各租户下的同名文档全部删掉，破坏面明显变大（例如多个租户都有名为 \"test.pdf\" 的文档）。",
+      "severity": "P2",
+      "category": "安全",
+      "confidence": 0.6,
+      "rule": "SECURITY-TENANT-ISOLATION-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\infiniflow__ragflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\infiniflow__ragflow@7051234.diff\n  caseId              infiniflow__ragflow@7051234\n  --issue             (未传)\n  --taskId            infiniflow__ragflow@7051234\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 0 / not-reached 3（no-signal=3）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 0/3 / 新候选 0 / no-issue 0 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 70.7s · 模型调用 11 次 · token 输入 8,339（未命中） · 输出 7,271 · 缓存命中 99,456（92.3%） · 工具 13 次（主会话 13 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0035\n[time] 阶段耗时 | 总墙钟 73.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 2.2s (3.1%)\n[time] 阶段 | 六阶段审计 59.5s (81.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 11.4s (15.5%)\n[time] 审计明细 | P1 2.7s (4.6%) | P2 9.3s (15.7%) | P3 3.5s (5.9%) | P4 31.3s (52.7%) | P5 9.1s (15.2%) | P6 3.5s (5.9%)\n[usage] 任务总计 | 模型调用 17 次（Agent 11 + 一次性 6） | token 输入 13,788（未命中） | 输出 8,340 | 缓存命中 99,456（87.8%） | $0.0045\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 2,666 / 输出 880 / 缓存 0） | 独立证伪 3 次（输入 2,783 / 输出 189 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\infiniflow__ragflow@7051234\\audit\\20261201_050901_977.json",
+  "token_usage": {
+    "input_tokens": 13788,
+    "output_tokens": 8340,
+    "cache_read_input_tokens": 99456
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 8339,
+      "output_tokens": 7271,
+      "cache_read_input_tokens": 99456
+    },
+    "coverage_repair": {
+      "input_tokens": 5449,
+      "output_tokens": 1069,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

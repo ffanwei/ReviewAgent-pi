@@ -1,0 +1,75 @@
+{
+  "instance_id": "infiniflow__ragflow@f189316",
+  "repo": "infiniflow/ragflow",
+  "base_commit": "8362ab405c35d260dd2328dc207aefcf30778f66",
+  "head_commit": "f189316eae1c199a5891f7a8bc47d53bb1b5c818",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 223.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "rag/utils/infinity_conn.py",
+      "line": 575,
+      "summary": "remove 为字符串时没删掉 newValue[\"remove\"]，会把它当列名提交给 update",
+      "failure_scenario": "改写后的 remove 分支里，只有 dict 分支执行了 del newValue[k]（:584），str 分支把默认值写进 newValue[v] 后就把 \"remove\" 这个键留下了。循环结束后 :609 的 table_instance.update(filter, newValue) 会把 \"remove\" 当作列名一起提交，而 Infinity 表里没有这个列。改之前的代码是无条件 del newValue[k]，所以这是本次改动引入的回归。真实的调用方是重置 pagerank 的那条路径（api/apps/kb_app.py:122 传入 {\"remove\": PAGERANK_FLD}），会因为这个非法列名报错，接口返回 500。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "rag/utils/infinity_conn.py",
+      "line": 577,
+      "summary": "`find(\"cha\")` 返回值当布尔用，整型默认值 0 被替换成空字符串",
+      "failure_scenario": "`ty.lower().find(\"cha\")` 在找不到子串时返回 -1，而 -1 在 Python 里是真值，所以这个判断对几乎所有列类型都成立（只有以 cha 开头的类型才返回 0 被当成假）。于是 `if not de: de = \"\"` 对数值列也会执行：pagerank_fea 在 conf/infinity_mapping.json:32 里是 integer、默认值 0，`not 0` 为真，默认值被改写成 \"\"，随后 :580 把空字符串写进整型列。重置 pagerank 这条路径因此会写入类型不符的值（驱动报错或落成脏数据），本意“恢复列默认值”的效果也拿不到。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "rag/utils/infinity_conn.py",
+      "line": 84,
+      "summary": "keyword 字段条件从精确匹配改成 filter_fulltext，删除范围会被放大",
+      "failure_scenario": "新加的 keyword 分支把 `entity_kwd`、`from_entity_kwd`、`to_entity_kwd`、`source_id` 这类字段的条件从等值/IN 改成了 `filter_fulltext(...)`。filter_fulltext 是分词全文匹配（:351 就是拿用户 query 文本喂它），不是精确比较，列 analyzer 是 whitespace-#，所以一个只共享某个词的名称也会被命中。这些条件不只用在下发查询，delete/update 也走同一个函数（:343、:554、:624）：graphrag/utils.py:441 靠 `from_entity_kwd`/`to_entity_kwd` 精确删除某条关系，改成全文匹配后，删除 \"Apple\"→\"Steve Jobs\" 这条关系时会连带删掉端点是 \"Apple Inc\" 之类的其它关系记录，图数据被误删且不可恢复。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "QUERY-001"
+    },
+    {
+      "file": "rag/utils/infinity_conn.py",
+      "line": 605,
+      "summary": "remove 列表元素时按“新列表”分组逐条 update，可能在一个请求里发出成百上千次写",
+      "failure_scenario": "新的 remove 实现先把命中行的旧值整列读出来，再按 `[列, 新列表]` 分组，然后对每一组单独执行一次 `table_instance.update(filter + \" AND id in (...)\")`。删文档时传的是 `{\"remove\": {\"source_id\": doc.id}}`（api/db/services/document_service.py:107），每条图记录带的 source_id 列表各不相同，分组数会接近行数，于是一次删文档就可能对图记录发出成百上千条 UPDATE，且每条都重复带上整段 filter，删除接口容易超时。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.5,
+      "rule": "PERFORMANCE-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\infiniflow__ragflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\infiniflow__ragflow@f189316.diff\n  caseId              infiniflow__ragflow@f189316\n  --issue             (未传)\n  --taskId            infiniflow__ragflow@f189316\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 6 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 6/8 / 新候选 0 / no-issue 6 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 221.3s · 模型调用 18 次 · token 输入 22,881（未命中） · 输出 29,402 · 缓存命中 454,272（95.2%） · 工具 27 次（主会话 27 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0127\n[time] 阶段耗时 | 总墙钟 222.3s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.4%)\n[time] 阶段 | 六阶段审计 205.7s (92.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 15.7s (7.1%)\n[time] 审计明细 | P1 19.6s (9.5%) | P2 2.7s (1.3%) | P3 5.3s (2.6%) | P4 139.7s (67.9%) | P5 32.6s (15.9%) | P6 5.8s (2.8%)\n[usage] 任务总计 | 模型调用 22 次（Agent 18 + 一次性 4） | token 输入 29,594（未命中） | 输出 31,205 | 缓存命中 454,784（93.9%） | $0.0142\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 2,967 / 输出 1,600 / 缓存 512） | 独立证伪 2 次（输入 3,746 / 输出 203 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\infiniflow__ragflow@f189316\\audit\\20261201_051146_768.json",
+  "token_usage": {
+    "input_tokens": 29594,
+    "output_tokens": 31205,
+    "cache_read_input_tokens": 454784
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 22881,
+      "output_tokens": 29402,
+      "cache_read_input_tokens": 454272
+    },
+    "coverage_repair": {
+      "input_tokens": 6713,
+      "output_tokens": 1803,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

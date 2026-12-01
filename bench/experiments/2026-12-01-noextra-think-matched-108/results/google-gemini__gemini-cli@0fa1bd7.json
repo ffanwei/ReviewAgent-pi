@@ -1,0 +1,65 @@
+{
+  "instance_id": "google-gemini__gemini-cli@0fa1bd7",
+  "repo": "google-gemini/gemini-cli",
+  "base_commit": "5a05fb0dd002481343aaab7736a871904bb07c6f",
+  "head_commit": "0fa1bd7ac417366f321ed2554caeaef550321959",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 182.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "packages/cli/src/config/settings.ts",
+      "line": 738,
+      "summary": "保存改成“合并写”后，被删除的配置项再也不会从文件里消失",
+      "failure_scenario": "旧实现是用内存里的设置整体覆盖文件，现在改成把内存设置合并进磁盘上已有的内容。applyUpdates 只会逐个 key 赋值或递归合并，从不删除任何 key。因此任何在内存中被删掉的键（最典型的是 `gemini mcp remove`：命令先 `delete mcpServers[name]` 再整体 setValue）都不会从 settings.json 里消失。命令会打印“Server removed”，但文件里服务器仍在，下次启动依旧加载它，用户以为删掉了其实没删。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.86,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "packages/cli/src/utils/commentJson.ts",
+      "line": 116,
+      "summary": "回填环境变量时不看当前值，会把用户刚写入的新值改回旧的 $VAR",
+      "failure_scenario": "restoreEnvVarReferences 只按“路径”回填，只要某个路径在加载时被记成环境变量，写盘前就无条件替换回原始占位符。可复现场景：settings.json 里已有 `\"headers\": { \"API_KEY\": \"$API_KEY\" }`，用户执行 `gemini mcp add` 覆盖这个已有 server 并传入 `--header API_KEY=new-key`，内存里是新值，但写盘时该路径又被改回 `$API_KEY`，用户传入的新 key 被静默丢弃（命令还会提示 updated）。此外映射只在 loadSettings 时算一次，整个会话期间都不会更新。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.68,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "packages/cli/src/utils/commentJson.test.ts",
+      "line": 258,
+      "summary": "原型污染测试用例本身无效，无法验证防护",
+      "failure_scenario": "测试用对象字面量构造恶意更新时，`__proto__: { polluted: 'malicious' }` 在对象字面量里不会产生名为 `__proto__` 的自有属性，而是直接改变对象原型，因此这个字段根本不会进入被序列化/遍历的更新数据。也就是说测试并未真正向 updateSettingsFilePreservingFormat 传入 `__proto__` 键，断言 `expect(updatedContent).not.toContain('__proto__')` 恒为真，无法捕获原型污染回归或键过滤失效的情况，保护逻辑形同虚设。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "测试用例必须真实覆盖目标攻击面，否则断言无法反映被测逻辑"
+    }
+  ],
+  "stderr_tail": "ew 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\google-gemini__gemini-cli\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\google-gemini__gemini-cli@0fa1bd7.diff\n  caseId              google-gemini__gemini-cli@0fa1bd7\n  --issue             (未传)\n  --taskId            google-gemini__gemini-cli@0fa1bd7\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 已过滤 1 个文件 / 3964 字符（lockfile=1），明细见审计 mrFilter\nreview-pi: 覆盖账本 candidate 3 / no-issue 7 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 8/10 / 新候选 1 / no-issue 7 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 180.4s · 模型调用 16 次 · token 输入 21,098（未命中） · 输出 21,288 · 缓存命中 416,384（95.2%） · 工具 18 次（主会话 18 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0101\n[time] 阶段耗时 | 总墙钟 181.6s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.5%)\n[time] 阶段 | 六阶段审计 165.5s (91.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 15.0s (8.3%)\n[time] 审计明细 | P1 4.1s (2.5%) | P2 5.1s (3.1%) | P3 5.8s (3.5%) | P4 116.8s (70.6%) | P5 18.7s (11.3%) | P6 14.9s (9.0%)\n[usage] 任务总计 | 模型调用 21 次（Agent 16 + 一次性 5） | token 输入 29,655（未命中） | 输出 22,962 | 缓存命中 421,120（93.4%） | $0.0118\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 2,077 / 输出 1,479 / 缓存 4,736） | 独立证伪 2 次（输入 6,480 / 输出 195 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\google-gemini__gemini-cli@0fa1bd7\\audit\\20261201_061538_896.json",
+  "token_usage": {
+    "input_tokens": 29655,
+    "output_tokens": 22962,
+    "cache_read_input_tokens": 421120
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 21098,
+      "output_tokens": 21288,
+      "cache_read_input_tokens": 416384
+    },
+    "coverage_repair": {
+      "input_tokens": 8557,
+      "output_tokens": 1674,
+      "cache_read_input_tokens": 4736
+    }
+  }
+}

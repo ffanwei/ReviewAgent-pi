@@ -28,7 +28,7 @@ import { applyCandidateGate } from "../gate/candidate-gate.js";
 import { normalizeCandidates } from "../gate/candidate-normalize.js";
 import type { DiffScope } from "../gate/diff-scope.js";
 import { extractJsonObject } from "../provider/one-shot-llm.js";
-import { resolveThinkingOffExtras } from "../provider/thinking-extras.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageScope } from "../observability/usage-ledger.js";
@@ -37,7 +37,8 @@ import type { VerificationVerdict } from "../shared/parse.js";
 import { countItemKeys } from "../shared/parse.js";
 import type { GenericReviewLimits } from "../shared/config-limits.js";
 import { filterGenericSuggestions } from "../shared/generic-review-policy.js";
-import type { CoverageRepairLimits } from "../shared/config-limits.js";
+import type { CoverageRepairLimits, ThinkingLimits } from "../shared/config-limits.js";
+import { DEFAULT_LIMITS } from "../shared/config-limits.js";
 import { backfillCandidates, markNoIssue, markNotReached } from "./coverage-ledger.js";
 import { verifyRepairCandidates, type PendingRepairCandidate } from "./coverage-repair-verify.js";
 
@@ -52,7 +53,7 @@ export interface CoverageRepairLlm {
   readonly maxTokens?: number;
   /** 用量账本作用域（由 pass 注入；缺省不写账） */
   readonly usageScope?: UsageScope;
-  /** 供应商专属请求体附加字段（关思考等；由 limits.coverage.repair.thinkingOff 解析） */
+  /** 供应商专属请求体附加字段（关思考等；由 limits.thinking 按 coverage-repair 类别解析） */
   readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
 
@@ -62,6 +63,8 @@ export interface CoverageRepairInput {
   /** 主检视已产出的 findings（用于提示词里的“勿重复”清单与候选门去重） */
   readonly findings: readonly Finding[];
   readonly limits: CoverageRepairLimits;
+  /** 思维链控制（类别开关 + 模型前缀映射；ADR-0131）；缺省用内置缺省 */
+  readonly thinking?: ThinkingLimits;
   readonly llm: CoverageRepairLlm;
   /** 与主检视同一套 findingScope；缺省 = 不过滤 */
   readonly scope?: DiffScope;
@@ -432,10 +435,14 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   let hunksSent = 0;
   let invalid = 0;
 
-  // 关思考：配置映射按模型前缀给 extras；未知协议不发任何字段。
-  const thinking = resolveThinkingOffExtras(input.llm.modelId, input.limits.thinkingOff);
+  // 关思考：配置按「coverage-repair」类别 + 模型前缀给 extras；未知协议不发字段。
+  const thinking = thinkingExtrasFor(
+    "coverage-repair",
+    input.llm.modelId,
+    input.thinking ?? DEFAULT_LIMITS.thinking,
+  );
   const llm: CoverageRepairLlm =
-    thinking === undefined ? input.llm : { ...input.llm, wireExtras: thinking.extras };
+    thinking === undefined ? input.llm : { ...input.llm, wireExtras: thinking };
 
   for (const unit of plan.units) {
     hunksSent += unit.hunks.length;

@@ -16,6 +16,8 @@ export interface ReportLlmRuntime {
   readonly timeoutMs: number;
   /** 重试策略（`limits.retry` 的 oneShot 路径；缺省 = 全局 default） */
   readonly retry?: RetryPolicy;
+  /** 供应商关思考字段（`limits.thinking` 的 summary 类别解析；ADR-0131） */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -573,6 +575,7 @@ export async function buildReviewSummary(input: ReviewSummaryInput): Promise<Rev
     user: buildSummaryUserMessage(input),
     timeoutMs: input.runtime.timeoutMs,
     ...(input.runtime.retry !== undefined ? { retry: input.runtime.retry } : {}),
+    ...(input.runtime.wireExtras !== undefined ? { wireExtras: input.runtime.wireExtras } : {}),
     maxTokens: SUMMARY_MAX_TOKENS,
     purpose: "summary",
     ...(input.usageScope !== undefined ? { usageScope: input.usageScope } : {}),

@@ -1,0 +1,105 @@
+{
+  "instance_id": "immich-app__immich@d38f1f5",
+  "repo": "immich-app/immich",
+  "base_commit": "c664d99a348999d16cda45a8dd57db436b8f9fba",
+  "head_commit": "d38f1f55f42d600d05058e70d6ccee9679623591",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 267.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 7,
+  "review_output": [
+    {
+      "file": "web/src/service-worker/index.ts",
+      "line": 45,
+      "summary": "已鉴权的照片被永久缓存并跳过服务端校验，登出后仍能从缓存读出",
+      "failure_scenario": "SW 命中缓存就直接返回图片，不再向服务器发请求；而服务端对 `/assets/:id/original`、`/assets/:id/thumbnail` 每次请求都会做权限校验（downloadOriginal/viewThumbnail 里的 requireAccess）。缓存按部署版本命名，只有下次前端发布才会清空，`handleLogout` 也只清内存 store、不清 Cache Storage。结果是：用户登出、共享链接被撤销、或资源权限被收回后，同一台电脑上的下一个人仍可通过这些 URL 从缓存拿到照片，而且原图字节会长期留在磁盘上。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.68,
+      "rule": "SECURITY-CACHE-001"
+    },
+    {
+      "file": "web/src/service-worker/index.ts",
+      "line": 66,
+      "summary": "同一个 URL 的并发请求会互相覆盖取消句柄，取消会失效或杀错请求",
+      "failure_scenario": "`pendingLoads` 以 URL 为键、只存一个 AbortController。同一个图片 URL 同时有多个请求时（例如同一个相册封面被侧边栏和相册页同时渲染，或 photo-viewer 预加载的邻居图与它自己的 `<img>` 请求同一 URL），后到的请求会覆盖先到的句柄，而先完成的请求在 `finally` 里又把后到请求的句柄删掉。之后组件卸载发出的 `cancel` 要么找不到句柄、下载继续跑（省流量失效），要么直接 abort 掉另一个仍在使用的请求；被 abort 的那一侧拿到的是 `Response.error()`，仍然显示该 URL 的 `<img>` 会触发 onerror，界面显示破图。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CONCURRENCY-002"
+    },
+    {
+      "file": "web/src/service-worker/index.ts",
+      "line": 78,
+      "summary": "用 event.origin 解析相对图片 URL，origin 为空时抛 TypeError 导致取消/预加载全失效",
+      "failure_scenario": "前端传过来的图片 URL 是相对路径（`getBaseUrl()` 默认返回 `/api`，所以是 `/api/assets/<id>/thumbnail?...`）。SW 端用 `new URL(urlstring, event.origin)` 补全，一旦 `event.origin` 是空字符串（部分浏览器对 BroadcastChannel 消息不填 origin），`new URL` 会抛 TypeError，而且这里没有 try/catch，异常直接把 onmessage 打断，取消与预加载从此静默不生效，控制台也没有任何提示。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "MESSAGING-003"
+    },
+    {
+      "file": "web/src/service-worker/index.ts",
+      "line": 12,
+      "summary": "图片缓存只按部署版本分代、没有任何淘汰，会一路上涨到磁盘配额",
+      "failure_scenario": "所有被拦到的缩略图、preview、原图都写进 `cache-${version}`，除了下次前端发布时整体删除，没有任何条目淘汰或上限。用户翻过的每一张缩略图都会留在磁盘上，图片库大的人累计到几百 MB 甚至 GB 级；配额写满后 `cache.put` 开始失败，而这里既没 await 也没挂到 `event.waitUntil`，失败只会变成一条没人处理的 Promise 拒绝。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.62,
+      "rule": "PERF-CACHE-004"
+    },
+    {
+      "file": "web/src/service-worker/index.ts",
+      "line": 59,
+      "summary": "不带 cacheKey 的图片 URL 会长期返回旧图，不理会服务端 Cache-Control",
+      "failure_scenario": "SW 只按 URL 做 200 全量缓存，完全不看响应的 `Cache-Control`/`ETag`。很多调用点生成缩略图 URL 时没有传 `cacheKey`（相册封面、地图、回忆、explore、共享链接封面等），URL 里就没有 `c` 参数；照片被编辑、替换或缩略图重新生成后 URL 不变，SW 会一直返回旧图，直到下一次前端发布。服务端原本给的是 `private, max-age=86400`，最多过期一天，现在变成了无限期。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "STALENESS-005"
+    },
+    {
+      "file": "web/src/lib/components/asset-viewer/photo-viewer.svelte",
+      "line": 75,
+      "summary": "预加载改成发消息后，SW 未接管页面时相邻图片完全不会预加载",
+      "failure_scenario": "原来预加载是 `new Image(); img.src = ...`，浏览器一定会发起请求。现在只发一条 BroadcastChannel 消息给 SW，而 SW 只有在已安装并处于活动状态时才会收到消息：首次访问、SW 还没激活或被浏览器终止空闲状态、浏览器不支持/禁用 SW（以及开发模式下 SvelteKit 不注册 SW）时，这条消息没人接收也没有任何回退。表现是左右滑动切换图片时不再有预加载，切换明显变慢，且没有任何报错提示。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "RELIABILITY-006"
+    },
+    {
+      "file": "e2e/src/api/specs/oauth.e2e-spec.ts",
+      "line": 145,
+      "summary": "state 不匹配用例不再断言回调响应体，错误语义未被验证",
+      "failure_scenario": "该用例原本解构出 { status, body }，现在只取 status，后续只断言 status >= 400。任何 4xx/5xx（例如服务端 500 崩溃、缺参校验失败）都能让用例通过，收不到只针对 state 不匹配的明确错误码/错误信息，回归时错误类型可能被掩盖。",
+      "severity": "P3",
+      "category": "可测试性",
+      "confidence": 0.65,
+      "rule": "测试应断言具体错误码/错误消息，而非仅下限范围"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\immich-app__immich\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\immich-app__immich@d38f1f5.diff\n  caseId              immich-app__immich@d38f1f5\n  --issue             (未传)\n  --taskId            immich-app__immich@d38f1f5\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 2 / not-reached 7（no-signal=7）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 3/10 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 6\n✓ 完成 · 耗时 264.5s · 模型调用 23 次 · token 输入 20,900（未命中） · 输出 31,439 · 缓存命中 459,008（95.6%） · 工具 35 次（主会话 35 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0130\n[time] 阶段耗时 | 总墙钟 265.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.4%)\n[time] 阶段 | 六阶段审计 231.9s (87.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 32.8s (12.3%)\n[time] 审计明细 | P1 9.5s (4.1%) | P2 3.5s (1.5%) | P3 10.1s (4.4%) | P4 150.4s (64.9%) | P5 48.6s (21.0%) | P6 9.7s (4.2%)\n[usage] 任务总计 | 模型调用 38 次（Agent 23 + 一次性 15） | token 输入 33,294（未命中） | 输出 34,510 | 缓存命中 460,416（93.3%） | $0.0156\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 6,001 / 输出 2,532 / 缓存 1,024） | 独立证伪 7 次（输入 6,393 / 输出 539 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\immich-app__immich@d38f1f5\\audit\\20261201_051201_330.json",
+  "token_usage": {
+    "input_tokens": 33294,
+    "output_tokens": 34510,
+    "cache_read_input_tokens": 460416
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 20900,
+      "output_tokens": 31439,
+      "cache_read_input_tokens": 459008
+    },
+    "coverage_repair": {
+      "input_tokens": 12394,
+      "output_tokens": 3071,
+      "cache_read_input_tokens": 1408
+    }
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "instance_id": "gofr-dev__gofr@c1a26ad",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "d0300073f685bb1154f7437f3172799d31bfddbe",
+  "head_commit": "c1a26ade6db7da96622c9bdca7674ef7094c122f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 126.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "pkg/gofr/http_server.go",
+      "line": 36,
+      "summary": "日志中间件被挪到 CORS 之后，OPTIONS 预检请求不再进访问日志",
+      "failure_scenario": "本次把 Logging/LoggingWithoutProbes 从中间件链第二位挪到最后一位，导致 CORS 排在日志之前。gorilla/mux 按注册顺序从外到内包裹中间件，先注册的 CORS 会先执行；它对 OPTIONS 请求直接写 200 并返回，不再调用 inner。结果是浏览器跨域预检请求从原来的“有访问日志”变成“完全没有日志”，排查 CORS 配置问题时看不到任何预检记录。这个顺序变化与本次“关闭探针日志”的目标无关，属于顺带引入的行为改变。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RELIABILITY-003"
+    },
+    {
+      "file": "pkg/gofr/http/middleware/logger.go",
+      "line": 111,
+      "summary": "关闭探针日志时，探针响应也丢掉了 X-Correlation-ID 响应头",
+      "failure_scenario": "跳过分支在校验 shouldLog 后直接 inner.ServeHTTP(w, r) 并 return，把整个 Logging 中间件都跳过了，不只跳过“写日志”这一步。原本在这段代码里设置的 X-Correlation-ID 响应头也随之不再写入，而全仓库只有这一处会设置该头。开启 LOG_DISABLE_PROBES 后，探针请求的响应就缺少用于串联链路的 trace id，用户按这个头去追请求时会对不上号；后续如果还有别的逻辑被加进这个中间件，也会同样被静默跳过。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.55,
+      "rule": "RELIABILITY-004"
+    },
+    {
+      "file": "pkg/gofr/http/middleware/config.go",
+      "line": 17,
+      "summary": "导出函数 GetConfigs 的返回类型被改掉，外部调用方升级后会编译失败",
+      "failure_scenario": "GetConfigs 是对外导出的函数，本次把返回值从 map[string]string 改成新结构体 MiddlewareConfig。仓库内唯一的生产调用方 factory.go 已同步改好，但以库形式使用 GoFr 的外部项目里若有代码调用 middleware.GetConfigs 并按下标取值，升级到这个版本后会直接编译失败。而下游真正需要的 CORS 中间件签名并没有变，这次签名变更并非必需。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "API-COMPAT-001"
+    },
+    {
+      "file": "pkg/gofr/http_server.go",
+      "line": 42,
+      "summary": "LOG_DISABLE_PROBES 只认小写 true，写成 TRUE 或 1 时静默失效",
+      "failure_scenario": "配置值通过 GetOrDefault 原样取出字符串，再用 == \"true\" 精确比较。环境变量写成 TRUE、True 或 1 都很常见；这些写法不会报错，只会让探针日志照旧输出，用户以为已经关掉却在日志里看到大量健康检查记录，很难定位原因。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "CONFIG-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\gofr-dev__gofr@c1a26ad.diff\n  caseId              gofr-dev__gofr@c1a26ad\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@c1a26ad\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 15 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 15/16 / 新候选 0 / no-issue 15 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 124.7s · 模型调用 15 次 · token 输入 22,364（未命中） · 输出 16,354 · 缓存命中 311,168（93.3%） · 工具 21 次（主会话 21 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0086\n[time] 阶段耗时 | 总墙钟 125.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.8%)\n[time] 阶段 | 六阶段审计 109.7s (87.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 15.1s (12.0%)\n[time] 审计明细 | P1 5.5s (5.0%) | P2 2.5s (2.3%) | P3 3.8s (3.5%) | P4 60.9s (55.6%) | P5 29.7s (27.1%) | P6 7.2s (6.5%)\n[usage] 任务总计 | 模型调用 21 次（Agent 15 + 一次性 6） | token 输入 30,739（未命中） | 输出 18,228 | 缓存命中 312,192（91.0%） | $0.0103\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 7,479 / 输出 1,778 / 缓存 1,024） | 独立证伪 1 次（输入 896 / 输出 96 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\gofr-dev__gofr@c1a26ad\\audit\\20261201_051506_257.json",
+  "token_usage": {
+    "input_tokens": 30739,
+    "output_tokens": 18228,
+    "cache_read_input_tokens": 312192
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 22364,
+      "output_tokens": 16354,
+      "cache_read_input_tokens": 311168
+    },
+    "coverage_repair": {
+      "input_tokens": 8375,
+      "output_tokens": 1874,
+      "cache_read_input_tokens": 1024
+    }
+  }
+}

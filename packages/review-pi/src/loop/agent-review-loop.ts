@@ -28,6 +28,7 @@ import { validateFinding } from "../finding/finding-schema.js";
 import { assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
 import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { piUsageToLlmUsage } from "../provider/usage-map.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { createDetachedUsageScope, type UsageScope } from "../observability/usage-ledger.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import type { GenericReviewLimits } from "../shared/config-limits.js";
@@ -1145,6 +1146,11 @@ export async function runAgentReviewLoop(
       phaseIndex === CANDIDATES_PHASE_INDEX
         ? '{"candidates":[<候选对象>]}'
         : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
+    const replyRepairExtras = thinkingExtrasFor(
+      "reply-repair",
+      model.id,
+      runtime.limits.thinking,
+    );
     const result = await completeOneShot({
       baseUrl: model.baseUrl,
       apiKey: inputs.apiKey,
@@ -1162,6 +1168,7 @@ ${raw}`,
       responseFormat: "json_object",
       purpose: "reply-repair",
       usageScope,
+      ...(replyRepairExtras !== undefined ? { wireExtras: replyRepairExtras } : {}),
       ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     });
     if (!result.ok) {

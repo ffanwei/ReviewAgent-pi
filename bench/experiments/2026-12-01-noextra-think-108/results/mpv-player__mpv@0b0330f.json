@@ -1,0 +1,65 @@
+{
+  "instance_id": "mpv-player__mpv@0b0330f",
+  "repo": "mpv-player/mpv",
+  "base_commit": "5ba7ee513751dd005379a06fb627303e6fe1b3dd",
+  "head_commit": "0b0330fa9d5d70c78f36e1010a3b826fa7046387",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 220.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "misc/language.c",
+      "line": 353,
+      "summary": "文件名同时带 sdh/hi/cc 和 forced 标签时，会把 sdh/hi 当成语言代码",
+      "failure_scenario": "标签检查受 `checked_tag` 限制只能做一次。对 `movie.en.hi.forced.srt`：先从右侧识别出 `forced` 并剥掉，然后继续循环，但这一轮已经不再做标签判断，于是 `hi` 被当成主语言子标签返回，函数返回的语言是 `hi`（`sdh` 文件名则返回 `sdh`），真正的 `en` 丢失。这样轨道的语言显示错误，`--slang` 匹配和外部字幕自动加载的语言优先级也拿到错误输入。改动前这类文件名返回空语言，不会给出错误的语言码。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "player/command.c",
+      "line": 6324,
+      "summary": "sub-reload 会把通过 flags 设置的 forced 标记清掉",
+      "failure_scenario": "`sub-add movie.srt flags=forced` 之后文件名里没有 `forced` 标签、也没有 lang，此时执行 `sub-reload`：6308 行先把旧的 `forced_track` 转成 `TRACK_FORCED` 传给 `mp_add_external_file`，新轨道拿到 forced=true；紧接着这里把 `&nt->forced_track` 交给 `mp_guess_lang_from_filename`，而该函数入口会无条件把 `*forced` 置为 false，文件名里又没有 `forced` 标签，于是刚设上的值被清零。结果是 reload 之后轨道悄悄变回非 forced，`track-list` 的 `forced` 属性和强制字幕的选择偏好一起失效。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "player/loadfile.c",
+      "line": 920,
+      "summary": "外部文件里容器自带的 forced 旗标被无条件覆盖为 false",
+      "failure_scenario": "`add_stream_track()` 已经把容器里的 forced 旗标搬进了 `t->forced_track`（`sh->forced_track` 由 demux_lavf 的 `AV_DISPOSITION_FORCED`、demux_mkv 的 forced 标记置位）。新增的这行用 flags 无条件覆盖它，而 `--sub-file=xxx.mks` 这类路径的 flags 是 0，于是容器里标了 forced 的外部字幕被当成非 forced。后果是它不再享受 `select_default_track` 里 `track->forced_track` 相关的强制字幕选择逻辑，只在命令行或文件名显式给出 forced 时才保留。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "CORRECTNESS-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mpv-player__mpv\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\mpv-player__mpv@0b0330f.diff\n  caseId              mpv-player__mpv@0b0330f\n  --issue             (未传)\n  --taskId            mpv-player__mpv@0b0330f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 8 / not-reached 7（no-signal=1 budget=6）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 8/9 / 新候选 0 / no-issue 8 / 预算跳过 6 / 验证拒绝 1\n✓ 完成 · 耗时 218.1s · 模型调用 17 次 · token 输入 35,848（未命中） · 输出 27,007 · 缓存命中 554,240（93.9%） · 工具 24 次（主会话 24 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0141\n[time] 阶段耗时 | 总墙钟 219.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.5%)\n[time] 阶段 | 六阶段审计 201.8s (92.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 16.4s (7.5%)\n[time] 审计明细 | P1 122.7s (60.8%) | P2 3.0s (1.5%) | P3 8.5s (4.2%) | P4 28.7s (14.2%) | P5 30.8s (15.3%) | P6 7.9s (3.9%)\n[usage] 任务总计 | 模型调用 26 次（Agent 17 + 一次性 9） | token 输入 45,165（未命中） | 输出 28,317 | 缓存命中 554,240（92.5%） | $0.0158\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 8,394 / 输出 1,237 / 缓存 0） | 独立证伪 1 次（输入 923 / 输出 73 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\mpv-player__mpv@0b0330f\\audit\\20261201_053200_254.json",
+  "token_usage": {
+    "input_tokens": 45165,
+    "output_tokens": 28317,
+    "cache_read_input_tokens": 554240
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 35848,
+      "output_tokens": 27007,
+      "cache_read_input_tokens": 554240
+    },
+    "coverage_repair": {
+      "input_tokens": 9317,
+      "output_tokens": 1310,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

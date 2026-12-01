@@ -1383,11 +1383,6 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       maxRequests: 8,
       maxChars: 24_000,
       maxHunksPerRequest: 12,
-      thinkingOff: {
-        deepseek: { thinking: { type: "disabled" } },
-        qwen: { chat_template_kwargs: { enable_thinking: false } },
-        glm: { thinking: { type: "disabled" } },
-      },
     });
     expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(false);
   });
@@ -1405,23 +1400,8 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       maxRequests: 2,
       maxChars: 5_000,
       maxHunksPerRequest: 3,
-      thinkingOff: DEFAULT_LIMITS.coverage.repair.thinkingOff,
     });
     expect(config.overridden).toContain("limits.coverage.repair");
-  });
-
-  test("thinkingOff 整体替换缺省映射（按键前缀 → 请求体字段）", () => {
-    const config = loadConfig({
-      configPath: writeConfig(
-        minimalConfig(
-          `,"limits":{"coverage":{"repair":{"thinkingOff":{"my-model":{"enable_thinking":false},"glm":{"thinking":{"type":"disabled"}}}}}}`,
-        ),
-      ),
-    }).config;
-    expect(config.limits.coverage.repair.thinkingOff).toEqual({
-      "my-model": { enable_thinking: false },
-      glm: { thinking: { type: "disabled" } },
-    });
   });
 
   test("thinkingOff 值必须是对象：fail fast", () => {
@@ -1449,5 +1429,75 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
         ),
       }),
     ).toThrow(/limits\.coverage\.repair\.maxHunksPerRequest/);
+  });
+});
+
+describe("loadConfig：limits.thinking（ADR-0131）", () => {
+  test("缺省：五类一次性调用全部关思考，off 映射与旧缺省同源", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.thinking.categories).toEqual({
+      "coverage-repair": "off",
+      "candidate-repair": "off",
+      "reply-repair": "off",
+      summary: "off",
+      "history-verdict": "off",
+    });
+    expect(config.limits.thinking.off).toEqual({
+      deepseek: { thinking: { type: "disabled" } },
+      qwen: { chat_template_kwargs: { enable_thinking: false } },
+      glm: { thinking: { type: "disabled" } },
+    });
+  });
+
+  test("类别与 off 映射可覆盖；off 整体替换缺省映射", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"thinking":{"categories":{"summary":"on","candidate-repair":"off"},"off":{"my-model":{"enable_thinking":false},"glm":{"thinking":{"type":"disabled"}}}}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.thinking.categories).toMatchObject({
+      summary: "on",
+      "candidate-repair": "off",
+      "coverage-repair": "off",
+    });
+    expect(config.limits.thinking.off).toEqual({
+      "my-model": { enable_thinking: false },
+      glm: { thinking: { type: "disabled" } },
+    });
+    expect(config.overridden).toContain("limits.thinking.categories");
+    expect(config.overridden).toContain("limits.thinking.off");
+  });
+
+  test("旧键 limits.coverage.repair.thinkingOff 作为回退并给迁移警告", () => {
+    const loaded = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"coverage":{"repair":{"thinkingOff":{"my-model":{"enable_thinking":false}}}}}`,
+        ),
+      ),
+    });
+    expect(loaded.config.limits.thinking.off).toEqual({
+      "my-model": { enable_thinking: false },
+    });
+    expect(loaded.warnings.join("\n")).toContain("thinkingOff 已废弃");
+  });
+
+  test("非法类别 / 非对象 off：fail fast", () => {
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"thinking":{"categories":{"summary":"maybe"}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.thinking\.categories\.summary/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"thinking":{"off":{"glm":true}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.thinking\.off\.glm/);
   });
 });

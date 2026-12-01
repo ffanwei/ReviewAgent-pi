@@ -1,0 +1,85 @@
+{
+  "instance_id": "langflow-ai__langflow@bcfe6f9",
+  "repo": "langflow-ai/langflow",
+  "base_commit": "5bcf4d001f1174ed9e63b7115f10e5dbe1bcca9f",
+  "head_commit": "bcfe6f9ded091cd360b3212b6e9f5a58cbcdac5e",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 248.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 160,
+      "summary": "match-case 顺序让 numpy 分支永远走不到，numpy 数值会被转成字符串",
+      "failure_scenario": "_serialize_dispatcher 里的 `case object() if not isinstance(obj, type)` 会先匹配所有「非类的实例」，包括 np.int64、np.bool_、np.complex64 这类既不是 Python 原生类型、也不是 BaseModel/dict/list 的对象。它排在最后一个 `case _`（numpy 处理，第 168-182 行）之前，所以那段 numpy 代码永远不会执行：serialize(np.int64(42)) 返回字符串 \"42\"，serialize(np.bool_(True)) 返回 \"True\"。本 MR 新增的测试断言这些结果是 int/bool/complex，会直接失败；如果合入，组件输出里的 numpy 数值在 /build 响应、构建记录和 trace 里会从数字悄悄变成字符串。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-DISPATCH-001"
+    },
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 183,
+      "summary": "兜底的 return obj 让类（type）对象被原样返回，序列化结果不是字符串",
+      "failure_scenario": "`case _` 在没有任何分支命中时直接 `return obj`（第 183 行），而 serialize() 拿到非 None 结果就立刻返回（第 209-210 行）。于是 serialize() 里处理类对象、model_dump()、dict() 的兜底逻辑（第 213-229 行）永远执行不到：serialize(int)、serialize(某个 Pydantic 模型类) 返回的是类本身而不是字符串，被删掉的 serialize_field 对这类对象会返回 str(value)。后果一是新增测试 test_class_serialization、test_builtin_type_serialization、test_pydantic_class_serialization 断言不成立；二是数据里一旦带类对象（组件输出、构建记录），最终写响应或写库做 JSON 序列化时会因为拿到的不是可序列化值而报错。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "CORRECTNESS-DISPATCH-002"
+    },
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 112,
+      "summary": "DataFrame/Series 的单元格没有走 serialize，numpy 等类型原样留在结果里",
+      "failure_scenario": "_serialize_dataframe 和 _serialize_series 只用 _truncate_value 裁长度（第 99-121 行），没有再对单元格调用 serialize。pandas 整数列取出来是 np.int64，时间列是 Timestamp，Decimal 和嵌套 dict 也都保持原样，于是结果里混着非 JSON 原生类型，后续用 pydantic/orjson 写响应或入库时可能出现无法序列化的类型错误；另外单元格里的长字符串是被静默切掉的，没有 \"...\" 标记，上层看不出内容被截断。新增测试 test_series_serialization 断言每个值是 int，也会因为 np.int64 而失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.68,
+      "rule": "CORRECTNESS-PANDAS-001"
+    },
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 26,
+      "summary": "bytes 按字节数截断，和字符串截断口径不一致，新测试也对不上",
+      "failure_scenario": "_serialize_bytes 用 `len(obj) > max_length` 判断、`obj[:max_length]` 截断，限制的是字节数；_serialize_str 限制的是字符数。同一段文字以 bytes 传入时口径不同，比如中文每个字符占 3 字节，max_length=20000 实际只留下约 6667 个字符，比字符串路径短很多。同时本 MR 新增的 test_bytes_serialization 用解码后的字符数算期望值，遇到非法字节或多字节 UTF-8 输入时实现和断言必然不一致，测试会红。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.63,
+      "rule": "CORRECTNESS-BYTES-001"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/utils.py",
+      "line": 163,
+      "summary": "构建记录落库前现在会被静默截断，历史里的输出会丢内容",
+      "failure_scenario": "log_vertex_build 改成把 serialize(data) 直接写进 VertexBuildBase（第 163、165 行），而 serialize 默认带 max_length=20000、max_items=1000。改动前用的 serialize_field 完全不截断，所以构建历史的 data/artifacts 是完整的；现在超过 20000 字符的文本、超过 1000 条的列表会被永久裁掉，列表还会被追加一个 \"... [truncated N items]\" 的字符串元素，按 dict 列表读取该字段的调用方会踩类型错误。同样的默认截断也被带进了 graph/schema.py 的 ResultData.serialize_results、services/tracing/schema.py 的 Log.serialize_message 和 vertex_types.py 的 dict_to_codeblock，这些位置之前都不截断。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "BEHAVIOR-TRUNCATION-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\langflow-ai__langflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\langflow-ai__langflow@bcfe6f9.diff\n  caseId              langflow-ai__langflow@bcfe6f9\n  --issue             (未传)\n  --taskId            langflow-ai__langflow@bcfe6f9\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 6 / not-reached 33（no-signal=2 budget=31）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 6/8 / 新候选 0 / no-issue 6 / 预算跳过 31 / 验证拒绝 5\n✓ 完成 · 耗时 246.2s · 模型调用 14 次 · token 输入 39,490（未命中） · 输出 33,430 · 缓存命中 494,336（92.6%） · 工具 19 次（主会话 19 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0163\n[time] 阶段耗时 | 总墙钟 247.4s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.4%)\n[time] 阶段 | 六阶段审计 221.0s (89.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 25.4s (10.3%)\n[time] 审计明细 | P1 19.3s (8.7%) | P2 2.7s (1.2%) | P3 5.3s (2.4%) | P4 168.2s (76.1%) | P5 13.1s (5.9%) | P6 12.3s (5.6%)\n[usage] 任务总计 | 模型调用 24 次（Agent 14 + 一次性 10） | token 输入 55,562（未命中） | 输出 36,149 | 缓存命中 495,232（89.9%） | $0.0193\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 9,622 / 输出 2,332 / 缓存 512） | 独立证伪 2 次（输入 6,450 / 输出 387 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\langflow-ai__langflow@bcfe6f9\\audit\\20261201_051014_056.json",
+  "token_usage": {
+    "input_tokens": 55562,
+    "output_tokens": 36149,
+    "cache_read_input_tokens": 495232
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 39490,
+      "output_tokens": 33430,
+      "cache_read_input_tokens": 494336
+    },
+    "coverage_repair": {
+      "input_tokens": 16072,
+      "output_tokens": 2719,
+      "cache_read_input_tokens": 896
+    }
+  }
+}

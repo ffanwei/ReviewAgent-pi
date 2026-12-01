@@ -1,0 +1,75 @@
+{
+  "instance_id": "langflow-ai__langflow@bcfe6f9",
+  "repo": "langflow-ai/langflow",
+  "base_commit": "5bcf4d001f1174ed9e63b7115f10e5dbe1bcca9f",
+  "head_commit": "bcfe6f9ded091cd360b3212b6e9f5a58cbcdac5e",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 146.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 130,
+      "summary": "字符串截断彻底失效，超长文本不再被截断",
+      "failure_scenario": "_serialize_dispatcher 在进入 match 之前先调用 _serialize_primitive，而 _serialize_primitive 把 str 当作基础类型原样返回；第 130 行的 `if primitive is not None: return primitive` 因此对任何非空字符串直接短路返回，真正做截断的 _serialize_str（第 17-21 行）永远执行不到。结果是 max_length 对字符串完全无效：ResultDataResponse 的 results/outputs/logs/message/artifacts 不再按 MAX_TEXT_LENGTH 截断，几十万字符的输出会原样进入接口响应，前端渲染与传输开销显著变大，而这正是本次重构要保留的行为。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.92,
+      "rule": "SERIALIZATION-001"
+    },
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 160,
+      "summary": "泛对象分支排在前面，numpy 数值被转成字符串而不是数字",
+      "failure_scenario": "`case object() if not isinstance(obj, type)` 会匹配任何非类实例，因此 np.int64、np.float64、np.bool_、Enum 成员都会在这里被 _serialize_instance 处理成 str(obj)。排在其后的 Enum 分支（162-163 行）和 case _ 里的 numpy 分支（170-182 行）永远执行不到。结果 numpy 数值在序列化后变成 \"42\" 这样的字符串而非 42，接口返回的字段类型发生变化，前端做数值比较或画图时会出错，同时新加的 numpy 单测（断言 isinstance(result, int)）会失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.83,
+      "rule": "SERIALIZATION-002"
+    },
+    {
+      "file": "src/backend/base/langflow/serialization/serialization.py",
+      "line": 183,
+      "summary": "分发器兜底返回原对象，类对象不再转成字符串，JSON 序列化会报错",
+      "failure_scenario": "_serialize_dispatcher 的 case _ 末尾无条件 `return obj`，对类对象（type）返回的是类本身而不是 None；serialize 第 209-210 行「非 None 即返回」直接生效，后面 213-233 行的类对象 str()/repr()、type alias、model_dump/dict、to_str 回退全部成了死代码。失败场景：把类对象放进结果后，dict_to_codeblock 里的 json.dumps 会抛 TypeError（Object of type type is not JSON serializable），写入 JSON 字段也会失败；旧的 serialize_field 对这类值返回 str(value)，不会出问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "SERIALIZATION-003"
+    },
+    {
+      "file": "src/backend/tests/unit/serialization/test_serialization.py",
+      "line": 104,
+      "summary": "test_list_truncation 中 `in` 对 list 做成员比较，截断断言几乎恒为假",
+      "failure_scenario": "`assert f\"... [truncated {len(lst) - MAX_ITEMS_LENGTH} items]\" in result` 里 result 是列表（上一行断言 `len(result) == MAX_ITEMS_LENGTH + 1`），`in` 在 list 上是逐元素相等比较，会把整段提示字符串与列表元素比较，几乎永远不成立。该断言无法验证截断提示，反而会误报失败或掩盖实际截断格式问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "测试断言类型与被断言对象类型不匹配，导致断言无效"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\langflow-ai__langflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\langflow-ai__langflow@bcfe6f9.diff\n  caseId              langflow-ai__langflow@bcfe6f9\n  --issue             (未传)\n  --taskId            langflow-ai__langflow@bcfe6f9\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 5 / not-reached 34（no-signal=2 budget=32）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 6/8 / 新候选 1 / no-issue 5 / 预算跳过 32 / 验证拒绝 2\n✓ 完成 · 耗时 143.8s · 模型调用 11 次 · token 输入 13,007（未命中） · 输出 17,382 · 缓存命中 313,344（96.0%） · 工具 11 次（主会话 11 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0076\n[time] 阶段耗时 | 总墙钟 145.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.5%)\n[time] 阶段 | 六阶段审计 125.4s (86.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 18.8s (13.0%)\n[time] 审计明细 | P1 20.4s (16.3%) | P2 4.2s (3.3%) | P3 5.1s (4.1%) | P4 44.7s (35.7%) | P5 41.5s (33.1%) | P6 9.3s (7.5%)\n[usage] 任务总计 | 模型调用 23 次（Agent 11 + 一次性 12） | token 输入 15,444（未命中） | 输出 18,962 | 缓存命中 327,552（95.5%） | $0.0084\n[usage] 一次性明细 | 解析修复 1 次（输入 1,746 / 输出 1,651 / 缓存 0） | 覆盖补漏 8 次（输入 406 / 输出 1,393 / 缓存 9,728） | 独立证伪 3 次（输入 2,031 / 输出 187 / 缓存 4,480）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\langflow-ai__langflow@bcfe6f9\\audit\\20261201_061232_677.json",
+  "token_usage": {
+    "input_tokens": 15444,
+    "output_tokens": 18962,
+    "cache_read_input_tokens": 327552
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 13007,
+      "output_tokens": 17382,
+      "cache_read_input_tokens": 313344
+    },
+    "coverage_repair": {
+      "input_tokens": 2437,
+      "output_tokens": 1580,
+      "cache_read_input_tokens": 14208
+    }
+  }
+}

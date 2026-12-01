@@ -1,0 +1,55 @@
+{
+  "instance_id": "electron__electron@6084595",
+  "repo": "electron/electron",
+  "base_commit": "a42afaa8665b6d1b3a344918c60853184a97060e",
+  "head_commit": "6084595c5608226e961d251bfb5ec138de8022ca",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 255.1,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "shell/browser/api/electron_api_session.cc",
+      "line": 308,
+      "summary": "operation 先发起清理请求、后登记进 operations_，回调先到达时不会被移除",
+      "failure_scenario": "StartOperation 先把请求发出去（operation->Start），之后才把 operation 放进 task->operations_。而 OnOperationFinished 依靠指针在 operations_ 里查找并 erase 掉完成的 operation。如果回调在登记之前到达（例如 RemoveWithFilterAndReply 同步完成，或今后实现变化导致重入），erase 会找不到目标而静默失效：这个 operation 会一直留在 operations_ 中，并且仍然注册在 BrowsingDataRemover 的 observer 列表上。之后任意一次清理完成通知都会再次回调它，使 operations_running_ 被多减一次（debug 下 DCHECK_GT 直接崩，release 下计数变负），或在还有 operation 未完成时就把 promise resolve 掉。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "LIFECYCLE-ORDER-001"
+    },
+    {
+      "file": "shell/browser/api/electron_api_session.cc",
+      "line": 273,
+      "summary": "Start() 又收一个 remover 参数，可能与构造函数里注册观察的 remover 不是同一个",
+      "failure_scenario": "ClearDataOperation 的构造函数用传入的 remover 做了 observation_.Observe(remover)，而新增的 Start() 又单独接收一个 remover 用于发起 RemoveWithFilterAndReply。两个 remover 靠调用方自觉保持一致，一旦传成不同的对象，观察注册在 A 上、请求却发给 B，B 完成时不会回调这个 observer：promise 永远不会 resolve，operation 会一直留在 operations_ 里直到任务被销毁，调用方的 clearData 卡住。目前唯一调用点传的是同一个 remover，所以还不会出错，但这个隐式前提没有任何保护。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.55,
+      "rule": "MAINTAINABILITY-API-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\electron__electron\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\electron__electron@6084595.diff\n  caseId              electron__electron@6084595\n  --issue             (未传)\n  --taskId            electron__electron@6084595\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 2 / not-reached 3（no-signal=3）\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 2/5 / 新候选 0 / no-issue 2 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 252.9s · 模型调用 14 次 · token 输入 14,300（未命中） · 输出 31,692 · 缓存命中 272,128（95.0%） · 工具 14 次（主会话 14 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0116\n[time] 阶段耗时 | 总墙钟 254.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.4%)\n[time] 阶段 | 六阶段审计 244.3s (96.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 8.7s (3.4%)\n[time] 审计明细 | P1 9.3s (3.8%) | P2 2.7s (1.1%) | P3 3.9s (1.6%) | P4 201.5s (82.5%) | P5 22.4s (9.2%) | P6 4.6s (1.9%)\n[usage] 任务总计 | 模型调用 16 次（Agent 14 + 一次性 2） | token 输入 17,826（未命中） | 输出 32,673 | 缓存命中 272,128（93.9%） | $0.0124\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 1,587 / 输出 845 / 缓存 0） | 独立证伪 1 次（输入 1,939 / 输出 136 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\electron__electron@6084595\\audit\\20261201_053423_035.json",
+  "token_usage": {
+    "input_tokens": 17826,
+    "output_tokens": 32673,
+    "cache_read_input_tokens": 272128
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 14300,
+      "output_tokens": 31692,
+      "cache_read_input_tokens": 272128
+    },
+    "coverage_repair": {
+      "input_tokens": 3526,
+      "output_tokens": 981,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

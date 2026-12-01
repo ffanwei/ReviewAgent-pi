@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0129）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0131）。
 
 ## 记录纪律
 
@@ -132,6 +132,8 @@
 | [ADR-0127](0127-plain-language-review-tips.md) | `tips.review` / `tips.suggestion` 统一用简单直白的中文：先讲问题与后果，短句、不堆术语；只改提示口径，不改 schema 与过滤链 |
 | [ADR-0128](0128-generic-review-suppress-p2-p3.md) | `limits.genericReview.suppress` 缺省由 P3 扩到 **P2/P3**（三类软类别），P0/P1 永不抑制；仍只影响中文 tips 与 MCP 上报 |
 | [ADR-0129](0129-repo-current-tips-per-batch.md) | 仓检视 `fullRepoFilerCurrentTips` 改为按批次上报本批新增失效（服务端按 tipsId 累积），收尾只补发未上报项 |
+| [ADR-0130](0130-smoke-streaming-and-thinking-probe.md) | `smoke` 增加流式探针（只支持非流式的网关直接失败）与 thinking-off 字段实测探针；verified 时自动回写配置（保注释） |
+| [ADR-0131](0131-thinking-categories.md) | 新增 `limits.thinking.categories` 按调用类别控制思考；五类一次性调用缺省关（补漏/验证、候选修复、回复修复、总结、历史裁决） |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

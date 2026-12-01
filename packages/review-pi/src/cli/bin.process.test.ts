@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { parse as parseJsonc } from "jsonc-parser";
 
 import { checkRuntimeArtifacts } from "../../bin/lib/cli-runtime.js";
 import { sseBody, type FakeReply } from "../provider/fake-fetch.js";
+import { THINKING_PROBE_PROMPTS } from "../provider/gateway-probe.js";
 import { REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { REVIEW_PI_VERSION } from "../shared/version.js";
 import { KERNEL_PACKAGES } from "./version-command.js";
@@ -117,6 +119,11 @@ function startLoopbackStub(
     readonly missingModels?: readonly string[];
     /** 模型探针（max_tokens:1 的非流式请求）对这些 model 返回 429 */
     readonly probeRateLimitedModels?: readonly string[];
+    /** smoke thinking 探针：基线是否带推理；thinking.type=disabled 是否真的关掉 */
+    readonly smokeThinking?: {
+      readonly reasoning: boolean;
+      readonly disableOnThinkingField?: boolean;
+    };
   } = {},
 ): Promise<LoopbackStub> {
   const queue = [...replies];
@@ -156,8 +163,37 @@ function startLoopbackStub(
           return;
         }
         const wantsStream = (body as { stream?: unknown } | undefined)?.stream === true;
+        const prompt = (body as { messages?: { content?: unknown }[] } | undefined)?.messages?.[0]?.content;
         if (!wantsStream) {
           const maxTokens = (body as { max_tokens?: unknown } | undefined)?.max_tokens;
+          // smoke 的 thinking 探针：固定问题；按选项决定基线是否带推理、
+          // thinking.type=disabled 是否真的让它消失。
+          if (typeof prompt === "string" && THINKING_PROBE_PROMPTS.includes(prompt)) {
+            const disabled =
+              options.smokeThinking?.disableOnThinkingField === true &&
+              JSON.stringify((body as { thinking?: unknown } | undefined)?.thinking) ===
+                JSON.stringify({ type: "disabled" });
+            const reasoning = options.smokeThinking?.reasoning === true && !disabled;
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({
+                model: modelId ?? REVIEW_MODEL_ID,
+                choices: [
+                  {
+                    index: 0,
+                    message: {
+                      role: "assistant",
+                      content: "323",
+                      ...(reasoning ? { reasoning_content: "17 × 19 = 323" } : {}),
+                    },
+                    finish_reason: "stop",
+                  },
+                ],
+                usage: { prompt_tokens: 8, completion_tokens: 4 },
+              }),
+            );
+            return;
+          }
           // 非流式两类：smoke 模型探针（max_tokens:1 的 ping）回显；其余是一次性
           // 模型调用（ADR-0045 报文 / 总结生成）——依序消费脚本回复，回 JSON。
           if (maxTokens === 1) {
@@ -192,6 +228,19 @@ function startLoopbackStub(
               ],
               usage: { prompt_tokens: 1, completion_tokens: 1 },
             }),
+          );
+          return;
+        }
+        // smoke 的流式探针：固定 ping，回一帧 SSE 后结束（不消费脚本回复）。
+        if (prompt === "ping") {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-smoke",
+              object: "chat.completion.chunk",
+              model: modelId ?? REVIEW_MODEL_ID,
+              choices: [{ index: 0, delta: { content: "pong" }, finish_reason: null }],
+            })}\n\ndata: [DONE]\n\n`,
           );
           return;
         }
@@ -1559,19 +1608,21 @@ test("运行失败：--repo 指向文件（非目录）→ exit 1 + 错误人话
 
 // ---- smoke 命令面 ----
 
-test("smoke 子命令：双探针通过 → exit 0 + stdout 人话报告；哨兵只进 Authorization 头", async () => {
+test("smoke 子命令：四探针通过 → exit 0 + stdout 人话报告；哨兵只进 Authorization 头", async () => {
   const stub = await startLoopbackStub([]);
   try {
     const run = await runBin(["smoke"], stubEnv(stub.baseUrl));
 
     expect(run.status).toBe(0);
-    // 人话报告（stdout）：OK 结论 + 双探针行
+    // 人话报告（stdout）：OK 结论 + 四探针行
     expect(run.stdout).toContain(`smoke probes at ${stub.baseUrl} (model ${REVIEW_MODEL_ID}): OK`);
-    expect(run.stdout).toContain("[1/2] gateway health:");
-    expect(run.stdout).toContain("[2/2] model reachability:");
-    // 双探针各一请求，均带哨兵 Authorization 头
+    expect(run.stdout).toContain("[1/4] gateway health:");
+    expect(run.stdout).toContain("[2/4] model reachability (non-stream):");
+    expect(run.stdout).toContain("[3/4] streaming:");
+    expect(run.stdout).toContain("[4/4] thinking-off:");
+    // 健康 + 非流式 + 流式 + thinking 两级基线各一请求，均带哨兵 Authorization 头
     const requests = stub.requests();
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(5);
     for (const request of requests) {
       expect(request.authorization).toBe(`Bearer ${SENTINEL_KEY}`);
     }
@@ -1589,6 +1640,43 @@ test("smoke 子命令：网关不可达 → exit 1 + 人话诊断（健康探针
   expect(run.stdout).toContain("FAILED");
   expect(run.stdout).toContain("gateway unreachable at http://127.0.0.1:9/v1");
   expect(run.stdout).toContain("skipped: the gateway is unreachable");
+});
+
+test("smoke：thinking 探针实测可关 → 自动回写 thinkingOff 并保留配置注释", async () => {
+  const stub = await startLoopbackStub([], {
+    smokeThinking: { reasoning: true, disableOnThinkingField: true },
+  });
+  try {
+    const dir = makeTempDir("review-pi-smoke-thinking-");
+    const configPath = path.join(dir, "PiAgent.jsonc");
+    const configText = `{
+  // 人工注释必须保留
+  "version": 1,
+  "reviewer": { "apiKey": "${SENTINEL_KEY}", "baseUrl": "${stub.baseUrl}" }
+}
+`;
+    const run = await runBin(["smoke", "--model", "deepseek-v4-flash"], {
+      configPath,
+      configText,
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain('thinking-off verified with "thinking.type=disabled"');
+    expect(run.stdout).toContain(
+      "thinking-off config: wrote limits.thinking.off.deepseek",
+    );
+    const text = readFileSync(configPath, "utf8");
+    expect(text).toContain("// 人工注释必须保留");
+    const parsed = parseJsonc(text, [], { allowTrailingComma: true }) as {
+      limits?: { thinking?: { off?: Record<string, unknown> } };
+    };
+    expect(parsed.limits?.thinking?.off).toEqual({
+      deepseek: { thinking: { type: "disabled" } },
+    });
+    expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
+  } finally {
+    await stub.close();
+  }
 });
 
 // ---- 规则 Skill 目录形态（ADR-0018：--rule-skill） ----
@@ -3463,9 +3551,10 @@ test(
       expect(run.status).toBe(0);
       const probed = stub
         .requests()
-        .filter(
-          (record) => (record.body as { max_tokens?: unknown } | undefined)?.max_tokens === 1,
-        )
+        .filter((record) => {
+          const body = record.body as { max_tokens?: unknown; stream?: unknown } | undefined;
+          return body?.max_tokens === 1 && body.stream !== true;
+        })
         .map((record) => (record.body as { model?: unknown } | undefined)?.model);
       expect(probed).toEqual(["probe-model"]);
     } finally {

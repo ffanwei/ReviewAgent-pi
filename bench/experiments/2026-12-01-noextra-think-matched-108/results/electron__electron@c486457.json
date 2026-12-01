@@ -1,0 +1,65 @@
+{
+  "instance_id": "electron__electron@c486457",
+  "repo": "electron/electron",
+  "base_commit": "9f8a629126a31224f6b1aa90d650cdc61f7568f2",
+  "head_commit": "c4864570586f4c2f019797d3b0a9c4c76e93396b",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 200.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "shell/common/gin_helper/persistent_dictionary.h",
+      "line": 47,
+      "summary": "新增的 ValueOrDefault 用了 std::string_view，但头文件没有包含 <string_view>",
+      "failure_scenario": "PersistentDictionary 新增的模板方法签名里用到了 std::string_view，但这个头文件只包含了 base/memory/raw_ptr.h、gin/converter.h 和几个 v8 头，没有直接包含 <string_view>，能编译完全依赖 gin/converter.h 顺带把 <string_view> 带进来。一旦上游 gin 调整自己的 include，或者有人按 Chromium 的 IWYU 规则整理包含列表，这个头文件就会在编译期报 std::string_view 未定义；同目录的 dictionary.h 在新增同款方法时是显式包含 <string_view> 的。",
+      "severity": "P3",
+      "category": "可移植",
+      "confidence": 0.45,
+      "rule": "PORTABILITY-HEADER-IWYU"
+    },
+    {
+      "file": "shell/common/gin_helper/persistent_dictionary.h",
+      "line": 46,
+      "summary": "ValueOrDefault 在两个类里各写一份，改一处容易漏改另一处",
+      "failure_scenario": "这次在 PersistentDictionary 里新增的 ValueOrDefault 与 gin_helper::Dictionary 里已有的同名方法逐字相同。现在同一段「构造 T{}、Get 失败就用默认值」的逻辑有两份副本，将来要修这个方法（例如区分「键不存在」和「键存在但类型不对」）时很可能只改其中一个，导致 TouchBar 走的 PersistentDictionary 与其它 API 走的 Dictionary 行为不一致。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "MAINTAINABILITY-DUPLICATION"
+    },
+    {
+      "file": "shell/common/gin_converters/blink_converter.cc",
+      "line": 408,
+      "summary": "canScroll 处理逻辑变化：非 -key 值不再分支",
+      "failure_scenario": "原代码通过 dict.Get(\"canScroll\", &can_scroll) 的返回值判断键是否存在，只有在键存在且值为 false 时才进入分支；而 not found 返回 false 使原逻辑不会走分支。新代码用 ValueOrDefault(\"canScroll\", true) 直接取值，cosmetic numeric 0 情况，会在 key 存在但类型错误或值不是 bool 时行为不同，例如 'canScroll' 为 null/其他类型时行为可能变化。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "键存在性判断被替换为默认值取值，需确认所有输入类型下语义等价"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\electron__electron\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\electron__electron@c486457.diff\n  caseId              electron__electron@c486457\n  --issue             (未传)\n  --taskId            electron__electron@c486457\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 20 / not-reached 0\nreview-pi: 覆盖补漏 请求 7（失败 0）/ 覆盖 hunk 21/21 / 新候选 1 / no-issue 20 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 198.1s · 模型调用 14 次 · token 输入 19,953（未命中） · 输出 27,341 · 缓存命中 371,200（94.9%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0115\n[time] 阶段耗时 | 总墙钟 199.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.4%)\n[time] 阶段 | 六阶段审计 179.7s (90.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 18.6s (9.3%)\n[time] 审计明细 | P1 35.5s (19.7%) | P2 3.0s (1.7%) | P3 16.9s (9.4%) | P4 95.2s (53.0%) | P5 23.1s (12.9%) | P6 5.9s (3.3%)\n[usage] 任务总计 | 模型调用 22 次（Agent 14 + 一次性 8） | token 输入 21,637（未命中） | 输出 29,512 | 缓存命中 380,416（94.6%） | $0.0124\n[usage] 一次性明细 | 覆盖补漏 7 次（输入 464 / 输出 2,073 / 缓存 9,216） | 独立证伪 1 次（输入 1,220 / 输出 98 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\electron__electron@c486457\\audit\\20261201_064053_998.json",
+  "token_usage": {
+    "input_tokens": 21637,
+    "output_tokens": 29512,
+    "cache_read_input_tokens": 380416
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 19953,
+      "output_tokens": 27341,
+      "cache_read_input_tokens": 371200
+    },
+    "coverage_repair": {
+      "input_tokens": 1684,
+      "output_tokens": 2171,
+      "cache_read_input_tokens": 9216
+    }
+  }
+}

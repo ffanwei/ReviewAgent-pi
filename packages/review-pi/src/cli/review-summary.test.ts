@@ -114,6 +114,22 @@ function modelReply(
   );
 }
 
+test("runtime.wireExtras 进入请求体（summary 类别关思考，ADR-0131）", async () => {
+  const bodies: string[] = [];
+  const fetch: FetchFunction = async (_input, init) => {
+    bodies.push(String(init?.body ?? ""));
+    return modelReply(validSummary());
+  };
+  await buildReviewSummary({
+    tips: TIPS,
+    findings: [finding("src/Foo.java", "P1")],
+    runtime: { ...RUNTIME, wireExtras: { thinking: { type: "disabled" } } },
+    fetch,
+  });
+  const body = JSON.parse(bodies[0] ?? "{}") as { thinking?: unknown };
+  expect(body.thinking).toEqual({ type: "disabled" });
+});
+
 test("模型路径：Markdown 直传；请求 user 消息含 tips 与结构化摘要", async () => {
   const bodies: string[] = [];
   const fetch: FetchFunction = async (_input, init) => {

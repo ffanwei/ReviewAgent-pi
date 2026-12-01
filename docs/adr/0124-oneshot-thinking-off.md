@@ -1,5 +1,10 @@
 # 0124. 核外一次性调用按模型关闭思维链 + 补漏/验证不翻倍重发
 
+> **后续修订（[ADR-0131](0131-thinking-categories.md)，2026-12-01）**：配置键
+> `limits.coverage.repair.thinkingOff` 迁移为 `limits.thinking.off`，并新增
+> `limits.thinking.categories` 按调用类别控制；旧键保留为读取回退。下文按当时
+> 形态记录，不改写。
+
 **状态**：已接受（2026-11-30）
 **关联**：[ADR-0043](0043-optional-coverage-repair.md)（独立补漏请求）、[ADR-0123](0123-coverage-repair-12-hunks-per-request.md)（单请求 12 hunk）
 **范围**：只改核外一次性调用（coverage repair 生成 + 独立验证）；主检视回合仍走 pi-ai 锁档（thinking on / reasoning high），不受影响。

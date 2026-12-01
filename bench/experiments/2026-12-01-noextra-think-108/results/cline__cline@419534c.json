@@ -1,0 +1,75 @@
+{
+  "instance_id": "cline__cline@419534c",
+  "repo": "cline/cline",
+  "base_commit": "a1bf1f95a30ca95581d9811488636aec42dd2f80",
+  "head_commit": "419534ccd4241fc11827741eb0d76ba0c9d21277",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 96.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1322,
+      "summary": "后台 commit() 没有 catch，提交失败会变成未捕获的 Promise 拒绝",
+      "failure_scenario": "checkpointTracker.commit() 在失败时会在内部 catch 后重新 throw（CheckpointTracker.ts:190-196 抛 \"Failed to create checkpoint: ...\"），而新代码只挂了 .then(...)，既没 await 也没 .catch。提交失败（磁盘满、shadow git 不可用、git 命令失败）时这个拒绝没人处理，产生 unhandled promise rejection：Extension Host 日志刷错误，Node 环境下还可能触发进程级未处理拒绝回调；同时检查点静默丢失，用户完全不知道。回调里 await updateClineMessage 抛错时也一样无人处理。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1324,
+      "summary": "commit 回调里重新找“最后一条 checkpoint_created”，并发时会把 hash 写到别的消息上",
+      "failure_scenario": "hash 是在 commit 完成之后才通过 findLastIndex 重新定位消息的，而 saveCheckpoint 现在已经立刻返回，任务会继续往下跑。如果第一次 commit 还在后台执行时又产生了一条新的 checkpoint_created（后续工具步骤会再次调用 saveCheckpoint），回调拿到的是“当前最后一条”，于是第一次的 commitHash 被写到第二个检查点消息上；而第一条检查点消息永远没有 hash。两次 commit 完成顺序颠倒时，第二条消息上的 hash 还会被旧 commit 的 hash 覆盖，后续“恢复检查点 / 查看变更”就会指向错误的快照。改动前 await 保证了每次都是给自己那条消息回填 hash。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.66,
+      "rule": "CONCURRENCY-002"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1321,
+      "summary": "提交结果还没出来就先报“检查点已创建”，失败时留下一个点不动、也恢复不了的检查点",
+      "failure_scenario": "checkpoint_created 消息原本只在 commitHash 非空时才发出，现在无条件先发。如果后台 commit 失败或返回空字符串（commit() 里 result.commit 为空时 hashes 为 \"\"），这条消息会永远没有 lastCheckpointHash，而 webview 对 checkpoint_created 一律渲染 CheckmarkControl（ChatRow.tsx:1012-1020），不检查 hash。用户看到检查点并点击恢复/查看变更时，presentMultifileDiff 只在 index.ts:566-571 打个 console.error 就 relinquish，界面上没有任何提示，功能像“卡住了”。失败分支也没有任何用户可见的错误。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "STATE-003"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1318,
+      "summary": "后台提交会抓到检查点之后的文件改动，hash 与实际代码状态对不上",
+      "failure_scenario": "checkpoint 的 git 提交现在在后台执行，而它是在真实工作区上做快照：shadow git 的 core.worktree 被设成工作区 cwd（CheckpointGitOperations.ts:84），commit 内部用 git add [\".\"] 暂存当前文件（CheckpointGitOperations.ts:201）。saveCheckpoint 不再等待提交完成，任务会立刻继续并执行下一个工具（写文件、改代码），这些改动可能正好落在后台 git add 的时间窗口里（改动本身就是为了应对“大仓库提交要好几秒”）。结果是这条 checkpoint_created 消息上的 hash 指向了“检查点之后”的代码状态，恢复或查看变更时内容和对话记录对不上，甚至把后续改动当成检查点内容回滚掉。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CONCURRENCY-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\cline__cline\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\cline__cline@419534c.diff\n  caseId              cline__cline@419534c\n  --issue             (未传)\n  --taskId            cline__cline@419534c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 0 / not-reached 0\nreview-pi: 覆盖补漏 请求 0（失败 0）/ 覆盖 hunk 0/0 / 新候选 0 / no-issue 0 / 预算跳过 0\n✓ 完成 · 耗时 93.7s · 模型调用 17 次 · token 输入 15,279（未命中） · 输出 11,300 · 缓存命中 201,088（92.9%） · 工具 19 次（主会话 19 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0059\n[time] 阶段耗时 | 总墙钟 94.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.9%)\n[time] 阶段 | 六阶段审计 93.6s (98.9%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 0.1s (0.1%)\n[time] 审计明细 | P1 3.4s (3.6%) | P2 2.1s (2.3%) | P3 5.6s (6.0%) | P4 48.1s (51.3%) | P5 28.5s (30.4%) | P6 6.0s (6.4%)\n[usage] 任务总计 | 模型调用 17 次（Agent 17 + 一次性 0） | token 输入 15,279（未命中） | 输出 11,300 | 缓存命中 201,088（92.9%） | $0.0059\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\cline__cline@419534c\\audit\\20261201_051318_381.json",
+  "token_usage": {
+    "input_tokens": 15279,
+    "output_tokens": 11300,
+    "cache_read_input_tokens": 201088
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 15279,
+      "output_tokens": 11300,
+      "cache_read_input_tokens": 201088
+    },
+    "coverage_repair": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

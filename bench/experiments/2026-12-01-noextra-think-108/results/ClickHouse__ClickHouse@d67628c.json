@@ -1,0 +1,135 @@
+{
+  "instance_id": "ClickHouse__ClickHouse@d67628c",
+  "repo": "ClickHouse/ClickHouse",
+  "base_commit": "8a04621f436a36b35346ff474fb980469b61647d",
+  "head_commit": "d67628cd7e7aeeba2a60bea273c5cfc08714120c",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 325.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 10,
+  "review_output": [
+    {
+      "file": "src/Processors/Executors/ExecutorTasks.h",
+      "line": 75,
+      "summary": "派生新线程只看空闲线程数且阈值写死为 4，大查询并行度会掉到远低于 max_threads",
+      "failure_scenario": "shouldSpawn() 只用 idle_threads <= 4 判断要不要继续派生线程，既不看 num_threads（即 max_threads），也不看 task_queue 里还有多少就绪任务。线程只要一时没任务就会把自己挂进 threads_queue 并把 idle_threads 加一，所以只要某一刻有 5 个以上线程在等待（等 async 任务、或两个任务之间的空档），后面即使堆上大批就绪任务也不会再派生新线程。本次又把 use_threads 初值从 cpu_slots->grantedCount() 改成 1、只启动 1 个线程后靠 worker 逐个派生，这种收缩更明显：同一 MR 把 02845 的 peak_threads 下界从 95/77 改成 1、02015 从 32 改成 1、01415 从 16 改成 1，说明实际峰值线程数确实大幅下降。对 max_threads=32/100、分片或分 part 很多的查询，读并行度可能只有原来的几分之一。",
+      "severity": "P1",
+      "category": "性能",
+      "confidence": 0.6,
+      "rule": "PERF-THREAD-SPAWN-001"
+    },
+    {
+      "file": "tests/queries/0_stateless/01415_overlimiting_threads_for_repica_bug.sql",
+      "line": 11,
+      "summary": "线程数断言改成 >= 1 后永远成立，测试不再能发现并行度退化",
+      "failure_scenario": "任何查询至少有 1 个线程，所以 length(thread_ids) >= 1 恒为真。这个测试原本用 >= 16 校验 max_threads=16 时确实用到了多线程，现在查询无论退化成单线程还是完全不再派生线程都会通过，等于把回归测试删掉了。同一 MR 里 02015_global_in_threads.sh 的 >= 32 和 02845 的 >= 77 / >= 95 也都被改成 >= 1，而 02015 这条测试的名字就叫 global_in_threads，目的正是验证 global IN 查询会用到多个线程。结果是本 MR 引入的并行度下降没有任何用例能发现。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.82,
+      "rule": "TEST-ASSERTION-001"
+    },
+    {
+      "file": "tests/integration/test_concurrent_threads_soft_limit/test.py",
+      "line": 85,
+      "summary": "线程数断言 3 <= count <= 102 上界形同虚设，下界 3 与新派生策略缺乏依据",
+      "failure_scenario": "上界 102 只是把原来的固定值当成了上限，实际几乎不会逼近；同一用例里 ConcurrencyControlSlotsAcquired 也从 x == 100 放宽成 1 <= x <= 100，于是“soft limit 100 是否真的用满”这件事再没有任何断言覆盖。下界 3 则与新的懒派生逻辑不匹配：现在初始只启动 1 个线程、其余由执行任务的线程逐个派生，短查询完全可能只用到 1~2 个线程，这条断言就会偶发失败，成为新的 flaky 用例。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.5,
+      "rule": "TEST-ASSERTION-002"
+    },
+    {
+      "file": "tests/queries/0_stateless/02015_global_in_threads.sh",
+      "line": 11,
+      "summary": "断言从 >=32 放宽到 >=1，测试失去对全局 IN 多线程并发的校验能力",
+      "failure_scenario": "该 stateless 测试原本用 --max_threads=32 触发多线程，再断言 query_log 中 thread_ids 长度 >= 32，用来验证 global in 子查询在多线程下能正确共享/复用集合。现在把阈值改成 >= 1，几乎所有正常查询都满足，等于断言形同虚设：即使 global in 退化为每个线程重复执行子查询、或线程数因回归降到 1，测试也会通过，无法捕获原有 bug 的回归。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.75,
+      "rule": "测试断言应保持对目标行为的有效约束，不应放宽到恒为真的条件"
+    },
+    {
+      "file": "src/Processors/Executors/PipelineExecutor.cpp",
+      "line": 371,
+      "summary": "并发线程数上限被硬编码为 1，丢失 cpu_slots 授权数量",
+      "failure_scenario": "tasks.init 的第二个参数原本传入 cpu_slots->grantedCount()，决定任务调度器认为可并行的线程数；改为常量 1 后，即使 grantSlots 为 num_threads 授予了多个 CPU 槽位，任务初始化仍按单线程处理。这会导致并发执行场景下任务分配/调度逻辑误判可用并行度，可能退化为串行执行，或与实际拉起的线程数不一致，引发调度行为异常。应保留原本的 use_threads = cpu_slots->grantedCount() 或等价表达。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "并发度配置应与资源授予结果保持一致，不应硬编码常量替换动态获取的授权数量"
+    },
+    {
+      "file": "src/Processors/Executors/ExecutorTasks.cpp",
+      "line": 43,
+      "summary": "idle_threads 计数在唤醒与异常检查顺序上可能出错",
+      "failure_scenario": "这里先无条件执行 idle_threads--，之后才检查 thread_to_wake >= use_threads 并在不满足时抛异常。若 popAny 返回的值超出 use_threads（例如 -1 或越界线程号），会先递减计数再抛 LOGICAL_ERROR，导致 idle_threads 与真实空闲线程数不一致；后续判断空闲线程时可能误判，引发线程无法被唤醒或重复唤醒。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "共享计数器应在结果校验通过后再更新，避免异常路径下状态不一致"
+    },
+    {
+      "file": "tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2",
+      "line": 105,
+      "summary": "线程数下限从 77 降到 1，测试几乎无法发现线程池退化",
+      "failure_scenario": "该测试原本要求 peak_threads >= 77，用来验证分布式查询会创建较多线程；改成 >= 1 后，只要查询过程中出现 1 个线程就算通过，无法再捕捉线程数骤降（例如线程池配置失效或 max_threads 未生效）这类回归。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.7,
+      "rule": "测试断言的阈值应能覆盖被测行为的关键特征，过低阈值会使回归不可检测"
+    },
+    {
+      "file": "tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2",
+      "line": 219,
+      "summary": "95 分片的场景中断言阈值降为 1，无法验证分片并发",
+      "failure_scenario": "该场景注释说明有 95 个 parts，原本要求 peak_threads >= 95 以验证每个 part 触发独立线程；改为 >= 1 后，即使只用一个线程串行处理所有 part 也能通过，失去对该场景并发行为的校验。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.7,
+      "rule": "针对特定数据规模（95 parts）的并发测试应保留相应量级的线程数下限"
+    },
+    {
+      "file": "tests/integration/test_concurrent_threads_soft_limit/test.py",
+      "line": 73,
+      "summary": "断言从精确相等改为宽泛区间，ConcurrencyControlSlotsAcquired 事件可能恒真而失去校验力",
+      "failure_scenario": "原断言要求 ConcurrencyControlSlotsAcquired 的值为 100，现在改为 x >= 1 and x <= 100。只要该 profile 事件被触发且值落在 1..100 就算通过，等于放宽了上限校验：若实际只获取 1 个槽位或远小于软限的槽位，测试也会通过，无法再验证默认软限 100 是否真正生效。区间两端没有实际业务依据，容易让回归被漏掉。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.7,
+      "rule": "测试断言应由被测行为推导，过宽的区间断言会掩盖回归"
+    },
+    {
+      "file": "tests/integration/test_concurrent_threads_soft_limit/test.py",
+      "line": 139,
+      "summary": "SlotsDelayed 断言由等于 50 改为 x >= 50，缺少上界，可能放过异常放大",
+      "failure_scenario": "ConcurrencyControlSlotsDelayed 原本应等于软限 50，改为 x >= 50 后没有上界。若延迟槽位数因配置或逻辑错误被放大到远超 50，测试仍会通过，无法发现延迟槽位超限的回归。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "数值断言应保留上界，避免单边区间掩盖异常放大"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ClickHouse__ClickHouse\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\ClickHouse__ClickHouse@d67628c.diff\n  caseId              ClickHouse__ClickHouse@d67628c\n  --issue             (未传)\n  --taskId            ClickHouse__ClickHouse@d67628c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 10 / no-issue 3 / not-reached 5（no-signal=5）\nreview-pi: 覆盖补漏 请求 7（失败 0）/ 覆盖 hunk 10/15 / 新候选 7 / no-issue 3 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 322.1s · 模型调用 17 次 · token 输入 21,451（未命中） · 输出 43,150 · 缓存命中 476,672（95.7%） · 工具 20 次（主会话 20 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0164\n[time] 阶段耗时 | 总墙钟 322.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.2%)\n[time] 阶段 | 六阶段审计 288.2s (89.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 34.0s (10.5%)\n[time] 审计明细 | P1 5.4s (1.9%) | P2 2.6s (0.9%) | P3 4.8s (1.7%) | P4 248.3s (86.2%) | P5 21.6s (7.5%) | P6 5.5s (1.9%)\n[usage] 任务总计 | 模型调用 29 次（Agent 17 + 一次性 12） | token 输入 35,218（未命中） | 输出 46,886 | 缓存命中 477,184（93.1%） | $0.0194\n[usage] 一次性明细 | 覆盖补漏 7 次（输入 6,771 / 输出 3,107 / 缓存 512） | 独立证伪 5 次（输入 6,996 / 输出 629 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\ClickHouse__ClickHouse@d67628c\\audit\\20261201_054153_521.json",
+  "token_usage": {
+    "input_tokens": 35218,
+    "output_tokens": 46886,
+    "cache_read_input_tokens": 477184
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 21451,
+      "output_tokens": 43150,
+      "cache_read_input_tokens": 476672
+    },
+    "coverage_repair": {
+      "input_tokens": 13767,
+      "output_tokens": 3736,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

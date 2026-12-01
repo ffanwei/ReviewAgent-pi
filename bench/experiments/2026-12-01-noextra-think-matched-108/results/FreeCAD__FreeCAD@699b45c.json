@@ -1,0 +1,55 @@
+{
+  "instance_id": "FreeCAD__FreeCAD@699b45c",
+  "repo": "FreeCAD/FreeCAD",
+  "base_commit": "382720b82e4c6c81f7e1cdd3a33272047d7a3642",
+  "head_commit": "699b45c086f53858897aa8c688bbedaf570c644f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 168.1,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "src/Base/StackWalker.cpp",
+      "line": 1473,
+      "summary": "把 %d 改成 %ld 并没有修正类型不匹配，DWORD 实参应配 %lu",
+      "failure_scenario": "这几处被改成 %ld 的实参全是 DWORD，而 Windows 上 DWORD 就是 unsigned long，所以正确格式符是 %lu。改成 %ld 之后格式串与实参的符号性依然不一致，clang 的 -Wformat 仍会报 “format specifies type 'long' but the argument has type 'unsigned long'”，本 MR 想消除的告警没有真正消除。同时 %ld 会把实参当有符号数打印：当模块 size 超过 2GB，或 OnDbgHelpErr 里的 gle 是 0x80004005 这类高位为 1 的错误码时，日志会输出成负数，看崩溃堆栈信息时容易被误导。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.72,
+      "rule": "FORMAT-001"
+    },
+    {
+      "file": "src/Gui/SoDatumLabel.cpp",
+      "line": 84,
+      "summary": "2.0 * static_cast<float>(M_PI) 仍是 double 运算，窄化告警没消失",
+      "failure_scenario": "这里的另一个乘数是 double 字面量 `2.0`，`static_cast<float>(M_PI)` 会先被提升回 double，整个表达式按 double 计算，最后再赋给 float 变量 range，double→float 的隐式窄化依然存在。结果是这次改动想消掉的浮点窄化告警不会消失，而且同一文件里留下“加了显式转换但实际还是 double 运算”的写法，后面的人容易照抄。另外两处 `2. * static_cast<float>(M_PI)` 是同样的问题。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "TYPE-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\FreeCAD__FreeCAD\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\FreeCAD__FreeCAD@699b45c.diff\n  caseId              FreeCAD__FreeCAD@699b45c\n  --issue             (未传)\n  --taskId            FreeCAD__FreeCAD@699b45c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 6 / not-reached 19（no-signal=2 budget=17）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 6/8 / 新候选 0 / no-issue 6 / 预算跳过 17 / 验证拒绝 2\n✓ 完成 · 耗时 165.7s · 模型调用 14 次 · token 输入 18,207（未命中） · 输出 21,827 · 缓存命中 329,216（94.8%） · 工具 20 次（主会话 20 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0096\n[time] 阶段耗时 | 总墙钟 166.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.6%)\n[time] 阶段 | 六阶段审计 148.5s (89.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 17.3s (10.4%)\n[time] 审计明细 | P1 10.0s (6.7%) | P2 8.3s (5.6%) | P3 8.2s (5.5%) | P4 99.6s (67.2%) | P5 16.9s (11.4%) | P6 5.3s (3.6%)\n[usage] 任务总计 | 模型调用 24 次（Agent 14 + 一次性 10） | token 输入 20,609（未命中） | 输出 23,425 | 缓存命中 335,488（94.2%） | $0.0104\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 479 / 输出 1,453 / 缓存 6,272） | 独立证伪 2 次（输入 1,923 / 输出 145 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\FreeCAD__FreeCAD@699b45c\\audit\\20261201_062435_887.json",
+  "token_usage": {
+    "input_tokens": 20609,
+    "output_tokens": 23425,
+    "cache_read_input_tokens": 335488
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18207,
+      "output_tokens": 21827,
+      "cache_read_input_tokens": 329216
+    },
+    "coverage_repair": {
+      "input_tokens": 2402,
+      "output_tokens": 1598,
+      "cache_read_input_tokens": 6272
+    }
+  }
+}

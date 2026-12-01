@@ -1,0 +1,85 @@
+{
+  "instance_id": "valkey-io__valkey@1379171",
+  "repo": "valkey-io/valkey",
+  "base_commit": "b5c7743971df5476acbdbbbd3b378496e885e1e4",
+  "head_commit": "1379171021c18b009fa02c42088e82caf0e33203",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 218.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "src/valkey-benchmark.c",
+      "line": 396,
+      "summary": "RDMA 模式下 resetClient 在清零 c->written 前就发请求，会发出残缺命令",
+      "failure_scenario": "RDMA 分支把 writeHandler 改成同步调用，但调用位置仍在 `c->written = 0;` 和 `c->pending = config.pipeline;` 之前。writeHandler 只有在 c->written == 0 时才做初始化（请求上限检查、键随机化、计时重置），并且按 `writeLen = sdslen(c->obuf) - c->written` 从上次偏移继续写。上一次请求如果发生过部分写（大 pipeline 或网络慢时很常见），进入 clientDone 时 c->written 就已经不为 0；此时重置客户端后只会把输出缓冲区尾部 (buflen - written) 字节发给服务端，命令被截断，服务端解析出错或回复不匹配，benchmark 结果失真甚至报错。TCP 分支是先清零再注册 AE_WRITABLE，事件晚一步触发，所以没有这个问题。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "src/valkey-benchmark.c",
+      "line": 834,
+      "summary": "RDMA 分支在建连时同步发请求，客户端还没进列表，出错会断言失败或释放后使用",
+      "failure_scenario": "createClient 在 RDMA 分支里直接调用 writeHandler，而客户端要到后面 `listAddNodeTail(config.clients, c)` 才进入 config.clients。writeHandler 写失败路径会调用 freeClient，freeClient 先 `listSearchKey(config.clients, c)` 再 `assert(ln != NULL)`；此时链表里还没有这个 client，断言失败直接 abort。即使去掉断言，freeClient 已经把 c 释放，createClient 之后还会继续用 c（加入链表、访问 c->slots_last_update），变成释放后使用。TCP 分支只注册事件，永远不会在建连函数内部触发 writeHandler，所以这条崩溃路径是本次改动新引入的。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "src/valkey-benchmark.c",
+      "line": 661,
+      "summary": "--cluster 模式下 --rdma 被悄悄忽略，实际仍在跑 TCP",
+      "failure_scenario": "新增的 rdma 标志只在非 cluster 客户端分支里赋值，集群模式下局部变量 rdma 一直是 0；拉取集群配置、拉取 slots 配置、获取各节点 CONFIG 的几处也把 rdma 硬编码成 0。结果是 `valkey-benchmark --rdma --cluster` 只在最初一次连接上用 RDMA，之后所有压测连接都走 TCP，用户却以为在测 RDMA 性能，得到的数字没有参考价值。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.58,
+      "rule": "CONSISTENCY-003"
+    },
+    {
+      "file": "src/Makefile",
+      "line": 344,
+      "summary": "$(RDMA_LIBS) 被连续追加两次，且 libvalkey_rdma.a 塞进了公共的 FINAL_LIBS",
+      "failure_scenario": "新增的 344 行在 343 行已经追加 $(RDMA_LIBS) 的基础上又追加了一次，链接命令里会重复出现两遍 -lrdmacm -libverbs。同时 builtin 模式把 libvalkey_rdma.a 放进 FINAL_LIBS，而 module 模式用的是单独的 RDMA_CLIENT_LIBS，两种模式依赖不同的变量；FINAL_LIBS 是所有目标共用的库变量，valkey-server 链接时也会带上 libvalkey_rdma.a，但 server 用的是自带的 src/rdma.c，并不需要这个库。维护时很容易误以为两种构建模式行为一致。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.55,
+      "rule": "MAINTAINABILITY-004"
+    },
+    {
+      "file": "src/cli_common.c",
+      "line": 438,
+      "summary": "未定义 USE_RDMA 时 rdma=1 会构造空 options 导致连接行为异常",
+      "failure_scenario": "当 rdma 参数为真但编译时未定义 USE_RDMA 时，VALKEY_OPTIONS_SET_RDMA 分支被预处理掉，options 保持全零，既不设置 TCP 也不设置 RDMA；随后直接用空 options 调用连接函数，可能连接到错误目标或静默失败，且没有报错提示。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "条件编译分支不得让参数组合落入未初始化/未配置状态，非支持平台应显式报错或回退"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\valkey-io__valkey\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\valkey-io__valkey@1379171.diff\n  caseId              valkey-io__valkey@1379171\n  --issue             (未传)\n  --taskId            valkey-io__valkey@1379171\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 19 / not-reached 16（no-signal=13 budget=3）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 20/33 / 新候选 1 / no-issue 19 / 预算跳过 3 / 验证拒绝 7\n✓ 完成 · 耗时 217.0s · 模型调用 16 次 · token 输入 31,287（未命中） · 输出 25,138 · 缓存命中 431,232（93.2%） · 工具 28 次（主会话 28 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0126\n[time] 阶段耗时 | 总墙钟 217.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.3%)\n[time] 阶段 | 六阶段审计 177.5s (81.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 39.7s (18.2%)\n[time] 审计明细 | P1 5.5s (3.1%) | P2 6.2s (3.5%) | P3 6.1s (3.4%) | P4 115.8s (65.3%) | P5 32.8s (18.5%) | P6 10.9s (6.1%)\n[usage] 任务总计 | 模型调用 29 次（Agent 16 + 一次性 13） | token 输入 49,772（未命中） | 输出 30,018 | 缓存命中 433,280（89.7%） | $0.0166\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 11,104 / 输出 4,382 / 缓存 0） | 独立证伪 5 次（输入 7,381 / 输出 498 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\valkey-io__valkey@1379171\\audit\\20261201_053344_315.json",
+  "token_usage": {
+    "input_tokens": 49772,
+    "output_tokens": 30018,
+    "cache_read_input_tokens": 433280
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 31287,
+      "output_tokens": 25138,
+      "cache_read_input_tokens": 431232
+    },
+    "coverage_repair": {
+      "input_tokens": 18485,
+      "output_tokens": 4880,
+      "cache_read_input_tokens": 2048
+    }
+  }
+}

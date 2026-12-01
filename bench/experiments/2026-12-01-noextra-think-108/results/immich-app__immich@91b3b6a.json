@@ -1,0 +1,75 @@
+{
+  "instance_id": "immich-app__immich@91b3b6a",
+  "repo": "immich-app/immich",
+  "base_commit": "10e569cc1c563ece2eb7e2581cef943829a72440",
+  "head_commit": "91b3b6aebd3a02a4ac158b21ce469138df893178",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 247.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "e2e/src/api/specs/asset.e2e-spec.ts",
+      "line": 809,
+      "summary": "新用例用全局回收站统计断言 0，会被前一个用例留下的资产打破",
+      "failure_scenario": "这个新用例在永久删除自己的资产后调用 getAssetStatistics({ isTrashed: true }) 并要求 total 为 0，但统计的是当前用户全部资产的全局值。同一 describe 里上一条用例 should move an asset to the trash 把 admin 的一个资产设为已回收后没有清理，那条资产状态是 TRASHED、deletedAt 非空，正好被 isTrashed 统计算进去，因此这里拿到的 total 至少是 1，断言会稳定失败。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.75,
+      "rule": "TEST-ISOLATION-001"
+    },
+    {
+      "file": "server/src/services/asset.service.ts",
+      "line": 191,
+      "summary": "父资产的离线标记被传给 live photo 视频的删除任务，视频文件可能永远删不掉",
+      "failure_scenario": "handleAssetDeletionCheck 现在按单个资产的 isOffline 算出 deleteOnDisk，但 handleAssetDeletion 在级联删除 live photo 的动态视频时，把这个值原样传给了另一条资产记录（asset.livePhotoVideoId）的删除任务。如果照片被标记为离线（文件缺失、被排除规则命中、或移出导入路径），而对应的 .mp4 仍在磁盘上、状态是在线，视频任务拿到的就是 deleteOnDisk=false：视频的数据库记录会被删除，文件却留在 upload 目录，之后没有任何记录指向它，磁盘空间再也回收不了。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "e2e/src/api/specs/trash.e2e-spec.ts",
+      "line": 107,
+      "summary": "should remove offline assets 的断言和用例名相反，实际没有验证任何删除行为",
+      "failure_scenario": "这个用例在调用 /trash/empty 之后断言资产还在（isTrashed 为 true、isOffline 为 true），和「移除离线资产」的名字对不上，也没有任何证据说明资产的记录或文件被处理过。离线库资产的 status 仍是 ACTIVE（只写了 isOffline 和 deletedAt），而清空回收站只处理 status=TRASHED 的记录，所以这条断言在本次修复之前和之后都成立：即使把服务端的改动全部回滚，用例照样通过，起不到防回归的作用。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.6,
+      "rule": "TEST-ASSERT-001"
+    },
+    {
+      "file": "e2e/src/utils.ts",
+      "line": 398,
+      "summary": "renameImageFile 找不到源文件时静默返回，会让准备步骤失效却查不出来",
+      "failure_scenario": "新加的 renameImageFile 在源文件不存在时直接 return，不抛错。新增的库用例靠它把 offline.png 在导入路径内外来回移动来切换资产的在线/离线状态。一旦某次移动因为路径或时序问题没生效，后面「期望资产仍然离线」的负向用例会因为状态确实没变化而假通过，问题被掩盖成「功能正常」。",
+      "severity": "P3",
+      "category": "可测试性",
+      "confidence": 0.45,
+      "rule": "TEST-HELPER-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\immich-app__immich\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\immich-app__immich@91b3b6a.diff\n  caseId              immich-app__immich@91b3b6a\n  --issue             (未传)\n  --taskId            immich-app__immich@91b3b6a\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 19 / not-reached 3（no-signal=3）\nreview-pi: 覆盖补漏 请求 6（失败 0）/ 覆盖 hunk 19/22 / 新候选 0 / no-issue 19 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 245.3s · 模型调用 23 次 · token 输入 36,744（未命中） · 输出 31,466 · 缓存命中 836,736（95.8%） · 工具 30 次（主会话 30 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0163\n[time] 阶段耗时 | 总墙钟 246.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.3%)\n[time] 阶段 | 六阶段审计 221.3s (89.8%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 24.3s (9.9%)\n[time] 审计明细 | P1 16.9s (7.7%) | P2 3.9s (1.8%) | P3 5.1s (2.3%) | P4 134.4s (60.7%) | P5 38.8s (17.5%) | P6 22.1s (10.0%)\n[usage] 任务总计 | 模型调用 30 次（Agent 23 + 一次性 7） | token 输入 48,715（未命中） | 输出 34,484 | 缓存命中 836,736（94.5%） | $0.0188\n[usage] 一次性明细 | 覆盖补漏 6 次（输入 9,781 / 输出 2,820 / 缓存 0） | 独立证伪 1 次（输入 2,190 / 输出 198 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\immich-app__immich@91b3b6a\\audit\\20261201_051847_377.json",
+  "token_usage": {
+    "input_tokens": 48715,
+    "output_tokens": 34484,
+    "cache_read_input_tokens": 836736
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 36744,
+      "output_tokens": 31466,
+      "cache_read_input_tokens": 836736
+    },
+    "coverage_repair": {
+      "input_tokens": 11971,
+      "output_tokens": 3018,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

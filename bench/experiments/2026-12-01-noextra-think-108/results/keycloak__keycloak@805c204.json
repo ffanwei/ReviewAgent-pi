@@ -1,0 +1,65 @@
+{
+  "instance_id": "keycloak__keycloak@805c204",
+  "repo": "keycloak/keycloak",
+  "base_commit": "8521b9952a989d0dac17697278610b053c613528",
+  "head_commit": "805c204a9dbfb5b8128de8f70c9f3fbd6d6583f9",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 181.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "docs/maven-plugin/src/main/java/org/keycloak/guides/maven/GuideParser.java",
+      "line": 81,
+      "summary": "priority 分支缺 break，写了 priority 的指南会被误判为“磁贴不可见”",
+      "failure_scenario": "setAttributes 的 switch 里 case \"priority\" 结尾没有 break，会继续执行新增的 case \"tileVisible\"。此时正则匹配到的是数字分支，valueString 为 null，Boolean.parseBoolean(null) 返回 false，于是每个声明了 priority= 的指南都被写入 tileVisible=false，即使它根本没写过 tileVisible。今天仓库里 docs/guides/securing-apps 下 10 个带 priority 的指南（如 overview.adoc 的 priority=10）都会变成“显式隐藏磁贴”，Guide 模型不再如实反映 adoc 内容；Context 第 47 行那条“不可见磁贴必须 pinned 或给 priority”的校验也因此无法区分“没写”和“写了 false”。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-SWITCH-FALLTHROUGH"
+    },
+    {
+      "file": "docs/maven-plugin/src/main/java/org/keycloak/guides/maven/GuideParser.java",
+      "line": 13,
+      "summary": "tileVisible 不加引号会被静默解析成 false",
+      "failure_scenario": "tileVisible 的值只能写成带引号的形式。如果有人照 priority=10 的习惯写成 tileVisible=true（不加引号），正则只会匹配到空的可选数字分组，valueString 为 null，Boolean.parseBoolean(null) 得到 false，指南就被当成“磁贴不可见”。若该指南同时既没 pinned 也没有 priority，构建会在 Context 第 47 行抛出 “Invisible tiles should be pinned or have an explicit priority”，和作者实际写的 true 完全相反，排查成本很高。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "INPUT-VALIDATION-001"
+    },
+    {
+      "file": "docs/maven-plugin/src/main/java/org/keycloak/guides/maven/GuideParser.java",
+      "line": 28,
+      "summary": "移除默认 priority=999 后，未显式配置 priority 的指南优先级不再有兜底值",
+      "failure_scenario": "原先在构造 Guide 后立即 setPriority(999)，为所有未在 import 中声明 priority 的指南提供默认值。本 hunk 删除了这一行，且 hunk 内没有看到后续对 priority 的兜底赋值。若 Guide 的 priority 是基本类型 int，默认值会变成 0；若进行排序，默认优先级从 999 变为 0，会使这些指南排到错误位置（例如被排到最前或最后，取决于排序方向），从而改变生成文档中指南的展示顺序。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "删除默认值初始化可能改变下游排序或取值语义，应确认所有未显式设置 priority 的路径都有等效兜底"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\keycloak__keycloak\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\keycloak__keycloak@805c204.diff\n  caseId              keycloak__keycloak@805c204\n  --issue             (未传)\n  --taskId            keycloak__keycloak@805c204\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 14 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 15/16 / 新候选 1 / no-issue 14 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 178.0s · 模型调用 16 次 · token 输入 20,719（未命中） · 输出 19,576 · 缓存命中 326,400（94.0%） · 工具 26 次（主会话 26 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0093\n[time] 阶段耗时 | 总墙钟 179.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.5%)\n[time] 阶段 | 六阶段审计 156.6s (87.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 21.5s (12.0%)\n[time] 审计明细 | P1 9.4s (6.0%) | P2 2.3s (1.5%) | P3 6.3s (4.0%) | P4 98.9s (63.2%) | P5 33.7s (21.5%) | P6 5.9s (3.8%)\n[usage] 任务总计 | 模型调用 27 次（Agent 16 + 一次性 11） | token 输入 30,746（未命中） | 输出 21,874 | 缓存命中 327,808（91.4%） | $0.0113\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 7,110 / 输出 2,080 / 缓存 1,024） | 独立证伪 3 次（输入 2,917 / 输出 218 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\keycloak__keycloak@805c204\\audit\\20261201_052650_182.json",
+  "token_usage": {
+    "input_tokens": 30746,
+    "output_tokens": 21874,
+    "cache_read_input_tokens": 327808
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 20719,
+      "output_tokens": 19576,
+      "cache_read_input_tokens": 326400
+    },
+    "coverage_repair": {
+      "input_tokens": 10027,
+      "output_tokens": 2298,
+      "cache_read_input_tokens": 1408
+    }
+  }
+}

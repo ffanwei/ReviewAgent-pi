@@ -1,0 +1,105 @@
+{
+  "instance_id": "kestra-io__kestra@06e7c6e",
+  "repo": "kestra-io/kestra",
+  "base_commit": "01a77aff0422884ed7b18ba8d00a0495d0bab88e",
+  "head_commit": "06e7c6e48e22420da5bb0bf3188bc00f73974c9a",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 132.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 7,
+  "review_output": [
+    {
+      "file": "core/src/test/java/io/kestra/plugin/core/execution/AssertTest.java",
+      "line": 26,
+      "summary": "测试用了 JUnit 4 的 assertThrows，core 测试 classpath 上没有 JUnit 4，会编译不过",
+      "failure_scenario": "新测试静态导入了 org.junit.Assert.assertThrows（JUnit 4 的类）。仓库里其它测试全部用 org.junit.jupiter.api.Assertions.assertThrows，构建脚本也只声明了 JUnit 5 / Jupiter 相关依赖，core 模块的测试 classpath 上没有 junit4 的 org.junit.Assert。只要依赖图里没有 JUnit 4，core 模块整个 test 源码集就编译失败，连带所有测试都跑不起来。",
+      "severity": "P1",
+      "category": "可测试性",
+      "confidence": 0.62,
+      "rule": "BUILD-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 89,
+      "summary": "conditions 读的是没渲染的原始表达式，把条件整段写成模板时会解析失败",
+      "failure_scenario": "run() 没有走 Kestra 的 Property 渲染通道，而是把 conditions.getExpression() 的原文直接交给 Jackson 反序列化。flow 里把条件列表写成一个模板（例如 conditions: \"{{ inputs.checks }}\"，或由 pluginDefaults 注入模板）时，expression 就是这段模板文本，readValue 会抛 JsonParseException（Unexpected character '{'），任务以一条 Jackson 报错失败，用户完全看不懂；同一个 Property 换成模板写法在别的任务里是能用的，行为不一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/core/utils/TruthUtils.java",
+      "line": 13,
+      "summary": "isFalsy 对 null 也返回 false，空断言会被当成成功",
+      "failure_scenario": "isFalsy 只在 condition != null 时返回 true，而 isTruthy 对 null 同样返回 false，两个方法在 null 上都不是互补关系。Assert 把 isFalsy 为假的一律计入 success，所以渲染结果为 null 的条件（渲染器对 null 直接返回 null，YAML 里写成空列表项 `- ` 就会走到这里）既不打失败日志也不计入失败，断言被静默放过——这正是断言任务最不该有的漏判。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "TRUTHINESS-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/output/OutputValues.java",
+      "line": 54,
+      "summary": "OutputValues 示例被改成不存在的 `{{ outputs.output_values.²}}`",
+      "failure_scenario": "这一行本来指向 taskrun 数据，现在变成了 `{{ outputs.output_values.²}}`：路径被截断并混进一个 `²`。这段示例会出现在插件文档和 UI 的任务示例中，用户照抄后拿到的是空值或渲染错误，而且和下一行仍是 `.values.execution_data` 的写法明显不一致，看着就是误输入。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.8,
+      "rule": "DOC-EXAMPLE-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 53,
+      "summary": "Assert 示例里混进了 Java 拼接片段，文档展示的 YAML 是坏的",
+      "failure_scenario": "示例第 4 行写成了 `\"  - id: fail\\\\n\\\" +\\n\"`，转义符和 `\" +` 被当作文本内容拼进了示例。生成的示例 YAML 里会多出一行 `  - id: fail\\n\" +`，用户复制后 flow 解析直接报错；同一示例最后一行也没有以换行结尾。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.8,
+      "rule": "DOC-EXAMPLE-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+      "line": 95,
+      "summary": "失败日志只有一个占位符却传了两个参数，渲染结果被丢掉",
+      "failure_scenario": "`error(\"Assertion `{}` failed!\", s, renderer)` 里只有一个 `{}`，多出来的 renderer 不是 Throwable，SLF4J 会直接忽略它。作者想打印的「条件渲染出来的值」在日志里看不到，排障时只能看到表达式原文，很难看出是渲染成了 \"0\" 还是空串。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "LOGGING-001"
+    },
+    {
+      "file": "core/src/test/resources/flows/valids/assert.yaml",
+      "line": 16,
+      "summary": "断言条件 output2 == 'xyz' 与前置任务写入的 'abc' 矛盾",
+      "failure_scenario": "before 任务把 output2 设为 abc，但 fail 任务的第三个断言要求 outputs.before.values.output2 == 'xyz'，该条件必然为 false。若此 flow 是作为 valids 下的合法用例被加载或执行，Assert 插件会抛出断言失败异常，导致用例本身失败或掩盖真正要验证的断言语义。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.75,
+      "rule": "测试用例中的断言应与被测数据一致，避免故意失败或矛盾断言混入 valids 目录"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\kestra-io__kestra\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\kestra-io__kestra@06e7c6e.diff\n  caseId              kestra-io__kestra@06e7c6e\n  --issue             (未传)\n  --taskId            kestra-io__kestra@06e7c6e\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 2 / not-reached 0\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 3/3 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 130.7s · 模型调用 18 次 · token 输入 18,829（未命中） · 输出 16,885 · 缓存命中 341,248（94.8%） · 工具 23 次（主会话 23 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0083\n[time] 阶段耗时 | 总墙钟 131.6s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 125.1s (95.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 5.7s (4.3%)\n[time] 审计明细 | P1 2.5s (2.0%) | P2 1.9s (1.5%) | P3 5.9s (4.7%) | P4 79.6s (63.7%) | P5 29.1s (23.3%) | P6 6.1s (4.9%)\n[usage] 任务总计 | 模型调用 21 次（Agent 18 + 一次性 3） | token 输入 21,529（未命中） | 输出 17,457 | 缓存命中 341,248（94.1%） | $0.0089\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 1,767 / 输出 510 / 缓存 0） | 独立证伪 1 次（输入 933 / 输出 62 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\kestra-io__kestra@06e7c6e\\audit\\20261201_051344_580.json",
+  "token_usage": {
+    "input_tokens": 21529,
+    "output_tokens": 17457,
+    "cache_read_input_tokens": 341248
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18829,
+      "output_tokens": 16885,
+      "cache_read_input_tokens": 341248
+    },
+    "coverage_repair": {
+      "input_tokens": 2700,
+      "output_tokens": 572,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

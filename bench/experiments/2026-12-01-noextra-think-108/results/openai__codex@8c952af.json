@@ -1,0 +1,85 @@
+{
+  "instance_id": "openai__codex@8c952af",
+  "repo": "openai/codex",
+  "base_commit": "d6182becbe155776b159270fe4a5e88d607f0c5e",
+  "head_commit": "8c952af20fe791cc0c5d0a59089d3329968b4373",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 165.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "codex-rs/protocol/src/models.rs",
+      "line": 89,
+      "summary": "custom_tool_call 的 id 被改成反序列化必填，缺 id 的事件会被静默丢弃",
+      "failure_scenario": "本次把 CustomToolCall.id 上的 serde(default) 去掉了，只留下 skip_serializing；WebSearchCall.id 也是同样改法。结果是序列化不再发 id，这符合本次意图，但反序列化时 id 从可选变成了必填。仓库里的 SSE fixture 和历史会话记录中确实存在不带 id 的 custom_tool_call，这些事件现在解析失败，并且在 client.rs 里只打一条 debug 日志就被跳过，工具调用不会被执行。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.82,
+      "rule": "SERDE-CONTRACT-001"
+    },
+    {
+      "file": "codex-rs/protocol/src/mcp_protocol.rs",
+      "line": 374,
+      "summary": "Profile 删掉 disable_response_storage 后，mcp-server 测试仍引用该字段，测试编译不过",
+      "failure_scenario": "codex_protocol::mcp_protocol::Profile 里的 disable_response_storage 被删了，但 codex-rs/mcp-server/tests/suite/config.rs 里还在用这个字段构造 Profile。结构体字面量引用不存在的字段是编译错误，codex-mcp-server 的测试目标无法编译，CI 会直接失败。",
+      "severity": "P1",
+      "category": "可测试性",
+      "confidence": 0.85,
+      "rule": "BUILD-001"
+    },
+    {
+      "file": "codex-rs/protocol/src/models.rs",
+      "line": 51,
+      "summary": "旧会话里的 reasoning 项只有 id 没有加密内容，现在发送时不带 id，服务端可能拒收",
+      "failure_scenario": "Reasoning 的 id 现在不再序列化，而 encrypted_content 字段仍然照常输出（没加密内容时是 null）。开启本次改动之前保存的会话是按服务端存储模式录制的，里面的 reasoning 项只有 id、没有 encrypted_content。恢复这类会话时，发出去的 item 既没有 id 也没有加密内容，服务端无法还原这段推理，请求可能返回 400。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "COMPAT-001"
+    },
+    {
+      "file": "codex-rs/core/src/config_profile.rs",
+      "line": 18,
+      "summary": "ConfigProfile 删除 disable_response_storage 字段，旧配置项将无法解析",
+      "failure_scenario": "ConfigProfile 移除了 disable_response_storage 字段。如果用户的配置文件里仍写了 disable_response_storage，该字段就没有对应结构体成员来接收；是否报错取决于 serde 的未知字段策略，但至少该配置会静默失效，原本禁用响应存储的行为不再生效，属于配置级向后兼容破坏。需要确认是否已同步移除所有读取方与文档，或保留字段但标记弃用，避免用户配置悄悄失效。",
+      "severity": "P2",
+      "category": "兼容性",
+      "confidence": 0.6,
+      "rule": "公共配置结构体的字段删除应评估向后兼容性，避免已有用户配置静默失效"
+    },
+    {
+      "file": "codex-rs/core/src/client.rs",
+      "line": 198,
+      "summary": "store 被硬编码为 false，会话状态无法再对方保存",
+      "failure_scenario": "原来 store 由 prompt.store 和 auth_mode 共同决定：当 auth_mode 不是 ChatGPT 时，使用 prompt.store 的值。现在请求体里固定改成 store: false，prompt.store 开关完全失效，依赖服务端持久化响应（比如后续用 response id 引用前文）的调用方会拿不到可引用的数据，行为出现回退。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "配置开关应被尊重：prompt.store 为 true 时仍应生效，不能无条件强制为 false"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\openai__codex\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\openai__codex@8c952af.diff\n  caseId              openai__codex@8c952af\n  --issue             (未传)\n  --taskId            openai__codex@8c952af\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 9 / not-reached 35（no-signal=7 budget=28）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 11/18 / 新候选 2 / no-issue 9 / 预算跳过 28 / 验证拒绝 4\n✓ 完成 · 耗时 163.5s · 模型调用 20 次 · token 输入 27,385（未命中） · 输出 19,327 · 缓存命中 539,648（95.2%） · 工具 30 次（主会话 30 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0108\n[time] 阶段耗时 | 总墙钟 164.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.5%)\n[time] 阶段 | 六阶段审计 132.3s (80.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 31.4s (19.1%)\n[time] 审计明细 | P1 3.1s (2.4%) | P2 35.7s (27.0%) | P3 5.0s (3.8%) | P4 52.9s (40.0%) | P5 28.9s (21.8%) | P6 6.5s (4.9%)\n[usage] 任务总计 | 模型调用 34 次（Agent 20 + 一次性 14） | token 输入 41,716（未命中） | 输出 22,586 | 缓存命中 540,544（92.8%） | $0.0137\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 7,614 / 输出 2,811 / 缓存 512） | 独立证伪 6 次（输入 6,717 / 输出 448 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\openai__codex@8c952af\\audit\\20261201_051815_722.json",
+  "token_usage": {
+    "input_tokens": 41716,
+    "output_tokens": 22586,
+    "cache_read_input_tokens": 540544
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 27385,
+      "output_tokens": 19327,
+      "cache_read_input_tokens": 539648
+    },
+    "coverage_repair": {
+      "input_tokens": 14331,
+      "output_tokens": 3259,
+      "cache_read_input_tokens": 896
+    }
+  }
+}

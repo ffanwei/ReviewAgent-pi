@@ -1,0 +1,55 @@
+{
+  "instance_id": "vllm-project__vllm@3fe1893",
+  "repo": "vllm-project/vllm",
+  "base_commit": "c3bf9bad11193ee684ed6083b6692d0b5bf2bac7",
+  "head_commit": "3fe18934d7f33b98812d7402463fe171c24efc77",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 155.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "vllm/model_executor/models/qwen2_vl.py",
+      "line": 823,
+      "summary": "硬编码的每项最大 token 数没有跟配置走，估小了会让请求永远排不上",
+      "failure_scenario": "新方法直接返回 {image: 16384, video: 98304}，不再像原来那样按 image processor 的 max_pixels 和 max_model_len 推算。两个值都只在默认配置下成立：16384 恰好等于默认 max_pixels=12845056 除以 28×28，用户用 --mm-processor-kwargs 把 max_pixels 调大后单张图片 token 数会超过 16384；98304 只相当于 12 帧最高分辨率（6 × 16384），而 _MAX_FRAMES_PER_VIDEO 是 16，且原实现按 max_model_len 推算帧数上界，max_model_len 较大时单个视频可到 114688 token。这个值会被当作 encoder cache 的单 item 容量（encoder_cache_size = max(..., max_tokens_per_mm_item)），一旦实际 item token 数超过它，EncoderCacheManager.can_allocate 恒为 False，调度器不会调度该请求，请求会一直卡住而不报错。反过来值偏大时（如默认配置下视频从 16384 变成 98304）profile_run 只 profile 1 个 item，encoder 激活显存被少算。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.56,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "vllm/model_executor/models/qwen2_vl.py",
+      "line": 822,
+      "summary": "常量放在 Qwen2-VL 上会被 Qwen2.5-VL 继承，两边的视频上限并不相同",
+      "failure_scenario": "get_max_tokens_per_item 定义在 Qwen2VLProcessingInfo 上，Qwen2_5_VLProcessingInfo 直接继承且没有覆写，于是 Qwen2.5-VL 也拿到 {video: 98304}。但 Qwen2.5-VL 的视频处理走自己的 processor，还支持 fps 参数（get_hf_processor 里有 fps），单个视频的 token 数与 Qwen2-VL 的『帧数 × 每帧 token』并不一致，写死的 98304 与它的真实上限无关：偏小时同样会让 encoder cache 装不下一个视频，偏大时 gpu_model_runner.profile_run 会按 cdiv(encoder_budget, max_tokens_per_mm_item) 少 profile 几个 item，encoder 激活显存被低估，长跑时可能 OOM。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "CORRECTNESS-003"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\vllm-project__vllm\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\vllm-project__vllm@3fe1893.diff\n  caseId              vllm-project__vllm@3fe1893\n  --issue             (未传)\n  --taskId            vllm-project__vllm@3fe1893\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 1 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 1/2 / 新候选 0 / no-issue 1 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 152.7s · 模型调用 20 次 · token 输入 18,720（未命中） · 输出 19,843 · 缓存命中 345,600（94.9%） · 工具 25 次（主会话 25 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0091\n[time] 阶段耗时 | 总墙钟 153.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.5%)\n[time] 阶段 | 六阶段审计 145.1s (94.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 7.7s (5.0%)\n[time] 审计明细 | P1 2.4s (1.6%) | P2 4.6s (3.1%) | P3 3.9s (2.7%) | P4 117.9s (81.3%) | P5 11.6s (8.0%) | P6 4.7s (3.3%)\n[usage] 任务总计 | 模型调用 23 次（Agent 20 + 一次性 3） | token 输入 20,414（未命中） | 输出 20,592 | 缓存命中 346,880（94.4%） | $0.0096\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 897 / 输出 647 / 缓存 896） | 独立证伪 1 次（输入 797 / 输出 102 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\vllm-project__vllm@3fe1893\\audit\\20261201_061835_003.json",
+  "token_usage": {
+    "input_tokens": 20414,
+    "output_tokens": 20592,
+    "cache_read_input_tokens": 346880
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18720,
+      "output_tokens": 19843,
+      "cache_read_input_tokens": 345600
+    },
+    "coverage_repair": {
+      "input_tokens": 1694,
+      "output_tokens": 749,
+      "cache_read_input_tokens": 1280
+    }
+  }
+}

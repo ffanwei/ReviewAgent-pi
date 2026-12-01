@@ -1,0 +1,85 @@
+{
+  "instance_id": "bluewave-labs__Checkmate@29e03a6",
+  "repo": "bluewave-labs/Checkmate",
+  "base_commit": "7c369e84052aaee15a6dedf8928b5af4c869037b",
+  "head_commit": "29e03a6294edfe43b49eba20fe49099cef601d34",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 112.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": ".github/workflows/poeditor-sync.yml",
+      "line": 10,
+      "summary": "手动触发的默认语言是 tr,en，但应用主语言是 gb，默认跑一次不会更新 gb.json",
+      "failure_scenario": "workflow_dispatch 的 languages 输入默认值是 \"tr,en\"，脚本里 LANGUAGES 的兜底值同样是 'tr,en'；而前端 i18n 把 gb 作为主语言和回退语言（src/locales 下只有 gb.json、tr.json，没有 en.json）。所以按默认值手动执行一次，只会新生成一个应用根本不加载的 en.json，真正被所有人使用的 gb.json 保持旧内容。README 又写默认是 tr 和 gb，三处默认值互不一致，使用者很容易以为“翻译已同步”而实际主力语言没更新。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.82,
+      "rule": "CONFIG-DEFAULT-001"
+    },
+    {
+      "file": ".github/workflows/poeditor-sync.yml",
+      "line": 21,
+      "summary": "工作流没有声明 contents: write 权限，git push 可能因 403 直接失败",
+      "failure_scenario": "这个 job 用 `secrets.GITHUB_TOKEN` 检出代码，最后一步 `git push` 把翻译提交推回主分支，但整个 workflow 和 job 都没有 `permissions:` 声明。如果仓库或组织的 GITHUB_TOKEN 默认权限是只读（GitHub 对新仓库/新组织的默认设置就是只读），push 会报 403，整个每日同步任务在最后一步失败，翻译永远进不了仓库。另外仓库此前没有任何 workflow，无法靠既有配置兜底。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CI-PERMISSION-001"
+    },
+    {
+      "file": ".github/workflows/poeditor-sync.yml",
+      "line": 92,
+      "summary": "提交前不拉取最新代码、也没有并发控制，push 可能因 non-fast-forward 被拒",
+      "failure_scenario": "任务在开始时检出代码，跑完下载、校验、拷贝后才直接 `git push`，中间没有 `git pull --rebase`，也没有给工作流设置 `concurrency`。只要这期间主分支上有别的提交（例如另一个 PR 合入、Dependabot 更新，或者有人同时手动触发了本工作流），push 就会因为 non-fast-forward 被拒，这一轮拉到的翻译全部丢弃。定时任务每天跑一次，与手动触发重叠的概率并不低。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CI-CONCURRENCY-001"
+    },
+    {
+      "file": ".github/scripts/download-translations.js",
+      "line": 12,
+      "summary": "语言代码未做校验和去空格，会拼出带空格或越界的文件名",
+      "failure_scenario": "LANGUAGES 直接按逗号切割，没有 trim、也没有格式校验。手动触发时输入 “tr, gb”，第二个值会变成 \" gb\"，拿去请求 POEditor 会失败或生成名为 \" gb.json\" 的文件；输入里含 `/` 或 `..` 时，第 64 行的 `path.join(process.cwd(), 'temp', `${language}.json`)` 会把文件写到 temp 目录之外。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "INPUT-VALIDATION-001"
+    },
+    {
+      "file": ".github/scripts/download-translations.js",
+      "line": 57,
+      "summary": "转换数组格式时把定义为空串的词条整条丢掉，会从语言文件里删掉这些 key",
+      "failure_scenario": "当导出格式是 json 时，脚本按数组逐条转换，但只保留 `item.term && item.definition` 都为真的条目。只要某个词条在 POEditor 里还没有译文（definition 为空），这个 key 就不会出现在生成的文件里；而工作流随后会把生成文件整体覆盖 src/locales 下同名文件，等于把仓库里已有的 key 删掉，前端拿不到翻译就会退回显示 key 原文。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.52,
+      "rule": "DATA-LOSS-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\bluewave-labs__Checkmate\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\bluewave-labs__Checkmate@29e03a6.diff\n  caseId              bluewave-labs__Checkmate@29e03a6\n  --issue             (未传)\n  --taskId            bluewave-labs__Checkmate@29e03a6\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 1 / not-reached 0\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 1/1 / 新候选 0 / no-issue 1 / 预算跳过 0\n✓ 完成 · 耗时 110.5s · 模型调用 13 次 · token 输入 14,442（未命中） · 输出 16,136 · 缓存命中 167,296（92.1%） · 工具 12 次（主会话 12 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0070\n[time] 阶段耗时 | 总墙钟 111.4s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.8%)\n[time] 阶段 | 六阶段审计 109.0s (97.9%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 1.5s (1.4%)\n[time] 审计明细 | P1 9.2s (8.4%) | P2 4.9s (4.5%) | P3 17.4s (15.9%) | P4 40.1s (36.8%) | P5 31.1s (28.6%) | P6 6.4s (5.8%)\n[usage] 任务总计 | 模型调用 14 次（Agent 13 + 一次性 1） | token 输入 15,576（未命中） | 输出 16,257 | 缓存命中 167,296（91.5%） | $0.0072\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 1,134 / 输出 121 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\bluewave-labs__Checkmate@29e03a6\\audit\\20261201_052242_513.json",
+  "token_usage": {
+    "input_tokens": 15576,
+    "output_tokens": 16257,
+    "cache_read_input_tokens": 167296
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 14442,
+      "output_tokens": 16136,
+      "cache_read_input_tokens": 167296
+    },
+    "coverage_repair": {
+      "input_tokens": 1134,
+      "output_tokens": 121,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

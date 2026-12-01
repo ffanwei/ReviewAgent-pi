@@ -1,0 +1,55 @@
+{
+  "instance_id": "electron__electron@6084595",
+  "repo": "electron/electron",
+  "base_commit": "a42afaa8665b6d1b3a344918c60853184a97060e",
+  "head_commit": "6084595c5608226e961d251bfb5ec138de8022ca",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 244.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "shell/browser/api/electron_api_session.cc",
+      "line": 322,
+      "summary": "完成回调里 erase 会析构正在执行回调的 operation，随后又在同一栈里 delete this 销毁 task",
+      "failure_scenario": "ClearDataOperation::OnBrowsingDataRemoverDone 调用 task_->OnOperationFinished(this, ...) 后，OnOperationFinished 用 erase 把这个 operation 从 operations_ 中移除，unique_ptr 随即析构掉“正在执行回调的那个对象”；如果此时 operations_running_ 变成 0，同一个函数还会走到 OnTaskFinished 的 delete this，把 ClearDataTask 也一起销毁。于是这两个对象的方法都还压在调用栈上，返回路径上的 this 已经失效。目前只是恰好析构之后没有再访问任何成员才没有崩溃：只要在这条路径上补一行成员访问（日志、DCHECK、把结果写回 operations_running_/failed_data_types_ 之类），或者在 observation_ 的注销里触发重入，就会变成确定的 use-after-free。另一方面，~ClearDataTask 里的 operations_.clear() 会在 BrowsingDataRemover 正在遍历观察者、派发完成通知的过程中去注销观察，进一步加重了这条路径对调用栈顺序的依赖。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "LIFECYCLE-001"
+    },
+    {
+      "file": "shell/browser/api/electron_api_session.cc",
+      "line": 307,
+      "summary": "operation 先发起移除、后放进容器，移除同步完成时 erase 会找不到它",
+      "failure_scenario": "OnOperationFinished 里按指针 erase 的清理逻辑，前提是“回调发生时该 operation 已经在 operations_ 里”。但 StartOperation 是先调用 operation->Start(...) 发起 RemoveWithFilterAndReply，之后才 operations_.push_back(std::move(operation))。Run 中 217-219 行的注释说明移除完全可能在这个方法还没返回时就同步完成，此时回调拿到的 operation 还没入容器，erase 静默失效；而这个已经完成、并且已经被 BrowsingDataRemover 通知过的 operation 随后仍被塞进 operations_，只能等到 task 析构时才释放。这条路径下“由容器统一持有和清理”的机制不再成立，容器里存在已完成但仍注册为观察者的对象，容器内容与实际在跑的 operation 不一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "LIFECYCLE-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\electron__electron\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\electron__electron@6084595.diff\n  caseId              electron__electron@6084595\n  --issue             (未传)\n  --taskId            electron__electron@6084595\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 0 / not-reached 5（no-signal=5）\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 0/5 / 新候选 0 / no-issue 0 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 242.4s · 模型调用 15 次 · token 输入 17,926（未命中） · 输出 33,046 · 缓存命中 354,048（95.2%） · 工具 16 次（主会话 16 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0128\n[time] 阶段耗时 | 总墙钟 243.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.3%)\n[time] 阶段 | 六阶段审计 236.6s (97.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 5.9s (2.4%)\n[time] 审计明细 | P1 5.4s (2.3%) | P2 2.3s (1.0%) | P3 7.1s (3.0%) | P4 185.7s (78.5%) | P5 28.2s (11.9%) | P6 7.9s (3.3%)\n[usage] 任务总计 | 模型调用 17 次（Agent 15 + 一次性 2） | token 输入 22,350（未命中） | 输出 33,683 | 缓存命中 354,048（94.1%） | $0.0136\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 2,116 / 输出 516 / 缓存 0） | 独立证伪 1 次（输入 2,308 / 输出 121 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\electron__electron@6084595\\audit\\20261201_063649_721.json",
+  "token_usage": {
+    "input_tokens": 22350,
+    "output_tokens": 33683,
+    "cache_read_input_tokens": 354048
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 17926,
+      "output_tokens": 33046,
+      "cache_read_input_tokens": 354048
+    },
+    "coverage_repair": {
+      "input_tokens": 4424,
+      "output_tokens": 637,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

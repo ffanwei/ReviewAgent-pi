@@ -13,6 +13,7 @@ import {
 } from "../mcp/index.js";
 import { resolveTaskToolSettleMs } from "../mcp/task-lifecycle.js";
 import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { runRepoSpike } from "../repo-spike/run.js";
 import {
   createHistoryInvalidationRunner,
@@ -306,6 +307,11 @@ async function prepareHistoryInvalidation(input: {
     input.log("review-pi: 历史意见失效检查跳过（模型端点不可用）\n");
     return undefined;
   }
+  const historyThinking = thinkingExtrasFor(
+    "history-verdict",
+    input.modelId,
+    input.config.limits.thinking,
+  );
   return createHistoryInvalidationRunner({
     repoPath: input.repoPath,
     outDir: input.outDir,
@@ -319,6 +325,7 @@ async function prepareHistoryInvalidation(input: {
       timeoutMs: input.config.limits.timeouts.oneShotMs,
       retry: retryPolicyFor(input.config.limits.retry, "oneShot"),
       fetch: globalThis.fetch,
+      ...(historyThinking !== undefined ? { wireExtras: historyThinking } : {}),
     },
     log: input.log,
   });

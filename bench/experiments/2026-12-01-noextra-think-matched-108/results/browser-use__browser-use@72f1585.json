@@ -1,0 +1,75 @@
+{
+  "instance_id": "browser-use__browser-use@72f1585",
+  "repo": "browser-use/browser-use",
+  "base_commit": "e85a547378b236c9788802d28e816f10940a7e53",
+  "head_commit": "72f1585f9add5b72e829eaee3b5bff684e0b08d3",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 73.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "browser_use/llm/google/chat.py",
+      "line": 383,
+      "summary": "删除了 10 次指数退避重试，遇到限流或 5xx 会直接失败",
+      "failure_scenario": "原来的重试循环在 rate limit、503、连接超时等情况下会等待后重试，最多 10 次；现在改成一次调用，注释说靠 Google SDK 内置重试，但 get_client() 只透传了 api_key/vertexai/credentials/project/location/http_options，仓库里没有任何地方配置 retry_options，上层 BaseChatModel 也没有统一重试层。结果是 Gemini 返回 429 或 503 时，Agent 的那一步会立刻抛出 ModelProviderError，原本能自愈的临时抖动变成整轮任务失败。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "RELIABILITY-002"
+    },
+    {
+      "file": "browser_use/llm/google/chat.py",
+      "line": 78,
+      "summary": "thinking_budget 默认改成 0，导致每次请求都带 thinking_config，非 2.5 模型可能直接报 400",
+      "failure_scenario": "默认值从 None 改成 0 后，第 201 行的 `if self.thinking_budget is not None` 永远成立，于是每个请求都会写入 thinking_config。但 VerifiedGeminiModels 里还包含 gemma-3-27b-it、gemini-2.0-flash、Gemini-2.0-exp 等不支持思考配置的模型，这些模型收到 thinking_config 很可能返回 400 INVALID_ARGUMENT，也就是换个模型名就调不通。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RELIABILITY-003"
+    },
+    {
+      "file": "browser_use/llm/google/chat.py",
+      "line": 202,
+      "summary": "thinking_budget 的值被硬编码成 -1，用户关闭或限制思考的配置被静默忽略",
+      "failure_scenario": "字段还在，用户也还能传值，但这里没有读 self.thinking_budget，而是固定写入 -1（动态思考）。用户传 0 想关掉思考省时间省钱，或者传一个较小的预算，实际都不生效，请求仍然按动态思考跑，token 消耗和延迟都高于预期，而且日志和异常里看不出这件事。",
+      "severity": "P1",
+      "category": "性能",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-004"
+    },
+    {
+      "file": "browser_use/llm/google/chat.py",
+      "line": 393,
+      "summary": "CancelledError 分支永远走不到，超时会被误判成 408 或 502",
+      "failure_scenario": "Python 3.8 起 asyncio.CancelledError 继承自 BaseException，不是 Exception，所以外层 except Exception 捕获不到它，第 393 行的 isinstance(e, asyncio.CancelledError) 判断是死代码，注释里想做的 504 诊断永远不会执行。真正常见的 asyncio.TimeoutError 文本往往是空的，命中不了 'timeout' 关键字，最终 status_code 落成 502，上层就分不清『模型超时』和『服务端错误』。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "CORRECTNESS-005"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\browser-use__browser-use\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\browser-use__browser-use@72f1585.diff\n  caseId              browser-use__browser-use@72f1585\n  --issue             (未传)\n  --taskId            browser-use__browser-use@72f1585\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 4 / not-reached 0\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 4/4 / 新候选 0 / no-issue 4 / 预算跳过 0\n✓ 完成 · 耗时 71.2s · 模型调用 11 次 · token 输入 10,182（未命中） · 输出 7,929 · 缓存命中 148,736（93.6%） · 工具 9 次（主会话 9 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0041\n[time] 阶段耗时 | 总墙钟 72.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (1.1%)\n[time] 阶段 | 六阶段审计 68.0s (94.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 3.3s (4.5%)\n[time] 审计明细 | P1 3.0s (4.4%) | P2 2.2s (3.3%) | P3 3.2s (4.7%) | P4 33.7s (49.6%) | P5 20.2s (29.7%) | P6 5.7s (8.4%)\n[usage] 任务总计 | 模型调用 12 次（Agent 11 + 一次性 1） | token 输入 11,686（未命中） | 输出 8,349 | 缓存命中 148,736（92.7%） | $0.0044\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 1,504 / 输出 420 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\browser-use__browser-use@72f1585\\audit\\20261201_061602_292.json",
+  "token_usage": {
+    "input_tokens": 11686,
+    "output_tokens": 8349,
+    "cache_read_input_tokens": 148736
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 10182,
+      "output_tokens": 7929,
+      "cache_read_input_tokens": 148736
+    },
+    "coverage_repair": {
+      "input_tokens": 1504,
+      "output_tokens": 420,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

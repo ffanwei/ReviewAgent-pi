@@ -1,0 +1,65 @@
+{
+  "instance_id": "sveltejs__svelte@44bec4c",
+  "repo": "sveltejs/svelte",
+  "base_commit": "2af7ba21563f1b7f011ffa9f0c08e4acb473eef3",
+  "head_commit": "44bec4c8b172a47ff300f754463555bbb694bb05",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 350.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "packages/svelte/src/compiler/phases/2-analyze/index.js",
+      "line": 437,
+      "summary": "`maybe_runes` 判定过宽，几乎所有不带 props 的旧组件都会被标成 maybe_runes",
+      "failure_scenario": "新条件只看「没有 `export let`、没有 `$$props`/`$$restProps`、没有显式 `runes={false}`」，但旧式组件还有别的硬标志：`$:` 响应式语句和 `$store` 自动订阅，这两个都没被检查。于是一个典型 Svelte 4 组件（例如只有 `let` 状态 + `$:` + `$store`、完全没有 props）也会被标成 `maybe_runes`，模板求值方式被静默改掉。changeset 标的是 patch，但这实际是存量组件运行时语义的默认变更，升级后表现不可预期。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "SEMANTICS-002"
+    },
+    {
+      "file": "packages/svelte/src/compiler/phases/3-transform/client/visitors/shared/utils.js",
+      "line": 373,
+      "summary": "模板表达式去掉了 `$.untrack` 保护，但组件其余部分仍按旧式模式编译",
+      "failure_scenario": "`build_expression` 在 `maybe_runes` 时直接返回原始表达式，模板表达式从「先静态读依赖、再用 `$.untrack` 求值」变成「在渲染 effect 里直接求值、动态收集依赖」。可同一组件其它地方还是旧式分支：`$.push($$props, analysis.runes)` 传的仍是 `false`，`{#each}` 仍生成 `EACH_ITEM_REACTIVE`，`<select bind:value>` 仍走 legacy 的 `setup_select_synchronization`。两套更新语义混在一起，最直接的后果是：表达式里调用的函数内部读到的状态现在都会变成依赖，函数被调用/副作用被触发的次数变多；若该函数顺手写了状态（如 `{bump()}` 里 `count++`），写入会成为这个渲染 effect 自己的依赖，可能反复调度直到 `effect_update_depth_exceeded`。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "packages/svelte/src/compiler/phases/types.d.ts",
+      "line": 54,
+      "summary": "`maybe_runes` 被声明为必填字段，但模块分析路径没有提供它",
+      "failure_scenario": "`ComponentAnalysis` 把 `maybe_runes` 加成了必填布尔字段，而 `analyze_module` 构造的 analysis 对象（被强转成 `ComponentAnalysis` 传给 walk）里没有这个字段。当前唯一读取它的是客户端 `build_expression`，走不到模块路径，所以现在不会出错；但类型上已经撒谎，后续任何在模块/共享分析路径读 `analysis.maybe_runes` 的代码都会拿到 `undefined`（按 falsy 处理），是埋给下一次改动的坑。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.6,
+      "rule": "TYPES-003"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\sveltejs__svelte\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\sveltejs__svelte@44bec4c.diff\n  caseId              sveltejs__svelte@44bec4c\n  --issue             (未传)\n  --taskId            sveltejs__svelte@44bec4c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 5 / not-reached 8（no-signal=3 budget=5）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 5/8 / 新候选 0 / no-issue 5 / 预算跳过 5 / 验证拒绝 3\n✓ 完成 · 耗时 347.3s · 模型调用 35 次 · token 输入 35,605（未命中） · 输出 43,573 · 缓存命中 1,410,944（97.5%） · 工具 40 次（主会话 40 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0211\n[time] 阶段耗时 | 总墙钟 348.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.3%)\n[time] 阶段 | 六阶段审计 322.8s (92.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 25.0s (7.2%)\n[time] 审计明细 | P1 2.9s (0.9%) | P2 2.6s (0.8%) | P3 2.7s (0.8%) | P4 293.9s (91.1%) | P5 15.8s (4.9%) | P6 4.6s (1.4%)\n[usage] 任务总计 | 模型调用 46 次（Agent 35 + 一次性 11） | token 输入 39,446（未命中） | 输出 45,420 | 缓存命中 1,416,320（97.3%） | $0.0222\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,120 / 输出 1,636 / 缓存 5,376） | 独立证伪 3 次（输入 2,721 / 输出 211 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\sveltejs__svelte@44bec4c\\audit\\20261201_062524_222.json",
+  "token_usage": {
+    "input_tokens": 39446,
+    "output_tokens": 45420,
+    "cache_read_input_tokens": 1416320
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 35605,
+      "output_tokens": 43573,
+      "cache_read_input_tokens": 1410944
+    },
+    "coverage_repair": {
+      "input_tokens": 3841,
+      "output_tokens": 1847,
+      "cache_read_input_tokens": 5376
+    }
+  }
+}

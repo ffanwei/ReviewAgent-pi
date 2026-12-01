@@ -1,0 +1,125 @@
+{
+  "instance_id": "gofr-dev__gofr@49ab394",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "ba0316277a22f508ed645951705f53d151552916",
+  "head_commit": "49ab39432cf4892ee84569099b8065dfe45fae92",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 161.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 9,
+  "review_output": [
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 83,
+      "summary": "后台重试 goroutine 无锁写 Client 的共享字段，与请求路径构成数据竞争",
+      "failure_scenario": "retryConnect 在 Connect() 失败后以 goroutine 形式运行，并在循环里直接给 c.connManager、c.streamManager、c.subManager 赋值；与此同时业务 goroutine 会在 Publish / Subscribe / CreateTopic 里通过 checkClient 读 c.connManager，Health() 也会读它。两边没有任何锁或原子操作，形成数据竞争：go test -race 会直接报 DATA RACE，生产上可能出现读到旧值、字段之间不一致（例如 connManager 已指向新连接而 streamManager 还是旧的/nil）等不确定行为。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.88,
+      "rule": "CONCURRENCY-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 297,
+      "summary": "checkClient 只校验 connManager，重连过程中调用 CreateTopic 会对 nil 的 streamManager 调用而 panic",
+      "failure_scenario": "checkClient 判定可用只要求 c.connManager 非空且已连接，但 CreateTopic/DeleteTopic/CreateStream/DeleteStream/CreateOrUpdateStream 实际使用的是 c.streamManager。retryConnect 里先在第 83 行把 c.connManager 指向新 manager，直到第 93 行才设置 c.streamManager；这中间如果有请求进来，checkClient 会通过，随后对 nil 接口调用方法直接 panic，接口返回 500 甚至进程崩溃。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 52,
+      "summary": "重试 goroutine 没有退出机制，Close() 之后仍会继续建连并留下未关闭的连接",
+      "failure_scenario": "retryConnect 是 `for {}` 死循环，唯一的出口是连接成功。Client.Close() 只关闭当前的 connManager，没有通知该 goroutine 停止。因此服务关停时如果仍处于「连不上服务器」状态，Close 返回后 goroutine 还在每 2 秒尝试建连，一旦连上就把 c.connManager 换成一个新的 manager 且没有任何人再关闭它，造成连接泄漏、进程迟迟无法干净退出（例如在测试或热重启场景中反复新建连接）。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "LIFECYCLE-003"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 19,
+      "summary": "重试间隔被改成 nats.DefaultTimeout，服务器不可用时每 2 秒刷一条 ERROR 日志",
+      "failure_scenario": "nats.DefaultTimeout 是 nats 客户端连接/操作的默认超时常量，不是重试间隔。改用它之后重试频率从 10 秒一次变成 2 秒一次，而 retryConnect 每次失败都会 logger.Errorf，日志量翻五倍；同时 Subscribe 里等连接建立时用的也是这个常量，等待时长随之变短。以后 nats 库若调整 DefaultTimeout，gofr 的重试节奏也会被动改变，行为不再可控。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CONFIG-004"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client_test.go",
+      "line": 908,
+      "summary": "TestClient_retryConnect 的重试用例没有任何断言，重试逻辑改坏了测试也照样通过",
+      "failure_scenario": "这个表驱动测试只有 connSuccess=true 的第一个用例做了断言；「重试后成功」和「JetStream 创建失败后重试成功」两个用例只调用 retryConnect 并 sleep，什么都不校验。而且前两个用例的 EXPECT 用了 MaxTimes(1)，gomock 对「最多一次」的预期在调用没发生时不会失败，所以即使 retryConnect 一次都没重试，测试也是绿的。这正好是本次改动最容易出问题的地方，却没有被覆盖。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.78,
+      "rule": "TEST-005"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/connection_manager.go",
+      "line": 80,
+      "summary": "Connect 改为同步失败并删除重试后，连不上 NATS 会直接启动失败",
+      "failure_scenario": "原来 Connect 在后台 goroutine 里无限重试（time.Sleep(defaultRetryTimeout) 后 continue），调用方总能拿到 nil；现在 Connect 在连接失败时直接返回 err。原调用链若依赖“Connect 不报错、后台重连”的语义，NATS 暂时不可用会让应用启动/初始化直接失败，且不再有自动恢复，可用性下降。属于有意的行为变更，但需要确认调用方已处理错误并自行兜底重试。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "连接失败应保证服务可用性：要么保留重试，要么调用方处理错误并提供退避重连"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/connection_manager.go",
+      "line": 94,
+      "summary": "连接失败日志从 Error 降为 Debug，生产环境连接故障不可见",
+      "failure_scenario": "原代码在连接 NATS 失败时用 cm.logger.Errorf 输出，现在改为 cm.logger.Debugf。Debug 级别在生产通常关闭，首次连接失败（现在还会直接导致 Connect 返回错误）将不会出现在日志中，排障困难。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "连接失败属于关键故障，应以 Error/Warn 级别记录"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/connection_manager.go",
+      "line": 99,
+      "summary": "JetStream 创建失败关闭连接后未把 cm.conn 置空，可能残留旧连接",
+      "failure_scenario": "Connect 可被多次调用（先成功再重连）。第二次调用时若 natsConnector.Connect 成功而 jetStreamCreator.New 失败，代码只 Close 了新连接 connInterface，但 cm.conn/cm.jStream 仍指向上次成功的旧对象；若旧连接已关闭，后续 Publish 里 isConnected() 可能通过旧值误判为已连接，导致使用失效连接。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "重连失败时应清理或标注连接状态，避免使用过期连接"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/connection_manager.go",
+      "line": 117,
+      "summary": "Publish 在 metrics 计数后才检查连接，未连接调用也被计入发布量",
+      "failure_scenario": "新增的 isConnected 检查放在 metrics.IncrementCounter 之后，未连接时也会把 app_pubsub_publish_total_count 自增，发布失败仍被统计为一次发布，指标失真。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "失败/未执行的请求不应被计为成功发布"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\gofr-dev__gofr@49ab394.diff\n  caseId              gofr-dev__gofr@49ab394\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@49ab394\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 7 / no-issue 17 / not-reached 6（no-signal=6）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 19/25 / 新候选 4 / no-issue 17 / 预算跳过 0 / 验证拒绝 6\n✓ 完成 · 耗时 157.3s · 模型调用 16 次 · token 输入 30,584（未命中） · 输出 14,667 · 缓存命中 381,568（92.6%） · 工具 18 次（主会话 18 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0095\n[time] 阶段耗时 | 总墙钟 159.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 2.4s (1.5%)\n[time] 阶段 | 六阶段审计 122.0s (76.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 35.4s (22.2%)\n[time] 审计明细 | P1 6.8s (5.6%) | P2 2.3s (1.9%) | P3 4.6s (3.8%) | P4 50.8s (41.8%) | P5 45.8s (37.6%) | P6 11.3s (9.3%)\n[usage] 任务总计 | 模型调用 25 次（Agent 16 + 一次性 9） | token 输入 48,620（未命中） | 输出 19,420 | 缓存命中 384,128（88.8%） | $0.0133\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 9,760 / 输出 4,119 / 缓存 512） | 独立证伪 4 次（输入 8,276 / 输出 634 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\gofr-dev__gofr@49ab394\\audit\\20261201_050902_063.json",
+  "token_usage": {
+    "input_tokens": 48620,
+    "output_tokens": 19420,
+    "cache_read_input_tokens": 384128
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 30584,
+      "output_tokens": 14667,
+      "cache_read_input_tokens": 381568
+    },
+    "coverage_repair": {
+      "input_tokens": 18036,
+      "output_tokens": 4753,
+      "cache_read_input_tokens": 2560
+    }
+  }
+}

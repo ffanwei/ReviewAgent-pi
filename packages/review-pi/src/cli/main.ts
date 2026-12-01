@@ -66,6 +66,7 @@ import {
 import { formatSmokeDiagnostics, runSmokeProbes } from "../provider/gateway-probe.js";
 import { reviewModelOf } from "../provider/pi-client.js";
 import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { llmUsageToPiUsage } from "../provider/usage-map.js";
 import { measureDiffScale } from "../run/mr-boundary-guard.js";
 import { listChangedFilePaths } from "../run/mr-input.js";
@@ -80,6 +81,7 @@ import {
   modelIdForGateway,
   type ResolvedConfig,
 } from "../shared/config.js";
+import { writeThinkingOffMapping } from "../shared/config-write.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import { setOneShotLifecycleSink } from "../provider/one-shot-llm.js";
 import { reviewRuntimeOf } from "../shared/review-runtime.js";
@@ -294,12 +296,15 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
   // 运行时档（ADR-0045）：`model.presentation` 优先 + oneShotMs；重试次数
   // 来自 limits.retry 的 oneShot 路径（ADR-0051）。业务关闭时这一档也用于
   // 收尾的 tips 语义生成（ADR-0065）。
+  const reportModelId = gatewayPresentationModelId(config, modelId);
+  const reportThinking = thinkingExtrasFor("summary", reportModelId, config.limits.thinking);
   const reportRuntime = {
     apiKey: endpoint.apiKey,
     baseUrl: endpoint.baseUrl,
-    modelId: gatewayPresentationModelId(config, modelId),
+    modelId: reportModelId,
     timeoutMs: config.limits.timeouts.oneShotMs,
     retry: retryPolicyFor(config.limits.retry, "oneShot"),
+    ...(reportThinking !== undefined ? { wireExtras: reportThinking } : {}),
   };
   // 事件通道的 flush/close 与业务生命周期分开（业务关闭时仍要跑）。
   const deliveryEvents: DeliveryEventsPort | undefined =
@@ -660,7 +665,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
 }
 
 
-/** 执行一次 smoke 命令：双探针 → stdout 人话报告；通过 0 / 失败诊断 1 */
+/** 执行一次 smoke 命令：四探针 → stdout 人话报告；通过 0 / 失败诊断 1 */
 async function runSmokeCommand(args: SmokeCliArgs, config: ResolvedConfig): Promise<number> {
   const endpoint = resolveReviewerEndpoint(config);
   // smoke 的 `--model` 是探针目标（合法覆盖，ADR-0093 阶段 1 保留）；
@@ -668,17 +673,42 @@ async function runSmokeCommand(args: SmokeCliArgs, config: ResolvedConfig): Prom
   if (args.model === undefined) {
     requireExplicitModelDefault(config);
   }
+  const modelId = modelIdForGateway(args.model ?? config.model.default, config.reviewer.stripModelPrefix);
   const probes = await runSmokeProbes({
     baseUrl: endpoint.baseUrl,
     apiKey: endpoint.apiKey,
-    modelId: modelIdForGateway(args.model ?? config.model.default, config.reviewer.stripModelPrefix),
+    modelId,
     fetch: globalThis.fetch,
     healthTimeoutMs: config.limits.timeouts.probeHealthMs,
     modelTimeoutMs: config.limits.timeouts.probeModelMs,
     retry: retryPolicyFor(config.limits.retry, "smoke"),
+    thinkingOff: config.limits.thinking.off,
   });
-  await writeStdout(`${formatSmokeDiagnostics(probes)}\n`);
+  let text = formatSmokeDiagnostics(probes);
+  // 只有「实测推理消失」才回写；仅 HTTP 200 不算（Ark 会接受但不生效）。
+  const selected = probes.thinking.selected;
+  if (selected !== undefined && probes.thinking.thinkingObserved) {
+    text += `\n${writeThinkingConfigLine(config.path, modelId, selected.extras)}\n`;
+  }
+  await writeStdout(`${text}\n`);
   return probes.ok ? 0 : 1;
+}
+
+/** thinking-off 回写结果 → 一行 stdout（不含配置内容 / 密钥） */
+function writeThinkingConfigLine(
+  configPath: string,
+  modelId: string,
+  extras: Readonly<Record<string, unknown>>,
+): string {
+  try {
+    const result = writeThinkingOffMapping(configPath, modelId, extras);
+    return result.changed
+      ? `thinking-off config: wrote limits.thinking.off.${result.prefix} to ${configPath}`
+      : `thinking-off config: limits.thinking.off.${result.prefix} already up to date`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `thinking-off config: not written (${message})`;
+  }
 }
 
 /**
