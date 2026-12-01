@@ -1,0 +1,55 @@
+{
+  "instance_id": "timescale__timescaledb@7148e5c",
+  "repo": "timescale/timescaledb",
+  "base_commit": "d0fe7370082dbc57d391d5168705909809bd880f",
+  "head_commit": "7148e5c7d90c9da819a8ca77b79664fac300ca60",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 120.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "sql/policy_api.sql",
+      "line": 94,
+      "summary": "新增的 refresh_newest_first 参数在 C 层没有被读取，用户传 false 会被静默忽略",
+      "failure_scenario": "`add_continuous_aggregate_policy` 的 SQL 签名加了第 11 个参数 `refresh_newest_first`，但真正执行的 C 函数 `policy_refresh_cagg_add` 只读第 0~9 个参数，既没取 `PG_GETARG_BOOL(10)`，也没把它传给 `policy_refresh_cagg_add_internal`，构造策略配置 jsonb 时更没有写入 `POL_REFRESH_CONF_KEY_REFRESH_NEWEST_FIRST`。因此策略配置里永远没有这个键，作业执行时 `policy_refresh_cagg_get_refresh_newest_first()` 总是走 `!found` 分支返回默认值 true。用户写 `refresh_newest_first => false` 既不报错也不生效，这个 MR 声明的特性实际是空转。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.92,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "tsl/src/continuous_aggs/refresh.c",
+      "line": 1145,
+      "summary": "改成 ASC 排序后，批次边界的补丁逻辑仍假设第一行是最新批次，第一批会膨胀成整个刷新窗口",
+      "failure_scenario": "`ORDER BY refresh_start` 的方向现在由新参数控制，但后面构建批次列表时对空边界的修正还是按“第一行=最新、最后一行=最旧”写死的：`i == 0 && end_isnull` 时把该批次的 end 改成 `ts_time_get_noend_or_max()`，`i == SPI_processed - 1 && start_isnull` 时把该批次的 start 改成 `ts_time_get_nobegin_or_min()`。当 `refresh_newest_first=false`（ASC，最旧批次排第一）且策略 `end_offset` 为 NULL 时，第一个批次被扩成 `[最旧起点, 无穷大]`，相当于一次性刷新整个时间窗口，后面的批次再重复刷一遍；`start_offset` 为 NULL 时最后一行（最新批次）会被扩成 `[-无穷大, 结束]`。`buckets_per_batch` 分批和 `max_batches_per_execution` 限流因此在最关键的第一批上失效，作业可能长时间占住后台 worker 甚至撞上 statement timeout。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "CORRECTNESS-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\timescale__timescaledb\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\timescale__timescaledb@7148e5c.diff\n  caseId              timescale__timescaledb@7148e5c\n  --issue             (未传)\n  --taskId            timescale__timescaledb@7148e5c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 9 / not-reached 8（no-signal=2 budget=6）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 9/11 / 新候选 0 / no-issue 9 / 预算跳过 6 / 验证拒绝 2\n✓ 完成 · 耗时 118.7s · 模型调用 10 次 · token 输入 21,880（未命中） · 输出 14,575 · 缓存命中 163,840（88.2%） · 工具 10 次（主会话 10 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0076\n[time] 阶段耗时 | 总墙钟 119.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.6%)\n[time] 阶段 | 六阶段审计 100.5s (84.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 18.3s (15.3%)\n[time] 审计明细 | P1 4.2s (4.2%) | P2 4.9s (4.9%) | P3 8.6s (8.6%) | P4 61.9s (61.7%) | P5 12.5s (12.5%) | P6 8.2s (8.2%)\n[usage] 任务总计 | 模型调用 20 次（Agent 10 + 一次性 10） | token 输入 24,376（未命中） | 输出 16,401 | 缓存命中 170,624（87.5%） | $0.0085\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 467 / 输出 1,654 / 缓存 6,784） | 独立证伪 2 次（输入 2,029 / 输出 172 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\timescale__timescaledb@7148e5c\\audit\\20261201_064027_661.json",
+  "token_usage": {
+    "input_tokens": 24376,
+    "output_tokens": 16401,
+    "cache_read_input_tokens": 170624
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 21880,
+      "output_tokens": 14575,
+      "cache_read_input_tokens": 163840
+    },
+    "coverage_repair": {
+      "input_tokens": 2496,
+      "output_tokens": 1826,
+      "cache_read_input_tokens": 6784
+    }
+  }
+}

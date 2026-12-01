@@ -1,0 +1,95 @@
+{
+  "instance_id": "gofr-dev__gofr@49ab394",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "ba0316277a22f508ed645951705f53d151552916",
+  "head_commit": "49ab39432cf4892ee84569099b8065dfe45fae92",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 174.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 6,
+  "review_output": [
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 83,
+      "summary": "后台重连 goroutine 无锁改写 connManager 等字段，与 Publish/Subscribe 并发读同一批字段",
+      "failure_scenario": "新的 retryConnect 在后台 goroutine 里逐个给 c.connManager（83 行）、c.streamManager（93 行）、c.subManager（94 行）赋值，而 Publish（144 行）、Subscribe（156、158 行）、Close（286-289 行）在请求 goroutine 里读这些字段，Client 里没有任何锁或 atomic 保护。后果有两个：一是 data race，go test -race 会直接失败；二是接口字段由类型和数据两个指针组成，读者可能看到「类型已换、数据还是旧值」的中间状态，进而调用到空指针崩溃，也可能长时间看不到新连接、继续用旧的 connManager 发消息。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.78,
+      "rule": "CONCURRENCY-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 362,
+      "summary": "checkClient 只检查 connManager，streamManager 还是 nil 时 CreateTopic 会 panic",
+      "failure_scenario": "新增的 checkClient 只判断 c、c.connManager 是否为空以及 isConnected()，没有判断 c.streamManager。而 retryConnect 是先赋值 c.connManager（83 行）、再到 93 行才赋值 c.streamManager，中间这段时间里 connManager 已经是 CONNECTED 状态，于是 CreateTopic 通过 checkClient 后直接调用 c.streamManager.CreateStream（301 行），nil 接口调用直接 panic。DeleteTopic、CreateStream、DeleteStream、CreateOrUpdateStream 是同一条路径。启动时连不上、应用继续运行、后台几秒后重连成功的那一刻正好落在这个窗口里。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "NIL-SAFETY-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 52,
+      "summary": "retryConnect 无限循环没有退出条件，Close 也停不掉它",
+      "failure_scenario": "Client.Connect 失败后启动的 retryConnect 只有连上才 break，失败就一直 Errorf 加 Sleep 继续，没有任何取消信号。Client.Close（285-293 行）只关当前 connManager 和 subManager，不会让这个 goroutine 停下来。结果是：NATS 长期不可用时进程里一直挂着重试 goroutine；即使应用已经走关闭流程，它之后仍可能连上并把新连接写进 c.connManager，而这条连接再也没人关，造成 goroutine 与连接资源泄漏。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "RESOURCE-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client.go",
+      "line": 19,
+      "summary": "重试间隔改用 nats.DefaultTimeout，间隔从 10s 变成 2s 且与语义无关",
+      "failure_scenario": "defaultRetryTimeout 原本是自己的 10 * time.Second，现在改成 nats.DefaultTimeout（NATS 库里定义的连接/读写超时，值为 2 秒）。副作用有两个：一是重试变成每 2 秒一次，而 retryConnect 每次失败都打一条 Errorf（77 行），服务端不可用期间错误日志量会涨到原来约 5 倍；二是把「第三方库的操作超时」当成「我们的重试间隔」，以后升级 nats.go 若调整该默认值，重试节奏会跟着变，Subscribe 里 151、163 行的等待时长也会被动改变。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.6,
+      "rule": "RETRY-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/client_test.go",
+      "line": 908,
+      "summary": "retryConnect 测试对「重试后成功」两条用例没有任何断言，且靠真实 sleep 推进",
+      "failure_scenario": "TestClient_retryConnect 的表格里只有第一条用例设了 connSuccess: true，后两条用例跑完 retryConnect 后断言整段跳过，等于「连一次失败再重试成功」「JetStream 创建失败后重试成功」这两个正是本次改动核心的路径完全没有被校验——重连后忘记设置 streamManager/subManager 这类回归测不出来。同时重试靠真实时间推进：905 行直接在当前 goroutine 调 retryConnect，失败分支要睡 defaultRetryTimeout（现在是 2 秒），每条用例外面还额外 Sleep 500ms，整个测试要几秒钟。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.62,
+      "rule": "TESTABILITY-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/pubsub/nats/connection_manager.go",
+      "line": 90,
+      "summary": "Connect 改为同步只试一次，启动时服务器不可用就直接失败",
+      "failure_scenario": "原实现用 go cm.retryConnect() 在后台无限重试，并立即返回 nil，服务启动不依赖 NATS 是否可达。现在 Connect 同步执行，natsConnector.Connect 一旦报错就 return err，没有重试。NATS 启动慢、网络抖动或拓扑未就绪时，应用启动会直接失败，丧失原有容错能力。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "连接初始化应保留失败重试或至少明确传递失败并由上层处理，不能悄悄取消原有重试逻辑"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\gofr-dev__gofr@49ab394.diff\n  caseId              gofr-dev__gofr@49ab394\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@49ab394\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 6 / no-issue 18 / not-reached 6（no-signal=6）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 19/25 / 新候选 1 / no-issue 18 / 预算跳过 0 / 验证拒绝 4\n✓ 完成 · 耗时 171.0s · 模型调用 13 次 · token 输入 18,482（未命中） · 输出 17,972 · 缓存命中 315,392（94.5%） · 工具 13 次（主会话 13 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0085\n[time] 阶段耗时 | 总墙钟 172.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.8s (1.0%)\n[time] 阶段 | 六阶段审计 142.7s (82.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 28.3s (16.4%)\n[time] 审计明细 | P1 5.8s (4.1%) | P2 2.8s (2.0%) | P3 3.3s (2.3%) | P4 89.9s (63.0%) | P5 32.5s (22.8%) | P6 8.4s (5.9%)\n[usage] 任务总计 | 模型调用 22 次（Agent 13 + 一次性 9） | token 输入 32,615（未命中） | 输出 21,301 | 缓存命中 321,024（90.8%） | $0.0114\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 6,656 / 输出 2,958 / 缓存 3,584） | 独立证伪 4 次（输入 7,477 / 输出 371 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\gofr-dev__gofr@49ab394\\audit\\20261201_061111_314.json",
+  "token_usage": {
+    "input_tokens": 32615,
+    "output_tokens": 21301,
+    "cache_read_input_tokens": 321024
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18482,
+      "output_tokens": 17972,
+      "cache_read_input_tokens": 315392
+    },
+    "coverage_repair": {
+      "input_tokens": 14133,
+      "output_tokens": 3329,
+      "cache_read_input_tokens": 5632
+    }
+  }
+}

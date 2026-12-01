@@ -1,0 +1,105 @@
+{
+  "instance_id": "mrdoob__three.js@b55b9e9",
+  "repo": "mrdoob/three.js",
+  "base_commit": "de413e2112ff1ae80599f145b101354a1476976c",
+  "head_commit": "b55b9e97f6d0f5829e4d8fc364949e72b0d9e98c",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 168.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 7,
+  "review_output": [
+    {
+      "file": "src/renderers/webgpu/WebGPUBackend.js",
+      "line": 1329,
+      "summary": "回退分支把派发尺寸写到 computeNodeData 上，dispatchWorkgroups 拿到 undefined 的 y/z",
+      "failure_scenario": "第 1329 行在 dispatchSize 不合法时把它重赋值为 computeNodeData 本身，于是后面写的 x、y、z 全落在 computeNodeData 对象上，而第 1360 行初始化的 computeNodeData.dispatchSize = { x: 0, y: 1, z: 1 } 再没被读过。最终 dispatchWorkgroups 收到 (x, undefined, undefined)，所有不传 dispatchSize 的 compute 派发全部失效。",
+      "severity": "P0",
+      "category": "可靠性",
+      "confidence": 0.9,
+      "rule": "CORRECTNESS-STATE-001"
+    },
+    {
+      "file": "src/nodes/gpgpu/ComputeNode.js",
+      "line": 233,
+      "summary": "新重载把 count 置为 null，dispatchCount 变成 0，compute 静默不执行",
+      "failure_scenario": "TSL 的 compute( node, workgroupSize ) 形式在第二参数是数组时把 count 置为 null，但构造器仍调用 updateDispatchCount()，用 `Math.ceil( count / size )` 推算数量。null 参与算术被当成 0，dispatchCount 直接等于 0。而 ComputeNode.updateBefore 调 renderer.compute( this ) 时从不传 dispatchSize，Renderer 默认的 [ 0, 0, 0 ] 又被判为无效，最终派发 0 个工作组；WebGL 后端则把 null 当实例数传给 drawArraysInstanced。用户按新 JSDoc 写出来的调用算不出任何结果，也没有报错。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.78,
+      "rule": "CORRECTNESS-API-002"
+    },
+    {
+      "file": "src/renderers/webgpu/WebGPUBackend.js",
+      "line": 1348,
+      "summary": "显式 dispatchSize 路径没按 maxComputeWorkgroupsPerDimension 夹取，超限会触发校验错误",
+      "failure_scenario": "新的 isValid 分支把用户传进来的 dispatchSize 原样交给 dispatchWorkgroups，完全没有和 device.limits.maxComputeWorkgroupsPerDimension 比较。旧路径（computeNode.dispatchCount）是做了夹取并往 y 方向拆分的。用户传超过设备上限的尺寸时，WebGPU 会判定派发越界，compute pass 失效并抛校验错误，而不会像旧逻辑那样自动拆分。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "LIMITS-001"
+    },
+    {
+      "file": "src/renderers/webgpu/nodes/WGSLNodeBuilder.js",
+      "line": 1903,
+      "summary": "workgroupSize 长度不为 3 直接抛错，旧的 [ 64 ] 用法构建着色器时崩溃",
+      "failure_scenario": "本次把默认 workgroupSize 从 [ 64 ] 改成 [ 64, 1, 1 ]，同时在 WGSLNodeBuilder 加了 `workgroupSize.length !== 3` 就抛 Error 的硬校验。旧文档给出的默认值就是 [ 64 ]，按旧写法传 compute( node, count, [ 64 ] ) 的项目会在这里直接抛出 'workgroupSize must have 3 elements'，报错信息也没提示应该改成什么。GLSL 后端用 reduce 算总大小，仍接受任意长度，于是同一份代码在两个后端上一个崩一个正常。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.6,
+      "rule": "COMPAT-001"
+    },
+    {
+      "file": "src/renderers/common/Renderer.js",
+      "line": 2393,
+      "summary": "dispatchSize 只有 WebGPU 后端会用，WebGL fallback 后端静默忽略",
+      "failure_scenario": "Renderer.compute 现在把 dispatchSize 作为第 5 个参数传给 backend.compute，但 Backend 抽象声明的 compute 仍然只有 4 个参数，WebGLBackend.compute 也没接收它，实际派发还是用 computeNode.count。结果是同一份显式指定派发尺寸的代码，在 WebGPU 上按 dispatchSize 派发，在 WebGL fallback 后端完全忽略且不报错，两边算出的结果不一致。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.62,
+      "rule": "COMPAT-002"
+    },
+    {
+      "file": "src/renderers/webgpu/WebGPUBackend.js",
+      "line": 1327,
+      "summary": "dispatchSize 有一个分量为 0 或缺失就整体静默回退，调用方无法察觉",
+      "failure_scenario": "isValid 要求三个分量都大于 0，所以 `[ 8, 4 ]`（少写一维）、`[ 8, 4, 0 ]`、`[ 0, 0, 0 ]` 这类输入都会被当成“没传”，静默走 computeNode.dispatchCount 的回退逻辑。调用方以为显式派发生效了，实际派发数量完全不同；而默认值恰好也是 [ 0, 0, 0 ]，让“未传”和“传错”两种情况无法区分。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "VALIDATION-002"
+    },
+    {
+      "file": "src/renderers/webgpu/nodes/WGSLNodeBuilder.js",
+      "line": 2132,
+      "summary": "解构 workgroupSize 未保证存在 Y/Z 分量，undefined 会写进 WGSL 生成非法着色器",
+      "failure_scenario": "_getWGSLComputeCode 里新增 `const [ workgroupSizeX, workgroupSizeY, workgroupSizeZ ] = workgroupSize;` 后，模板直接拼接这三个变量。如果调用方传入的 workgroupSize 只有 1 或 2 个元素（如 `[64]` 或 `[64,1]`），workgroupSizeY/Z 为 undefined，最终生成 `@workgroup_size( 64, undefined, undefined )` 以及 instanceIndex 里带 undefined 的表达式，着色器编译失败，且错误信息难以定位到源头。旧代码 `${workgroupSize}` 对数组会展开为逗号分隔，长度不足时由 WGSL 层报错语义也更明确。建议在使用前补齐默认值（如 `const [x=1,y=1,z=1] = workgroupSize`）或校验长度。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "数组解构未覆盖全部元素时得到 undefined，直接拼入代码生成字符串会产生非法输出"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mrdoob__three.js\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\mrdoob__three.js@b55b9e9.diff\n  caseId              mrdoob__three.js@b55b9e9\n  --issue             (未传)\n  --taskId            mrdoob__three.js@b55b9e9\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 6 / no-issue 2 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 3/5 / 新候选 1 / no-issue 2 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 166.1s · 模型调用 13 次 · token 输入 15,879（未命中） · 输出 22,169 · 缓存命中 212,352（93.0%） · 工具 14 次（主会话 14 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0090\n[time] 阶段耗时 | 总墙钟 167.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.7s (1.0%)\n[time] 阶段 | 六阶段审计 150.5s (89.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 15.7s (9.3%)\n[time] 审计明细 | P1 6.3s (4.2%) | P2 3.2s (2.1%) | P3 7.0s (4.7%) | P4 110.2s (73.3%) | P5 17.4s (11.6%) | P6 6.2s (4.1%)\n[usage] 任务总计 | 模型调用 18 次（Agent 13 + 一次性 5） | token 输入 21,749（未命中） | 输出 24,159 | 缓存命中 212,352（90.7%） | $0.0104\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 3,026 / 输出 1,744 / 缓存 0） | 独立证伪 2 次（输入 2,844 / 输出 246 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\mrdoob__three.js@b55b9e9\\audit\\20261201_063850_830.json",
+  "token_usage": {
+    "input_tokens": 21749,
+    "output_tokens": 24159,
+    "cache_read_input_tokens": 212352
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 15879,
+      "output_tokens": 22169,
+      "cache_read_input_tokens": 212352
+    },
+    "coverage_repair": {
+      "input_tokens": 5870,
+      "output_tokens": 1990,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

@@ -19,6 +19,11 @@ import {
 } from "./constants.js";
 import { PHASE_COUNT, PHASE_INSTRUCTIONS } from "./phases.js";
 import { runAgentReviewLoop } from "./agent-review-loop.js";
+import {
+  createUsageLedger,
+  createUsageScope,
+  type UsageScope,
+} from "../observability/usage-ledger.js";
 
 // agentLoop 钩子驱动循环（#6 P3a）：pi-agent-core Agent 上的
 // 六阶段 + 工具子循环。时序真源 = t-series 审计：
@@ -124,6 +129,7 @@ function scriptedLoop(
   runtime?: ReviewRuntime,
   phaseReplyRepair?: (input: { raw: string; phase: string }) => Promise<string | undefined>,
   phaseBrief?: (index: number) => string | undefined,
+  usageScope?: UsageScope,
 ): ScriptedRun {
   const script = fakeFetch([...replies]);
   const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
@@ -156,6 +162,7 @@ function scriptedLoop(
       runtime: singleAttempt,
       ...(phaseReplyRepair !== undefined ? { phaseReplyRepair } : {}),
       ...(phaseBrief !== undefined ? { phaseBrief } : {}),
+      ...(usageScope !== undefined ? { usageScope } : {}),
     });
   return { run, requestUrls: script.requests.map((request) => request.url) };
 }
@@ -238,6 +245,27 @@ test("单轮直驱 + 工具子循环：phase-2 执行 get_diff 后 recall 收尾
   // 截断留痕：无
   expect(outcome.audit.truncated).toBe(false);
   expect(outcome.audit.truncationReasons).toEqual([]);
+});
+
+test("用量账本：Agent 每轮写一条账，audit.usage 从同一 scope 派生", async () => {
+  const ledger = createUsageLedger();
+  const scope = createUsageScope(ledger, "loop-test");
+  const { run } = scriptedLoop(
+    singleRoundScript(),
+    INITIAL,
+    undefined,
+    undefined,
+    undefined,
+    scope,
+  );
+  const outcome = await run();
+
+  const entries = ledger.entries({ scope: scope.id });
+  expect(entries).toHaveLength(7);
+  expect(entries.every((entry) => entry.source === "agent")).toBe(true);
+  // 账本投影 = 审计 usage；没有第二条手工累加的路径
+  expect(ledger.aggregate({ scope: scope.id, sources: ["agent", "skill", "reply-repair"] }).usage)
+    .toEqual(outcome.usage);
 });
 
 test("Phase 6 缺 complete：按完成处理，不开下一轮（ADR-0105）", async () => {
@@ -615,6 +643,64 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   expect(outcome.toolCalls).toBe(0);
 });
 
+test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保留", async () => {
+  const skill: RuleSkill = {
+    name: "sample-rule",
+    description: "Sample project rule skill",
+    content: "Check every public method for a null guard.",
+    filePath: "C:\\cache\\deadbeef\\sample-rule\\SKILL.md",
+    digest: "deadbeef",
+    source: { kind: "zip", path: ".review-rules/rules.zip" },
+    diagnostics: [],
+  };
+
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(SKILL_CANDIDATE)}]}`, 5),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"RULE-CHECK@sample-rule@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    genericReview: DEFAULT_REVIEW_RUNTIME.limits.genericReview,
+    skillPass: {
+      skills: [skill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 全量真源保留被抑制的主候选；呈现层只保留规则 Skill 候选。
+  expect(outcome.findings.map((finding) => finding.id)).toEqual([
+    SKILL_CANDIDATE.id,
+    "F001",
+  ]);
+  expect(outcome.presentationFindings.map((finding) => finding.id)).toEqual([
+    SKILL_CANDIDATE.id,
+  ]);
+  expect(outcome.suppressedFindingIds).toEqual(["F001"]);
+  expect(outcome.audit.genericReview).toEqual({
+    policy: {
+      severities: ["P2", "P3"],
+      categories: ["可维护", "可读性", "可测试性"],
+    },
+    dropped: 1,
+    bySeverity: { P3: 1 },
+    byCategory: { 可维护: 1 },
+  });
+});
+
 test("Phase 5 解析失败：重试与短窗口修复均失败，留痕后本轮 0 候选继续推进", async () => {
   const { run } = scriptedLoop([
     textReply(phaseText(0), 0),
@@ -661,6 +747,27 @@ test("Phase 5 解析失败：同会话重试成功，候选恢复且审计留痕
   expect(phase5?.parseRetries).toBe(1);
   expect(phase5?.parseRecovered).toBe(true);
   expect(phase5?.parseRecovery).toBe("retry");
+});
+
+test("Phase 5 重复键折叠：判 duplicate-key 并同会话重试，不静默只留最后一条", async () => {
+  const collapsed = '{"candidates":[{"id":"F001","id":"F002"}]}';
+  const { run } = scriptedLoop([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(collapsed, 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ]);
+  const outcome = await run();
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(outcome.audit.requests).toHaveLength(7);
+  expect(outcome.audit.requests[5]?.wireBody).toContain("上一次回复无法解析");
+  expect(outcome.audit.phaseLog[4]?.parseRetries).toBe(1);
+  expect(outcome.audit.phaseLog[4]?.parseRecovered).toBe(true);
+  expect(outcome.audit.phaseLog[4]?.parseRecovery).toBe("retry");
 });
 
 test("Phase 5 解析失败：离线 salvage 成功，不发起重试", async () => {
@@ -900,7 +1007,7 @@ test("检索预算：同文件读取超限后返回跳过文本，计数进审�
     ...base,
     limits: {
       ...base.limits,
-      retrieval: { maxReadsPerFile: 1, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0 },
+      retrieval: { maxReadsPerFile: 1, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
     },
   };
   const replies = [
@@ -921,6 +1028,7 @@ test("检索预算：同文件读取超限后返回跳过文本，计数进审�
     maxReadsPerFile: 1,
     maxConsecutiveEmptySearches: 0,
     maxReadCharsPerRun: 0,
+    diffOnly: false,
     reads: 1,
     readSkips: 1,
     searchSkips: 0,
@@ -938,7 +1046,7 @@ test("检索预算：连续空搜索达到上限后返回跳过文本", async ()
     ...base,
     limits: {
       ...base.limits,
-      retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 1, maxReadCharsPerRun: 0 },
+      retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 1, maxReadCharsPerRun: 0, diffOnly: false },
     },
   };
   const replies = [

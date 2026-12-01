@@ -17,6 +17,7 @@ import type {
   ShardTruncationRecord,
 } from "../contracts/run.js";
 import { buildReviewsExport, writeReviewsAll } from "../export/reviews.js";
+import { findingContentKey } from "../finding/finding-key.js";
 import {
   buildOpenCodeSession,
   writeOpenCodeSession,
@@ -26,22 +27,25 @@ import { buildTranscript, transcriptStem, writeTranscript } from "../export/tran
 import { buildDiffScope } from "../gate/diff-scope.js";
 import { parseUnifiedDiff } from "../diff/parse.js";
 import type { RuleSkill } from "../knowledge/rule-skill.js";
+import { buildLanguageRulesText } from "../knowledge/language-rules.js";
 import type { SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { runAgentReviewLoop } from "../loop/agent-review-loop.js";
 import { createCandidateRepair } from "../loop/candidate-repair.js";
 import { TRUNCATION_MODEL_LENGTH, TRUNCATION_TOOL_BUDGET } from "../loop/constants.js";
-import { buildInitialUserMessage } from "../loop/messages.js";
+import { buildInitialUserMessage, buildRepoInitialUserMessage, type RepoSnapshotFile } from "../loop/messages.js";
 import {
   createRequestTimelineWriter,
   setRequestTimelineSink,
   type TimelineShard,
 } from "../observability/request-timeline.js";
 import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
+import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { buildReviewToolkit } from "../tools/toolkit.js";
 import { createContextLedger } from "../tools/ledger.js";
 import {
@@ -50,10 +54,13 @@ import {
   closeCoverage,
   truncatedRangesFromShardRecords,
 } from "./coverage-ledger.js";
-import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
+import { SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT } from "../loop/system-prompt.js";
+import { repairFilePaths } from "../finding/path-repair.js";
 import { repairCoverageGaps } from "./coverage-repair.js";
+import { createDetachedUsageScope, summarizeUsage, type UsageScope } from "../observability/usage-ledger.js";
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
 import { formatRepoSnapshotModelNote, type RepoSnapshotSideRecord } from "./repo-side.js";
+import { listChangedFilePaths } from "./mr-input.js";
 import {
   buildSkillPhase5Override,
   buildSkillPhase6VerificationNote,
@@ -76,6 +83,13 @@ export interface ReviewPassInput {
   readonly caseId: string;
   readonly repoPath: string;
   readonly issueDescription: string;
+  /**
+   * 输入语义（缺省 `diff`）：repo 模式用 scan 系统提示与文件快照消息。
+   * 不改 `diff` 字段——它仍是工具 / 证据门的底稿。
+   */
+  readonly reviewMode?: "diff" | "repo";
+  /** repo 模式的文件快照；在场时初始消息不走 `buildInitialUserMessage`。 */
+  readonly fileSnapshot?: readonly RepoSnapshotFile[];
   readonly apiKey: string;
   readonly fetch: FetchFunction;
   readonly runtime: ReviewRuntime;
@@ -124,6 +138,11 @@ export interface ReviewPassInput {
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
   /** 分片标签（ADR-0076 请求时间线）：多片才在场，单片路径缺席 */
   readonly shard?: TimelineShard;
+  /**
+   * 用量账本作用域（ADR-0066）：本 pass 的 Agent / Skill / 一次性调用统一
+   * 写这里；缺席 = 直调 / 测试，自动建独立作用域。
+   */
+  readonly usageScope?: UsageScope;
   readonly emit: RunProgressSink;
 }
 
@@ -132,6 +151,13 @@ export interface ReviewPassResult {
   readonly startedAt: Date;
   readonly finishedAt: Date;
   readonly findings: readonly Finding[];
+  /**
+   * 呈现层 findings（全量去掉 genericReview 抑制命中项）：中文 tips / MCP
+   * 上报用；`reviews_all.json` 用全量 `findings`。
+   */
+  readonly presentationFindings: readonly Finding[];
+  /** 被呈现层抑制的 finding 内容键：分片聚合后重新投影用 */
+  readonly suppressedFindingKeys: readonly string[];
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
@@ -166,8 +192,10 @@ export async function runReviewPass(input: ReviewPassInput): Promise<ReviewPassR
   await mkdir(input.runDir, { recursive: true });
   const timeline = createRequestTimelineWriter(input.runDir);
   setRequestTimelineSink(timeline.sink);
+  const usageScope =
+    input.usageScope ?? createDetachedUsageScope(`pass-${input.caseId}-r${String(input.rep)}`);
   try {
-    return await executeReviewPass(input, coverage);
+    return await executeReviewPass(input, coverage, usageScope);
   } catch (error) {
     // 失败路径：审计不会落盘，账本单独留一份失败现场；失败原因统一记为
     // flow-error，未回填的 hunk 不静默成「已审」。
@@ -283,7 +311,11 @@ function skillReviewAuditFacts(profile: SkillReviewProfile): {
 async function executeReviewPass(
   input: ReviewPassInput,
   coverage: CoverageLedger,
+  usageScope: UsageScope,
 ): Promise<ReviewPassResult> {
+  // Zone A 按输入语义二选一：MR 缺省仍是 SYSTEM_PROMPT（逐字节不变）；
+  // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
+  const systemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
   // Skill 包识别（确定性）：只在本次 diff 命中 skill 根时追加清单；
   // 未命中 = undefined，初始消息、阶段消息与位置门都与全代码路径逐字节一致。
   const skillReview = detectSkillReview(input.diff, input.repoPath);
@@ -294,18 +326,37 @@ async function executeReviewPass(
     skillReview === undefined
       ? undefined
       : buildSkillReviewBrief(skillReview, { ruleSkillLoaded });
+  // 语言缺陷清单（ADR-0118）：只接在 Phase 5，按本次 pass 的文件集合选规则。
+  // 关闭时返回 undefined，Phase 消息与既有字节完全一致。
+  const languageRulesMode = input.reviewMode === "repo" ? "repo" : "mr";
+  const languageRulesEnabled =
+    input.reviewMode === "repo"
+      ? input.runtime.limits.languageRules.repo
+      : input.runtime.limits.languageRules.mr;
+  const languageRuleFiles = languageRulesEnabled
+    ? input.reviewMode === "repo"
+      ? (input.fileSnapshot?.map((file) => file.path) ?? listChangedFilePaths(input.diff))
+      : listChangedFilePaths(input.diff)
+    : [];
+  const languageRulesText = languageRulesEnabled
+    ? buildLanguageRulesText(languageRuleFiles, languageRulesMode)
+    : undefined;
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
   const phaseBrief =
-    skillReview === undefined
+    skillReview === undefined && languageRulesText === undefined
       ? undefined
       : (index: number): string | undefined => {
-          if (index === 4) {
-            return buildSkillPhase5Override(skillReview, { ruleSkillLoaded });
+          const parts: string[] = [];
+          if (skillReview !== undefined && index === 4) {
+            parts.push(buildSkillPhase5Override(skillReview, { ruleSkillLoaded }));
           }
-          if (index === 5) {
-            return buildSkillPhase6VerificationNote();
+          if (skillReview !== undefined && index === 5) {
+            parts.push(buildSkillPhase6VerificationNote());
           }
-          return undefined;
+          if (index === 4 && languageRulesText !== undefined) {
+            parts.push(languageRulesText);
+          }
+          return parts.length > 0 ? parts.join("\n\n") : undefined;
         };
   // ADR-0109：只有 --repo 停在 base / mixed 侧时才追加可执行提示；head 是大多数
   // 情况，保持初始消息逐字节不变。提示放在 extra section 末尾，模型最后看到。
@@ -318,12 +369,20 @@ async function executeReviewPass(
   const initialContextMessages = [
     {
       role: "user" as const,
-      content: buildInitialUserMessage(
-        input.caseId,
-        input.issueDescription,
-        input.initialDiff,
-        extraSections.length > 0 ? extraSections.join("\n\n") : undefined,
-      ),
+      content:
+        input.fileSnapshot !== undefined
+          ? buildRepoInitialUserMessage(
+              input.caseId,
+              input.issueDescription,
+              input.fileSnapshot,
+              extraSections.length > 0 ? extraSections.join("\n\n") : undefined,
+            )
+          : buildInitialUserMessage(
+              input.caseId,
+              input.issueDescription,
+              input.initialDiff,
+              extraSections.length > 0 ? extraSections.join("\n\n") : undefined,
+            ),
     },
   ];
 
@@ -332,6 +391,7 @@ async function executeReviewPass(
     diff: input.diff,
     runtime: input.runtime,
     ledgerMode: "enabled",
+    diffOnly: input.runtime.limits.retrieval.diffOnly,
   });
 
   // skill 会话的八工具 toolkit：每个 skill 按 Phase-5 ledger 快照分叉一次
@@ -343,6 +403,7 @@ async function executeReviewPass(
       diff: input.diff,
       runtime: input.runtime,
       ledger: createContextLedger(seed),
+      diffOnly: input.runtime.limits.retrieval.diffOnly,
       ...(skill.filePath.length > 0 ? { skillPackRoot: path.dirname(skill.filePath) } : {}),
     });
 
@@ -370,16 +431,24 @@ async function executeReviewPass(
             ? buildEvidenceFileReader(input.repoPath, input.diff)
             : () => null,
         };
+  const candidateRepairExtras = thinkingExtrasFor(
+    "candidate-repair",
+    input.modelId,
+    input.runtime.limits.thinking,
+  );
   const outcome = await runAgentReviewLoop({
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt,
+    ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
     initialContextMessages,
     toolkit,
     apiKey: input.apiKey,
     runtime: input.runtime,
+    genericReview: input.runtime.limits.genericReview,
     ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
     modelId: input.modelId,
     fetch: input.fetch,
     includeLedgerAudit: true,
+    usageScope,
     onProgress: input.emit,
     ...(input.shard !== undefined ? { shard: input.shard } : {}),
     ...(scope !== undefined ? { scope } : {}),
@@ -399,21 +468,40 @@ async function executeReviewPass(
       modelId: input.modelId,
       timeoutMs: input.runtime.limits.timeouts.oneShotMs,
       retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
+      usageScope,
+      ...(candidateRepairExtras !== undefined ? { wireExtras: candidateRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     }),
   });
 
+  // Finding 路径修复（ADR-0120）：模型偶发把 file 写错几个字符，先按本遍
+  // 已知文件全集（全仓 = 本组送检文件；MR = 本遍 diff）修正到真实路径，
+  // 再回填覆盖账本 / 组装报文。修不准就保持原样，绝不跨文件猜。
+  const knownFindingFiles =
+    input.reviewMode === "repo"
+      ? (input.fileSnapshot?.map((file) => file.path) ?? listChangedFilePaths(input.diff))
+      : listChangedFilePaths(input.diff);
+  const pathRepair = repairFilePaths(outcome.findings, knownFindingFiles);
+  const outcomeFindings = pathRepair.items;
+  // 路径修复后才算内容键：抑制集合按 id 回溯到修复后的全量 finding。
+  const suppressedMainIds = new Set(outcome.suppressedFindingIds);
+  const suppressedMainKeys = outcomeFindings
+    .filter((finding) => suppressedMainIds.has(finding.id))
+    .map((finding) => findingContentKey(finding));
+
   // 覆盖收口（F-01a）：finding 按新侧行号回填 candidate；F-01b 启用时再对
   // 仍未覆盖的 hunk 发独立补漏请求，补漏候选仍走同一候选门。
-  const mainCoverage = backfillCandidates(coverage, outcome.findings, "main");
+  const mainCoverage = backfillCandidates(coverage, outcomeFindings, "main");
   const repairLimits = input.runtime.limits.coverage.repair;
   const repair =
     repairLimits.enabled
       ? await repairCoverageGaps({
           diff: input.diff,
           ledger: mainCoverage,
-          findings: outcome.findings,
+          findings: outcomeFindings,
           limits: repairLimits,
+          thinking: input.runtime.limits.thinking,
+          genericReview: input.runtime.limits.genericReview,
           ...(scope !== undefined ? { scope } : {}),
           llm: {
             baseUrl: repairModel.baseUrl,
@@ -421,12 +509,27 @@ async function executeReviewPass(
             modelId: input.modelId,
             timeoutMs: input.runtime.limits.timeouts.oneShotMs,
             retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
+            usageScope,
             ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
           },
         })
       : undefined;
   const findings =
-    repair === undefined ? outcome.findings : [...outcome.findings, ...repair.findings];
+    repair === undefined ? outcomeFindings : [...outcomeFindings, ...repair.findings];
+  const suppressedFindingKeys = [
+    ...new Set([
+      ...suppressedMainKeys,
+      ...(repair?.suppressedFindingKeys ?? []),
+    ]),
+  ];
+  const suppressedKeySet = new Set(suppressedFindingKeys);
+  const presentationFindings = findings.filter(
+    (finding) => !suppressedKeySet.has(findingContentKey(finding)),
+  );
+  const genericReview = mergeGenericReviewSuppressions(
+    outcome.audit.genericReview,
+    repair?.genericReview,
+  );
   // 补漏是一次性调用：成本记在 `coverageRepair.usage` 与 one-shot 账本，
   // 不并入主会话 usage（避免与 one-shot 汇总重复计数）。
   const usage = outcome.usage;
@@ -448,11 +551,13 @@ async function executeReviewPass(
     runId,
     finishedAt,
     runDir: input.runDir,
+    systemPrompt,
     records: outcome.skillPassLog,
     transcripts: outcome.skillTranscripts,
   });
   const tipsFilter = summarizeTipsFilter(findings, input.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(findings, input.tipsSeverityMin);
+  const usageLedger = summarizeUsage(usageScope.ledger, { scope: usageScope.id });
   const audit: RunAudit = {
     ...outcome.audit,
     coverage: closedCoverage,
@@ -461,6 +566,8 @@ async function executeReviewPass(
     ...(outcome.audit.skillPassLog !== undefined ? { skillPassLog: persisted.records } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
+    ...(genericReview !== undefined ? { genericReview } : {}),
+    ...(pathRepair.repairs.length > 0 ? { pathRepairs: pathRepair.repairs } : {}),
     ...(skillReview !== undefined
       ? {
           skillReview: {
@@ -472,6 +579,7 @@ async function executeReviewPass(
         }
       : {}),
     ...(input.modelFallback !== undefined ? { modelFallback: input.modelFallback } : {}),
+    ...(usageLedger.calls > 0 ? { usageLedger } : {}),
   };
   const auditContent = buildAuditFileContent({
     runId,
@@ -504,6 +612,7 @@ async function executeReviewPass(
     runId,
     finishedAt,
     runDir: input.runDir,
+    systemPrompt,
     capture: outcome.transcript,
     complete: outcome.complete,
     truncated: outcome.audit.truncated,
@@ -513,6 +622,7 @@ async function executeReviewPass(
   const reviewsPath = await persistReviewsEn({
     caseId: input.caseId,
     rep: input.rep,
+    source: input.reviewMode === "repo" ? "repo-scan" : "mr",
     runId,
     modelId: input.modelId,
     finishedAt,
@@ -525,6 +635,8 @@ async function executeReviewPass(
     startedAt: input.startedAt,
     finishedAt,
     findings,
+    presentationFindings,
+    suppressedFindingKeys,
     usage,
     rounds: outcome.rounds,
     toolCalls: outcome.toolCalls,
@@ -554,6 +666,7 @@ async function persistSkillTranscripts(args: {
   readonly runId: string;
   readonly finishedAt: Date;
   readonly runDir: string;
+  readonly systemPrompt: string;
   readonly records: readonly RuleSkillPassRecord[];
   readonly transcripts: readonly SkillPassTranscript[];
 }): Promise<{
@@ -586,7 +699,7 @@ async function persistSkillTranscripts(args: {
       runId: args.runId,
       caseId: args.caseId,
       repoPath: args.repoPath,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: args.systemPrompt,
       capture: transcript.capture,
       complete: transcript.complete,
       truncated: transcript.truncated,
@@ -599,7 +712,7 @@ async function persistSkillTranscripts(args: {
     // 同 run 的主会话；sessionId 与原生 `info.id` 同值、稳定且全局唯一。
     const compat = buildOpenCodeSession({
       info: content.info,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: args.systemPrompt,
       messages: transcript.capture.messages,
       parentID: transcriptStem(args.runId),
       seedCount: transcript.seedCount,
@@ -637,6 +750,7 @@ async function persistTranscript(args: {
   readonly runId: string;
   readonly finishedAt: Date;
   readonly runDir: string;
+  readonly systemPrompt: string;
   readonly capture: Parameters<typeof buildTranscript>[0]["capture"];
   readonly complete: boolean;
   readonly truncated: boolean;
@@ -647,7 +761,7 @@ async function persistTranscript(args: {
     runId: args.runId,
     caseId: args.caseId,
     repoPath: args.repoPath,
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt: args.systemPrompt,
     capture: args.capture,
     complete: args.complete,
     truncated: args.truncated,
@@ -657,7 +771,7 @@ async function persistTranscript(args: {
   // 父会话无 `seedCount`（全量），`subagents` 让 viewer 能点进各子会话。
   const compat = buildOpenCodeSession({
     info: content.info,
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt: args.systemPrompt,
     messages: args.capture.messages,
     ...(args.subagents.length > 0 ? { subagents: args.subagents } : {}),
   });
@@ -673,12 +787,13 @@ async function persistReviewsEn(args: {
   readonly modelId: string;
   readonly finishedAt: Date;
   readonly runDir: string;
+  readonly source: string;
   readonly findings: readonly Finding[];
 }): Promise<string> {
   const envelope = buildReviewsExport({
     generatedAt: args.finishedAt,
     runId: args.runId,
-    source: "mr",
+    source: args.source,
     caseId: args.caseId,
     rep: args.rep,
     model: args.modelId,

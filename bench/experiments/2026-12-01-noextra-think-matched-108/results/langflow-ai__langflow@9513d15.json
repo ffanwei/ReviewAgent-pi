@@ -1,0 +1,55 @@
+{
+  "instance_id": "langflow-ai__langflow@9513d15",
+  "repo": "langflow-ai/langflow",
+  "base_commit": "d035e41e631f0da97bdc0e93e7afdae78d5e94da",
+  "head_commit": "9513d152197e5336fbc00eb6b891f1ffb25ad62d",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 83.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "src/backend/base/langflow/graph/vertex/base.py",
+      "line": 637,
+      "summary": "_log_transaction_async 重复获取已被持有的 asyncio.Lock，导致图执行永久卡死",
+      "failure_scenario": "get_result 已经用 async with self._lock 把锁拿住了，然后在锁里调用 _get_result，_get_result 现在又 await _log_transaction_async，而 _log_transaction_async 内部第二次 async with self._lock。asyncio.Lock 不可重入，同一个协程第二次 acquire 会永远等下去。只要图有 flow_id（正常跑流程时都有），每次读取上游结果都会走到这里，整个流程挂起不返回，也不会抛异常。",
+      "severity": "P0",
+      "category": "可靠性",
+      "confidence": 0.93,
+      "rule": "CONCURRENCY-001"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/vertex/base.py",
+      "line": 677,
+      "summary": "未 built 分支因 await 日志失败而丢失原始 ValueError",
+      "failure_scenario": "在组件未构建的分支里，先 await _log_transaction_async 再 raise ValueError。若日志记录抛异常（如 flow_id 非法、DB/IO 错误），原始“未构建”ValueError 会被替换成日志异常，调用方拿到误导性错误且错误分类改变。同时该分支本意是失败路径，日志失败不应阻断主错误抛出。建议用 try/except 包裹日志调用或 suppress 掉日志异常后再 raise ValueError。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "错误处理：日志/副作用失败不应覆盖主业务异常"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\langflow-ai__langflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\langflow-ai__langflow@9513d15.diff\n  caseId              langflow-ai__langflow@9513d15\n  --issue             (未传)\n  --taskId            langflow-ai__langflow@9513d15\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 1 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 2/4 / 新候选 1 / no-issue 1 / 预算跳过 0 / 验证拒绝 2\n✓ 完成 · 耗时 78.3s · 模型调用 11 次 · token 输入 10,339（未命中） · 输出 8,556 · 缓存命中 116,736（91.9%） · 工具 13 次（主会话 13 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0042\n[time] 阶段耗时 | 总墙钟 80.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.8s (2.2%)\n[time] 阶段 | 六阶段审计 65.7s (81.9%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 12.7s (15.9%)\n[time] 审计明细 | P1 5.5s (8.4%) | P2 1.9s (2.9%) | P3 4.4s (6.8%) | P4 28.2s (43.1%) | P5 23.1s (35.2%) | P6 2.4s (3.7%)\n[usage] 任务总计 | 模型调用 16 次（Agent 11 + 一次性 5） | token 输入 13,967（未命中） | 输出 9,714 | 缓存命中 117,632（89.4%） | $0.0050\n[usage] 一次性明细 | 解析修复 1 次（输入 1,137 / 输出 1,047 / 缓存 0） | 覆盖补漏 2 次（输入 1,165 / 输出 985 / 缓存 896） | 独立证伪 2 次（输入 2,463 / 输出 173 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\langflow-ai__langflow@9513d15\\audit\\20261201_061112_323.json",
+  "token_usage": {
+    "input_tokens": 13967,
+    "output_tokens": 9714,
+    "cache_read_input_tokens": 117632
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 10339,
+      "output_tokens": 8556,
+      "cache_read_input_tokens": 116736
+    },
+    "coverage_repair": {
+      "input_tokens": 3628,
+      "output_tokens": 1158,
+      "cache_read_input_tokens": 896
+    }
+  }
+}

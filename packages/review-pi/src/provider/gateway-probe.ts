@@ -10,6 +10,7 @@ import {
   type RetryPolicy,
 } from "../shared/llm-retry.js";
 import { extractChatUsage, type RawWireUsage } from "../shared/wire-usage.js";
+import { resolveThinkingOffExtras } from "./thinking-extras.js";
 
 // usage 提取器已下沉到 `shared/wire-usage.ts`（一次性调用与 e2e 录制共用）；
 // 这里 re-export 保持既有导入路径（`provider/gateway-probe.js`）不变。
@@ -37,7 +38,9 @@ export type ProbeFailureKind =
   | "REQUEST_REJECTED"
   | "RATE_LIMITED"
   | "SERVER_ERROR"
-  | "MALFORMED_RESPONSE";
+  | "MALFORMED_RESPONSE"
+  | "STREAM_UNSUPPORTED"
+  | "STREAM_MALFORMED";
 
 export const DEFAULT_HEALTH_TIMEOUT_MS = 15_000;
 export const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
@@ -76,6 +79,81 @@ export interface ModelProbeResult {
   readonly rawUsage?: RawWireUsage;
 }
 
+/** 流式探针：检视主链路走 SSE，非流式通过不能代表检视能跑 */
+export interface StreamProbeInput extends ModelProbeInput {}
+
+export interface StreamProbeResult {
+  readonly ok: boolean;
+  readonly failureKind?: ProbeFailureKind;
+  readonly diagnostic: string;
+  readonly detail?: string;
+  /** 收到的 SSE data 帧数（含空 delta；用于诊断） */
+  readonly chunks?: number;
+  readonly rawUsage?: RawWireUsage;
+}
+
+/** thinking-off 候选字段（按网关族；按顺序探测） */
+export interface ThinkingOffCandidate {
+  readonly key: string;
+  readonly extras: Readonly<Record<string, unknown>>;
+}
+
+export const DEFAULT_THINKING_OFF_CANDIDATES: readonly ThinkingOffCandidate[] = [
+  { key: "thinking.type=disabled", extras: { thinking: { type: "disabled" } } },
+  {
+    key: "chat_template_kwargs.enable_thinking=false",
+    extras: { chat_template_kwargs: { enable_thinking: false } },
+  },
+  { key: "enable_thinking=false", extras: { enable_thinking: false } },
+];
+
+/**
+ * 多级思考探针问题（从便宜到接近真实检视任务）。
+ *
+ * 混合推理模型常按难度自适应：简单算术不思考，多步边界分析才思考。
+ * 只用第一题会把「简单问题不 think」误判成「模型不思考」。
+ */
+export const THINKING_PROBE_PROMPTS: readonly string[] = [
+  "请先逐步思考，再回答：17 × 19 等于多少？",
+  "请先逐步思考，再回答：一个函数先把数组按绝对值排序，再取前 k 个求和并返回平均值。当 k 大于数组长度、数组为空、或数组含 NaN 时分别会发生什么？给出边界判断的修复思路。",
+];
+/** 兼容旧导出：第一题（最便宜） */
+export const THINKING_PROBE_PROMPT = THINKING_PROBE_PROMPTS[0] ?? "";
+const THINKING_PROBE_MAX_TOKENS = 192;
+
+export interface ThinkingProbeInput extends ModelProbeInput {
+  /** 当前配置里该模型命中的 extras（优先探测，避免无谓写回） */
+  readonly currentExtras?: Readonly<Record<string, unknown>>;
+  /** 覆盖候选（测试用；缺省 DEFAULT_THINKING_OFF_CANDIDATES） */
+  readonly candidates?: readonly ThinkingOffCandidate[];
+}
+
+export interface ThinkingCandidateResult {
+  readonly key: string;
+  readonly extras: Readonly<Record<string, unknown>>;
+  /** HTTP 200 且回包可解析 */
+  readonly accepted: boolean;
+  /** accepted 且实测推理信号消失 */
+  readonly disabled: boolean;
+  readonly diagnostic: string;
+}
+
+export interface ThinkingProbeResult {
+  /** 探针本身跑通（鉴权/网络/可解析）；不代表已找到可写回的字段 */
+  readonly ok: boolean;
+  /** 基线是否真的观测到推理（无推理 = 模型不思考，无需写回） */
+  readonly thinkingObserved: boolean;
+  readonly baselineReasoningContent: boolean;
+  readonly baselineReasoningTokens?: number;
+  readonly candidates: readonly ThinkingCandidateResult[];
+  /** 本次真正触发思考的探针问题（候选字段用它做同题对照） */
+  readonly probePrompt?: string;
+  /** 实测可关闭推理的字段；仅 verified 时建议写回 */
+  readonly selected?: ThinkingOffCandidate;
+  readonly diagnostic: string;
+  readonly detail?: string;
+}
+
 export interface SmokeProbeInput {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -85,6 +163,8 @@ export interface SmokeProbeInput {
   readonly modelTimeoutMs?: number;
   /** 重试策略（缺省 1 次尝试 = 不重试；来自 `limits.retry.smokeAttempts`） */
   readonly retry?: RetryPolicy;
+  /** 当前 thinkingOff 映射（命中项优先探测） */
+  readonly thinkingOff?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
 export interface SmokeProbesResult {
@@ -92,6 +172,9 @@ export interface SmokeProbesResult {
   readonly modelId: string;
   readonly health: GatewayHealthResult;
   readonly model: ModelProbeResult;
+  readonly stream: StreamProbeResult;
+  readonly thinking: ThinkingProbeResult;
+  /** 主链路可用性：健康 + 非流式 + 流式；thinking 探针只作建议，不改变退出码 */
   readonly ok: boolean;
 }
 
@@ -188,6 +271,470 @@ export async function probeModelReachability(input: ModelProbeInput): Promise<Mo
   return classifyModelResponse(input, outcome.value.status, outcome.value.bodyText);
 }
 
+/**
+ * 流式探针：与真跑同形的最小 `stream:true` 请求。
+ *
+ * 非流式通过 ≠ 检视可跑：只支持非流式的网关会让 smoke 绿、检视请求失败。
+ * 判定只看有没有真正的 SSE data 帧；回包是单个 chat.completion JSON =
+ * 网关忽略了 stream=true（STREAM_UNSUPPORTED）。
+ */
+export async function probeStreaming(input: StreamProbeInput): Promise<StreamProbeResult> {
+  const timeoutMs = input.modelTimeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
+  const fetch = input.fetch ?? globalThis.fetch;
+  const policy = input.retry ?? SINGLE_ATTEMPT_POLICY;
+  const body = JSON.stringify({
+    model: input.modelId,
+    messages: [{ role: "user", content: "ping" }],
+    max_tokens: 1,
+    stream: true,
+  });
+  const outcome = await runWithRetry(
+    policy,
+    async (): Promise<RetryAttempt<{ readonly status: number; readonly bodyText: string }>> => {
+      let response: Response;
+      try {
+        response = await withTimeout(
+          fetch(`${input.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${input.apiKey}` },
+            body,
+            signal: AbortSignal.timeout(timeoutMs),
+          }),
+          timeoutMs,
+          "streaming probe",
+        );
+      } catch (error) {
+        return { ok: false, failure: classifyThrownFailure(error, "streaming probe") };
+      }
+      if (response.status >= 400) {
+        const bodyText = await response.text().catch(() => "");
+        return {
+          ok: false,
+          failure: classifyHttpFailure(response.status, response.headers, bodyText, policy),
+        };
+      }
+      const bodyText = await readStreamPreview(response).catch(() => "");
+      return { ok: true, value: { status: response.status, bodyText } };
+    },
+  );
+  if (!outcome.ok) {
+    const failure = outcome.failure;
+    if (failure.status !== undefined) {
+      // 4xx / 5xx 的归因与非流式一致（鉴权、模型、限流、路径）。
+      const classified = classifyModelResponse(input, failure.status, failure.bodyText ?? "");
+      return {
+        ok: false,
+        ...(classified.failureKind !== undefined ? { failureKind: classified.failureKind } : {}),
+        diagnostic: classified.diagnostic,
+        ...(classified.detail !== undefined ? { detail: classified.detail } : {}),
+      };
+    }
+    const error = probeErrorOf(failure);
+    const detail = errorSummary(error);
+    return {
+      ok: false,
+      failureKind: "UNREACHABLE",
+      diagnostic: unreachableDiagnostic(input.baseUrl, error),
+      ...(detail !== undefined ? { detail } : {}),
+    };
+  }
+
+  const text = outcome.value.bodyText;
+  const sse = parseSseText(text);
+  if (sse.chunks > 0) {
+    return {
+      ok: true,
+      diagnostic:
+        `model "${input.modelId}" streams at ${input.baseUrl} ` +
+        `(SSE chunks=${String(sse.chunks)}${sse.done ? ", [DONE]" : ""})` +
+        (sse.usage !== undefined
+          ? `; probe usage: input ${String(sse.usage.promptTokens - sse.usage.cacheReadTokens)}, ` +
+            `output ${String(sse.usage.completionTokens)}.`
+          : "."),
+      chunks: sse.chunks,
+      ...(sse.usage !== undefined ? { rawUsage: sse.usage } : {}),
+    };
+  }
+
+  const json = parseJsonOrNull(text);
+  const jsonHasChoices =
+    typeof json === "object" && json !== null && Array.isArray((json as { choices?: unknown }).choices);
+  if (jsonHasChoices) {
+    return {
+      ok: false,
+      failureKind: "STREAM_UNSUPPORTED",
+      diagnostic:
+        `the gateway ignored stream=true and returned a single non-streaming completion at ${input.baseUrl}. ` +
+        "This endpoint only supports non-streaming requests, but the review loop uses SSE; the smoke would " +
+        "pass while every review turn fails. Point reviewer.baseUrl at a streaming-capable endpoint.",
+      detail: `response excerpt: ${excerpt(text)}`,
+    };
+  }
+  return {
+    ok: false,
+    failureKind: "STREAM_MALFORMED",
+    diagnostic:
+      sse.dataFrames > 0
+        ? `the gateway returned SSE frames but none carried a chat.completion chunk at ${input.baseUrl}.`
+        : `the gateway returned no SSE data frames for stream=true at ${input.baseUrl} ` +
+          "(the endpoint may not support streaming).",
+    detail: `response excerpt: ${sse.errorText ?? excerpt(text)}`,
+  };
+}
+
+/** 读 SSE 预览：拿到首个含 choices 的帧即停，不等网关关闭长连接 */
+async function readStreamPreview(response: Response, maxChars = 64 * 1024): Promise<string> {
+  const body = response.body;
+  if (body === null || typeof body.getReader !== "function") {
+    return response.text();
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < maxChars) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      text += decoder.decode(value, { stream: true });
+      if (text.includes("[DONE]") || /"choices"\s*:/.test(text)) {
+        break;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return text;
+}
+
+interface SseSummary {
+  readonly dataFrames: number;
+  readonly chunks: number;
+  readonly done: boolean;
+  readonly errorText?: string;
+  readonly usage?: RawWireUsage;
+}
+
+function parseSseText(text: string): SseSummary {
+  let dataFrames = 0;
+  let chunks = 0;
+  let done = false;
+  let errorText: string | undefined;
+  let usage: RawWireUsage | undefined;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) {
+      continue;
+    }
+    dataFrames += 1;
+    const payload = line.slice(5).trim();
+    if (payload === "[DONE]") {
+      done = true;
+      continue;
+    }
+    const parsed = parseJsonOrNull(payload);
+    if (parsed === null) {
+      continue;
+    }
+    const error = errorTextOf(parsed);
+    if (error !== null) {
+      errorText = error;
+      continue;
+    }
+    const choices = (parsed as { choices?: unknown }).choices;
+    if (Array.isArray(choices)) {
+      chunks += 1;
+      const frameUsage = extractChatUsage(parsed);
+      if (frameUsage !== null) {
+        usage = frameUsage;
+      }
+    }
+  }
+  return {
+    dataFrames,
+    chunks,
+    done,
+    ...(errorText !== undefined ? { errorText } : {}),
+    ...(usage !== undefined ? { usage } : {}),
+  };
+}
+
+/**
+ * thinking-off 字段探测：基线请求先确认模型真的会思考，再逐个候选字段
+ * 请求；只有**实测推理信号消失**才算 verified（仅 HTTP 200 不算——例如
+ * Ark 接受 `chat_template_kwargs` 但不生效）。
+ */
+export async function probeThinkingOff(input: ThinkingProbeInput): Promise<ThinkingProbeResult> {
+  const timeoutMs = input.modelTimeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
+  const fetch = input.fetch ?? globalThis.fetch;
+  const policy = input.retry ?? SINGLE_ATTEMPT_POLICY;
+  // 逐级升难度：简单题不思考的模型，用多步代码分析再试一次。
+  let baseline: ThinkingProbeReply | undefined;
+  let baselinePrompt: string | undefined;
+  let baselineSignal: { readonly hasContent: boolean; readonly reasoningTokens?: number } | undefined;
+  for (const prompt of THINKING_PROBE_PROMPTS) {
+    const reply = await postThinkingProbe(fetch, input, timeoutMs, policy, prompt, undefined);
+    if (!reply.ok) {
+      return {
+        ok: false,
+        thinkingObserved: false,
+        baselineReasoningContent: false,
+        candidates: [],
+        diagnostic:
+          reply.status !== undefined
+            ? `thinking probe could not establish a baseline (HTTP ${String(reply.status)}): ${reply.diagnostic}`
+            : `thinking probe could not reach ${input.baseUrl}: ${reply.diagnostic}`,
+        ...(reply.detail !== undefined ? { detail: reply.detail } : {}),
+      };
+    }
+    const signal = reasoningSignalOf(reply.parsed);
+    if (signal.hasContent || (signal.reasoningTokens ?? 0) > 0) {
+      baseline = reply;
+      baselinePrompt = prompt;
+      baselineSignal = signal;
+      break;
+    }
+  }
+  if (baseline === undefined || baselinePrompt === undefined || baselineSignal === undefined) {
+    return {
+      ok: true,
+      thinkingObserved: false,
+      baselineReasoningContent: false,
+      candidates: [],
+      diagnostic:
+        `model "${input.modelId}" did not emit reasoning tokens/content across ` +
+        `${String(THINKING_PROBE_PROMPTS.length)} probe prompts (simple + multi-step code analysis); ` +
+        "thinking-off is not observable for this gateway (no config written).",
+    };
+  }
+  const baselineTokens = baselineSignal.reasoningTokens;
+  const thinkingObserved = true;
+
+  const candidates = orderThinkingCandidates(
+    input.candidates ?? DEFAULT_THINKING_OFF_CANDIDATES,
+    input.currentExtras,
+  );
+  const results: ThinkingCandidateResult[] = [];
+  let selected: ThinkingOffCandidate | undefined;
+  for (const candidate of candidates) {
+    const probe = await postThinkingProbe(
+      fetch,
+      input,
+      timeoutMs,
+      policy,
+      baselinePrompt,
+      candidate.extras,
+    );
+    if (!probe.ok) {
+      results.push({
+        key: candidate.key,
+        extras: candidate.extras,
+        accepted: false,
+        disabled: false,
+        diagnostic:
+          probe.status !== undefined
+            ? `HTTP ${String(probe.status)}: ${probe.diagnostic}`
+            : probe.diagnostic,
+      });
+      continue;
+    }
+    const signal = reasoningSignalOf(probe.parsed);
+    const disabled = thinkingDisabledBy(baselineSignal, signal);
+    results.push({
+      key: candidate.key,
+      extras: candidate.extras,
+      accepted: true,
+      disabled,
+      diagnostic: disabled
+        ? "accepted; reasoning signal disappeared"
+        : signal.hasContent || (signal.reasoningTokens ?? 0) > 0
+          ? "accepted; reasoning signal still present"
+          : "accepted; effect could not be verified",
+    });
+    if (disabled && selected === undefined) {
+      selected = candidate;
+      // 已验证到可用字段就停，避免多付候选请求；当前配置命中的候选排最前。
+      break;
+    }
+  }
+
+  if (selected !== undefined) {
+    return {
+      ok: true,
+      thinkingObserved: true,
+      baselineReasoningContent: baselineSignal.hasContent,
+      ...(baselineTokens !== undefined ? { baselineReasoningTokens: baselineTokens } : {}),
+      candidates: results,
+      probePrompt: baselinePrompt,
+      selected,
+      diagnostic:
+        `thinking-off verified with "${selected.key}" for "${input.modelId}" ` +
+        "(reasoning signal disappeared under the same probe).",
+    };
+  }
+  const accepted = results.filter((item) => item.accepted);
+  return {
+    ok: accepted.length > 0,
+    thinkingObserved: true,
+    baselineReasoningContent: baselineSignal.hasContent,
+    ...(baselineTokens !== undefined ? { baselineReasoningTokens: baselineTokens } : {}),
+    candidates: results,
+    probePrompt: baselinePrompt,
+    diagnostic:
+      accepted.length > 0
+        ? `thinking-off fields were accepted but their effect could not be verified; ` +
+          "no config written. Candidates: " + accepted.map((item) => item.key).join(", ")
+        : `the gateway rejected every thinking-off candidate for "${input.modelId}"; no config written.`,
+  };
+}
+
+interface ThinkingProbeReply {
+  readonly ok: boolean;
+  readonly status?: number;
+  readonly parsed?: unknown;
+  readonly diagnostic: string;
+  readonly detail?: string;
+}
+
+async function postThinkingProbe(
+  fetch: FetchFunction,
+  input: ThinkingProbeInput,
+  timeoutMs: number,
+  policy: RetryPolicy,
+  prompt: string,
+  extras: Readonly<Record<string, unknown>> | undefined,
+): Promise<ThinkingProbeReply> {
+  const body = JSON.stringify({
+    model: input.modelId,
+    messages: [{ role: "user", content: prompt }],
+    max_tokens: THINKING_PROBE_MAX_TOKENS,
+    stream: false,
+    ...(extras ?? {}),
+  });
+  const outcome = await runWithRetry(
+    policy,
+    async (): Promise<RetryAttempt<{ readonly status: number; readonly bodyText: string }>> => {
+      let response: Response;
+      try {
+        response = await withTimeout(
+          fetch(`${input.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${input.apiKey}` },
+            body,
+            signal: AbortSignal.timeout(timeoutMs),
+          }),
+          timeoutMs,
+          "thinking probe",
+        );
+      } catch (error) {
+        return { ok: false, failure: classifyThrownFailure(error, "thinking probe") };
+      }
+      if (response.status >= 400) {
+        const bodyText = await response.text().catch(() => "");
+        return {
+          ok: false,
+          failure: classifyHttpFailure(response.status, response.headers, bodyText, policy),
+        };
+      }
+      const bodyText = await response.text().catch(() => "");
+      return { ok: true, value: { status: response.status, bodyText } };
+    },
+  );
+  if (!outcome.ok) {
+    const failure = outcome.failure;
+    const classified =
+      failure.status !== undefined
+        ? classifyModelResponse(input, failure.status, failure.bodyText ?? "")
+        : undefined;
+    return {
+      ok: false,
+      ...(failure.status !== undefined ? { status: failure.status } : {}),
+      diagnostic: classified?.diagnostic ?? failure.reason,
+      ...(classified?.detail !== undefined ? { detail: classified.detail } : {}),
+    };
+  }
+  const parsed = parseJsonOrNull(outcome.value.bodyText);
+  if (parsed === null) {
+    return {
+      ok: false,
+      status: outcome.value.status,
+      diagnostic: `non-JSON response: ${excerpt(outcome.value.bodyText)}`,
+    };
+  }
+  return { ok: true, status: outcome.value.status, parsed, diagnostic: "ok" };
+}
+
+function reasoningSignalOf(parsed: unknown): {
+  readonly hasContent: boolean;
+  readonly reasoningTokens?: number;
+} {
+  const usage = extractChatUsage(parsed);
+  const choices =
+    typeof parsed === "object" && parsed !== null && Array.isArray((parsed as { choices?: unknown }).choices)
+      ? ((parsed as { choices: unknown[] }).choices)
+      : [];
+  const first = choices[0];
+  const message =
+    typeof first === "object" && first !== null
+      ? ((first as { message?: unknown }).message)
+      : undefined;
+  const reasoning =
+    typeof message === "object" && message !== null
+      ? ((message as { reasoning_content?: unknown; reasoning?: unknown }).reasoning_content ??
+        (message as { reasoning?: unknown }).reasoning)
+      : undefined;
+  return {
+    hasContent: typeof reasoning === "string" && reasoning.trim() !== "",
+    ...(usage?.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
+  };
+}
+
+function thinkingDisabledBy(
+  baseline: { readonly hasContent: boolean; readonly reasoningTokens?: number },
+  candidate: { readonly hasContent: boolean; readonly reasoningTokens?: number },
+): boolean {
+  if (baseline.hasContent) {
+    if (candidate.hasContent) {
+      return false;
+    }
+    if ((baseline.reasoningTokens ?? 0) > 0) {
+      return candidate.reasoningTokens === 0;
+    }
+    return true;
+  }
+  return (baseline.reasoningTokens ?? 0) > 0 && candidate.reasoningTokens === 0;
+}
+
+function orderThinkingCandidates(
+  candidates: readonly ThinkingOffCandidate[],
+  current: Readonly<Record<string, unknown>> | undefined,
+): readonly ThinkingOffCandidate[] {
+  if (current === undefined) {
+    return candidates;
+  }
+  const currentKey = canonicalJson(current);
+  return [...candidates].sort((left, right) => {
+    const leftMatch = canonicalJson(left.extras) === currentKey ? 0 : 1;
+    const rightMatch = canonicalJson(right.extras) === currentKey ? 0 : 1;
+    return leftMatch - rightMatch;
+  });
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJson(entry)).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 export async function runSmokeProbes(input: SmokeProbeInput): Promise<SmokeProbesResult> {
   const fetch = input.fetch ?? globalThis.fetch;
   const retry = input.retry ?? SINGLE_ATTEMPT_POLICY;
@@ -208,25 +755,66 @@ export async function runSmokeProbes(input: SmokeProbeInput): Promise<SmokeProbe
         ...(input.modelTimeoutMs !== undefined ? { modelTimeoutMs: input.modelTimeoutMs } : {}),
       })
     : skippedModelProbe();
+  const stream = model.ok
+    ? await probeStreaming({
+        baseUrl: input.baseUrl,
+        apiKey: input.apiKey,
+        modelId: input.modelId,
+        fetch,
+        retry,
+        ...(input.modelTimeoutMs !== undefined ? { modelTimeoutMs: input.modelTimeoutMs } : {}),
+      })
+    : skippedStreamProbe();
+  const currentExtras = resolveThinkingOffExtras(
+    input.modelId,
+    input.thinkingOff ?? {},
+  )?.extras;
+  const thinking = model.ok
+    ? await probeThinkingOff({
+        baseUrl: input.baseUrl,
+        apiKey: input.apiKey,
+        modelId: input.modelId,
+        fetch,
+        retry,
+        ...(input.modelTimeoutMs !== undefined ? { modelTimeoutMs: input.modelTimeoutMs } : {}),
+        ...(currentExtras !== undefined ? { currentExtras } : {}),
+      })
+    : skippedThinkingProbe();
   return {
     baseUrl: input.baseUrl,
     modelId: input.modelId,
     health,
     model,
-    ok: health.reachable && model.ok,
+    stream,
+    thinking,
+    ok: health.reachable && model.ok && stream.ok,
   };
 }
 
-/** 双探针结果 → 多行人话报告（e2e 失败时整体抛出/成功时打摘要） */
+/** 四探针结果 → 多行人话报告 */
 export function formatSmokeDiagnostics(result: SmokeProbesResult): string {
   const lines = [
     `smoke probes at ${result.baseUrl} (model ${result.modelId}): ${result.ok ? "OK" : "FAILED"}`,
-    `[1/2] gateway health: ${result.health.diagnostic}`,
+    `[1/4] gateway health: ${result.health.diagnostic}`,
     ...(result.health.detail !== undefined ? [`      ${result.health.detail}`] : []),
-    `[2/2] model reachability: ${result.model.diagnostic}`,
+    `[2/4] model reachability (non-stream): ${result.model.diagnostic}`,
     ...(result.model.detail !== undefined ? [`      ${result.model.detail}`] : []),
+    `[3/4] streaming: ${result.stream.diagnostic}`,
+    ...(result.stream.detail !== undefined ? [`      ${result.stream.detail}`] : []),
+    `[4/4] thinking-off: ${result.thinking.diagnostic}`,
+    ...thinkingCandidateLines(result.thinking),
   ];
   return lines.join("\n");
+}
+
+function thinkingCandidateLines(result: ThinkingProbeResult): string[] {
+  if (result.candidates.length === 0) {
+    return [];
+  }
+  return result.candidates.map(
+    (candidate) =>
+      `      ${candidate.disabled ? "✓" : candidate.accepted ? "~" : "✗"} ${candidate.key}: ${candidate.diagnostic}`,
+  );
 }
 
 function skippedModelProbe(): ModelProbeResult {
@@ -234,6 +822,24 @@ function skippedModelProbe(): ModelProbeResult {
     ok: false,
     failureKind: "UNREACHABLE",
     diagnostic: "skipped: the gateway is unreachable (fix the health probe findings first)",
+  };
+}
+
+function skippedStreamProbe(): StreamProbeResult {
+  return {
+    ok: false,
+    failureKind: "UNREACHABLE",
+    diagnostic: "skipped: the model is unreachable (fix the model probe findings first)",
+  };
+}
+
+function skippedThinkingProbe(): ThinkingProbeResult {
+  return {
+    ok: false,
+    thinkingObserved: false,
+    baselineReasoningContent: false,
+    candidates: [],
+    diagnostic: "skipped: the model is unreachable (fix the model probe findings first)",
   };
 }
 

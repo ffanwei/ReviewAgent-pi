@@ -19,18 +19,26 @@ import type {
 } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
-import type { CoverageRepairAudit } from "../contracts/run.js";
+import type { CoverageRepairAudit, GenericReviewSuppressionRecord } from "../contracts/run.js";
+import { PLAIN_TIPS_CLAUSE } from "../loop/tips-style.js";
 import { splitDiffIntoFileBlocks } from "./mr-input.js";
 import { parseHunkHeader, type HunkHeader } from "../diff/hunk.js";
 import { addRootCauseKey, findingContentKey } from "../finding/finding-key.js";
 import { applyCandidateGate } from "../gate/candidate-gate.js";
 import { normalizeCandidates } from "../gate/candidate-normalize.js";
 import type { DiffScope } from "../gate/diff-scope.js";
-import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
+import { extractJsonObject } from "../provider/one-shot-llm.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
+import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import type { UsageScope } from "../observability/usage-ledger.js";
 import type { RetryPolicy } from "../shared/llm-retry.js";
 import type { VerificationVerdict } from "../shared/parse.js";
-import type { CoverageRepairLimits } from "../shared/config-limits.js";
+import { countItemKeys } from "../shared/parse.js";
+import type { GenericReviewLimits } from "../shared/config-limits.js";
+import { filterGenericSuggestions } from "../shared/generic-review-policy.js";
+import type { CoverageRepairLimits, ThinkingLimits } from "../shared/config-limits.js";
+import { DEFAULT_LIMITS } from "../shared/config-limits.js";
 import { backfillCandidates, markNoIssue, markNotReached } from "./coverage-ledger.js";
 import { verifyRepairCandidates, type PendingRepairCandidate } from "./coverage-repair-verify.js";
 
@@ -43,6 +51,10 @@ export interface CoverageRepairLlm {
   readonly retry?: RetryPolicy;
   readonly fetch?: FetchFunction;
   readonly maxTokens?: number;
+  /** 用量账本作用域（由 pass 注入；缺省不写账） */
+  readonly usageScope?: UsageScope;
+  /** 供应商专属请求体附加字段（关思考等；由 limits.thinking 按 coverage-repair 类别解析） */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
 
 export interface CoverageRepairInput {
@@ -51,16 +63,26 @@ export interface CoverageRepairInput {
   /** 主检视已产出的 findings（用于提示词里的“勿重复”清单与候选门去重） */
   readonly findings: readonly Finding[];
   readonly limits: CoverageRepairLimits;
+  /** 思维链控制（类别开关 + 模型前缀映射；ADR-0131）；缺省用内置缺省 */
+  readonly thinking?: ThinkingLimits;
   readonly llm: CoverageRepairLlm;
   /** 与主检视同一套 findingScope；缺省 = 不过滤 */
   readonly scope?: DiffScope;
+  /** 通用检视建议类抑制；缺省 = 不过滤 */
+  readonly genericReview?: GenericReviewLimits;
 }
 
 export interface CoverageRepairResult {
   readonly ledger: CoverageLedger;
   readonly findings: readonly Finding[];
+  /** 呈现层 findings：全量去掉通用检视建议类抑制命中项（reviews_all 仍保留全量） */
+  readonly presentationFindings: readonly Finding[];
+  /** 被呈现层抑制的 finding 内容键（补漏 finding 不经路径修复，键可直接用） */
+  readonly suppressedFindingKeys: readonly string[];
   readonly audit: CoverageRepairAudit;
   readonly usage: LlmUsage;
+  /** 补漏候选命中的建议类抑制留痕（与主 loop 同口径；无策略/无抑制时缺席） */
+  readonly genericReview?: GenericReviewSuppressionRecord;
 }
 
 /** 一个可补漏 hunk 的正文 + 定位 */
@@ -88,7 +110,11 @@ export interface CoverageRepairPlan {
   readonly skipped: readonly CoverageHunkRef[];
 }
 
-const REPAIR_MAX_TOKENS = 8_192;
+/**
+ * 补漏回包预算：12 条回执（candidate 完整 schema / no-issue 短回执）在关思考
+ * 后 4,096 足够；截断不再走 F-17 翻倍重发（见调用点的 `retryOnTruncation`）。
+ */
+const REPAIR_MAX_TOKENS = 4_096;
 const EXISTING_FINDINGS_LIMIT = 20;
 
 const REPAIR_SYSTEM_PROMPT = [
@@ -113,6 +139,7 @@ const REPAIR_SYSTEM_PROMPT = [
   "- line：必须落在本次给出的某个 hunk 新侧行区间内；",
   "- title / description / evidence / rule：非空；evidence 必须引用 hunk 里的真实代码或行号；",
   "- confidence：0–1；tips 三个中文非空字符串。",
+  `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}。`,
   "硬性约束：绝不编造文件、行号、代码摘录或符号；只输出 JSON。",
 ].join("\n");
 
@@ -273,6 +300,11 @@ export function parseCoverageRepairReply(
   if (!Array.isArray(receipts)) {
     return { noIssue: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
   }
+  // 重复键防御：{"kind":"no-issue","kind":"candidate"} 会把两条回执折叠成一条。
+  // 整批拒绝（invalid=1）交给统一层重发，不静默接受少掉的 hunk 回执。
+  if (countItemKeys(text, "receipts", "kind") > receipts.length) {
+    return { noIssue: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
+  }
 
   const hunks = new Map(unit.hunks.map((hunk) => [hunk.index, hunk]));
   const noIssue: NoIssueClaim[] = [];
@@ -336,6 +368,26 @@ export function parseCoverageRepairReply(
   return { noIssue, candidates, candidateHunks, coveredHunks: [...covered.values()], invalid };
 }
 
+/**
+ * 单次补漏回执的 Structured Output 契约：
+ * - 有至少一条有效 no-issue / candidate 时按部分成功返回（坏条目只计 invalid）；
+ * - 整条回执不可解析、或所有回执都非法时返回失败，交给统一层做一次有界重发；
+ * - 合法但显式空的 `{"receipts":[]}` 视为模型主动省略，不重发。
+ */
+function parseCoverageUnitReply(
+  text: string,
+  unit: CoverageRepairUnit,
+): StructuredParse<ParsedCoverageRepair> {
+  const parsed = parseCoverageRepairReply(text, unit);
+  if (parsed.noIssue.length === 0 && parsed.candidates.length === 0 && parsed.invalid > 0) {
+    return {
+      ok: false,
+      failure: { kind: "schema", note: "补漏回执没有可用的 no-issue/candidate" },
+    };
+  }
+  return { ok: true, value: parsed };
+}
+
 function candidateTargetHunk(
   candidate: unknown,
   unit: CoverageRepairUnit,
@@ -361,6 +413,8 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     return {
       ledger: input.ledger,
       findings: [],
+      presentationFindings: [],
+      suppressedFindingKeys: [],
       audit: emptyCoverageRepairAudit(false),
       usage: ZERO_USAGE,
     };
@@ -381,30 +435,45 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   let hunksSent = 0;
   let invalid = 0;
 
+  // 关思考：配置按「coverage-repair」类别 + 模型前缀给 extras；未知协议不发字段。
+  const thinking = thinkingExtrasFor(
+    "coverage-repair",
+    input.llm.modelId,
+    input.thinking ?? DEFAULT_LIMITS.thinking,
+  );
+  const llm: CoverageRepairLlm =
+    thinking === undefined ? input.llm : { ...input.llm, wireExtras: thinking };
+
   for (const unit of plan.units) {
-    requests += 1;
     hunksSent += unit.hunks.length;
-    const completion = await completeOneShot({
-      baseUrl: input.llm.baseUrl,
-      apiKey: input.llm.apiKey,
-      modelId: input.llm.modelId,
+    const outcome = await invokeStructured({
+      llm,
+      purpose: "coverage-repair",
       system: REPAIR_SYSTEM_PROMPT,
       user: buildCoverageRepairUserMessage(unit, input.findings),
-      timeoutMs: input.llm.timeoutMs,
-      ...(input.llm.retry !== undefined ? { retry: input.llm.retry } : {}),
-      maxTokens: input.llm.maxTokens ?? REPAIR_MAX_TOKENS,
       responseFormat: "json_object",
-      purpose: "coverage-repair",
-      ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
+      maxTokens: input.llm.maxTokens ?? REPAIR_MAX_TOKENS,
+      // 截断不翻倍重发：补漏是成本项，翻倍只把同一份长 prompt 再烧一遍；
+      // 截断单元保持原有 not-reached（审计 failedRequests 计数），不假装已检视。
+      retryOnTruncation: false,
+      call: {
+        parse: (text) => parseCoverageUnitReply(text, unit),
+        maxRepairAttempts: 1,
+      },
     });
-    if (!completion.ok) {
+    requests += outcome.attempts;
+    if (outcome.usage !== undefined) {
+      usage = addUsage(usage, outcome.usage);
+    }
+    if (!outcome.ok) {
       failedRequests += 1;
+      // 重试后仍不可解析计入 invalid；传输失败只由 failedRequests 表达。
+      if (outcome.failure.kind !== "transport") {
+        invalid += 1;
+      }
       continue;
     }
-    if (completion.usage !== undefined) {
-      usage = addUsage(usage, completion.usage);
-    }
-    const parsed = parseCoverageRepairReply(completion.text, unit);
+    const parsed = outcome.value;
     invalid += parsed.invalid;
     claims.push(...parsed.noIssue);
     parsed.candidates.forEach((candidate, index) => {
@@ -441,7 +510,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     pending.length > 0
       ? await verifyRepairCandidates({
           candidates: pending,
-          llm: input.llm,
+          llm,
           ...(input.llm.maxTokens !== undefined ? { maxTokens: input.llm.maxTokens } : {}),
         })
       : undefined;
@@ -465,6 +534,9 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     round: 0,
     ...(input.scope !== undefined ? { scope: input.scope } : {}),
   });
+  // 通用检视建议类抑制：呈现层口径；被抑制的补漏 finding 仍进全量真源，
+  // 因此照常回填覆盖账本。
+  const filtered = filterGenericSuggestions(gate.findings, input.genericReview);
   const findings = gate.findings;
   ledger = backfillCandidates(ledger, findings, "repair");
 
@@ -491,7 +563,10 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   return {
     ledger,
     findings,
+    presentationFindings: filtered.kept,
+    suppressedFindingKeys: filtered.suppressed.map((finding) => findingContentKey(finding)),
     usage,
+    ...(filtered.suppression !== undefined ? { genericReview: filtered.suppression } : {}),
     audit: {
       enabled: true,
       requests,

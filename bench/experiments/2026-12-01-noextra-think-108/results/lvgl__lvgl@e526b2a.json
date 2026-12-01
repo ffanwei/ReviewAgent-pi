@@ -1,0 +1,95 @@
+{
+  "instance_id": "lvgl__lvgl@e526b2a",
+  "repo": "lvgl/lvgl",
+  "base_commit": "244b3b996e0b331468cf5967c937029535af569c",
+  "head_commit": "e526b2a1faa4672eeb3610b466ecc25b1abb220b",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 234.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 6,
+  "review_output": [
+    {
+      "file": "src/widgets/span/lv_span.c",
+      "line": 216,
+      "summary": "格式化设置 span 文本时旧文本不会释放，每次刷新都漏一块内存",
+      "failure_scenario": "lv_span_set_text_fmt 和 lv_spangroup_set_span_text_fmt 里的释放条件写反了。当前条件是 `span->txt == NULL && span->static_flag`，这两个条件不可能同时成立（static_flag 为 1 时 txt 指向的是外部字符串），于是 lv_free(NULL) 什么也不做，之前由本函数分配的旧文本永远不会被释放。而新加的 observer 回调 span_text_observer_cb 每次 Subject 变化都会调用 lv_spangroup_set_span_text_fmt，所以只要 Subject 在更新，内存就一直增长，长时间运行的界面会逐渐耗尽 RAM。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.9,
+      "rule": "RESOURCE-001"
+    },
+    {
+      "file": "src/others/xml/parsers/lv_xml_obj_parser.c",
+      "line": 903,
+      "summary": "grid 描述数组按空格数分配缓冲，写结束标记时越界 4 字节",
+      "failure_scenario": "解析 style_grid_column_dsc_array / style_grid_row_dsc_array 时，先用「空格个数」算元素数量，再 malloc `(item_cnt + 1)` 个 int32；但 lv_xml_split_str 切出来的元素个数是「空格数 + 1」（除非字符串末尾正好有空格），因此循环结束后写 `dsc_array[item_cnt] = LV_GRID_TEMPLATE_LAST` 时，下标已经等于分配的元素个数，属于典型的堆缓冲区越界写。例如属性值写成 `style_grid_column_dsc_array=\"fr(1) fr(2)\"` 时只分配 2 个元素，却写了第 3 个。另外 lv_malloc 的返回值也没有判空。",
+      "severity": "P1",
+      "category": "安全",
+      "confidence": 0.85,
+      "rule": "SECURITY-002"
+    },
+    {
+      "file": "src/others/xml/lv_xml_style.c",
+      "line": 284,
+      "summary": "style 里判断的属性名多了 style_ 前缀，grid 描述数组的新分支永远匹配不上",
+      "failure_scenario": "lv_xml_style_register 处理的是 `<style>` 标签里的属性，同函数中所有属性名都不带前缀（宏 `SET_STYLE_IF(grid_column_align, ...)` 就展开成 `lv_streq(name, \"grid_column_align\")`），globals.xml 里新增声明的也是 `grid_column_dsc_array` / `grid_row_dsc_array`。但新分支却判断 `style_grid_column_dsc_array` / `style_grid_row_dsc_array`，于是用户在样式里写 `grid_column_dsc_array=\"...\"` 时会落到最后的 `LV_LOG_WARN(\"%s style property is not supported\")`，属性被静默丢弃，网格列宽不生效，只在日志里留一条警告。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.82,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "src/others/observer/lv_observer.h",
+      "line": 548,
+      "summary": "span 绑定函数的声明用了 LV_USE_LABEL 开关，实现却用 LV_USE_SPAN，配置不同时会编译或链接失败",
+      "failure_scenario": "lv_spangroup_bind_span_text 的声明被包在 `#if LV_USE_LABEL` 里，而 lv_observer.c 里的实现被包在 `#if LV_USE_SPAN` 里。当 `LV_USE_SPAN 1` 且 `LV_USE_LABEL 0` 时函数有实现但没有声明，调用方 src/others/xml/parsers/lv_xml_spangroup_parser.c:102 会出现隐式声明（C99 下是警告，在 -Werror 或 C++ 构建下直接失败）；反过来 `LV_USE_LABEL 1`、`LV_USE_SPAN 0` 时头文件里多出声明却没有实现。",
+      "severity": "P2",
+      "category": "可移植",
+      "confidence": 0.72,
+      "rule": "PORTABILITY-001"
+    },
+    {
+      "file": "src/others/xml/parsers/lv_xml_obj_parser.c",
+      "line": 905,
+      "summary": "解析 grid 描述数组时把 XML 的 const 字符串当缓冲区写入，会把共享常量截断",
+      "failure_scenario": "`char * value_buf = (char *)value;` 去掉 const 后交给 lv_xml_split_str，而后者是用写 '\\0' 的方式切分字符串的。这个 value 并不总是临时缓冲区：属性值写成 `#my_cols` 时，resolve_consts 会把 attrs 里的指针直接替换成常量表里的值，而常量表里的字符串是注册时 lv_strdup 出来、跨多次解析共享的。于是一旦用常量配置 grid 模板，共享常量会在第一个空格处被永久截断，之后再用同一个常量的地方只能拿到第一段值。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-004"
+    },
+    {
+      "file": "src/others/observer/lv_observer.c",
+      "line": 831,
+      "summary": "绑定保存的是 span 指针，span 被删除后 observer 仍在使用它，会访问已释放内存",
+      "failure_scenario": "lv_spangroup_bind_span_text 把 span 指针存进 user_data->element，而 observer 只跟随 Spangroup 对象的删除而注销。如果用户对一个已经绑定的 span 调用 lv_spangroup_delete_span（该函数会 lv_free 掉 span），observer 仍留在 Subject 的订阅列表里，下次 Subject 变化时 span_text_observer_cb 会把已释放的 span 传给 lv_spangroup_set_span_text / lv_spangroup_set_span_text_fmt，造成 use-after-free，可能改坏堆上的数据或直接崩溃。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RESOURCE-005"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\lvgl__lvgl\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\lvgl__lvgl@e526b2a.diff\n  caseId              lvgl__lvgl@e526b2a\n  --issue             (未传)\n  --taskId            lvgl__lvgl@e526b2a\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 8 / not-reached 54（no-signal=3 budget=51）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 8/11 / 新候选 0 / no-issue 8 / 预算跳过 51 / 验证拒绝 3\n✓ 完成 · 耗时 231.3s · 模型调用 19 次 · token 输入 52,611（未命中） · 输出 31,575 · 缓存命中 912,512（94.5%） · 工具 46 次（主会话 46 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0188\n[time] 阶段耗时 | 总墙钟 232.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.4%)\n[time] 阶段 | 六阶段审计 208.1s (89.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 23.4s (10.1%)\n[time] 审计明细 | P1 11.7s (5.6%) | P2 7.2s (3.5%) | P3 8.8s (4.2%) | P4 105.9s (50.9%) | P5 66.3s (31.9%) | P6 8.0s (3.8%)\n[usage] 任务总计 | 模型调用 30 次（Agent 19 + 一次性 11） | token 输入 65,229（未命中） | 输出 33,846 | 缓存命中 912,512（93.3%） | $0.0212\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 8,940 / 输出 2,041 / 缓存 0） | 独立证伪 3 次（输入 3,678 / 输出 230 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\lvgl__lvgl@e526b2a\\audit\\20261201_052636_035.json",
+  "token_usage": {
+    "input_tokens": 65229,
+    "output_tokens": 33846,
+    "cache_read_input_tokens": 912512
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 52611,
+      "output_tokens": 31575,
+      "cache_read_input_tokens": 912512
+    },
+    "coverage_repair": {
+      "input_tokens": 12618,
+      "output_tokens": 2271,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

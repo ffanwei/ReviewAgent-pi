@@ -1,0 +1,95 @@
+{
+  "instance_id": "langflow-ai__langflow@9513d15",
+  "repo": "langflow-ai/langflow",
+  "base_commit": "d035e41e631f0da97bdc0e93e7afdae78d5e94da",
+  "head_commit": "9513d152197e5336fbc00eb6b891f1ffb25ad62d",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 74.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 6,
+  "review_output": [
+    {
+      "file": "src/backend/base/langflow/graph/vertex/base.py",
+      "line": 637,
+      "summary": "交易日志方法重复获取同一把不可重入锁，读取上游结果时会永久卡死",
+      "failure_scenario": "`_log_transaction_async` 内部又用 `async with self._lock` 加锁，但它的调用点全部在已经持有同一把锁的 `_get_result` 里：`get_result` 先用 `async with self._lock` 锁住自己，再 `await self._get_result(...)`，而 `_get_result` 里 `await self._log_transaction_async(...)` 又去抢同一个 `self._lock`。`asyncio.Lock` 不能同一任务重复获取，于是任务永远等自己释放锁，整条流程卡死不再返回（也不报错）。下游组件读取上游结果时必然经过这条路径，只要 `graph.flow_id` 有值（正常运行流程都会有），构建就会挂住。",
+      "severity": "P0",
+      "category": "可靠性",
+      "confidence": 0.93,
+      "rule": "CONCURRENCY-DEADLOCK-001"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/vertex/base.py",
+      "line": 643,
+      "summary": "读取结果前先等上一次日志写库完成，把 DB 往返串到了取数据的关键路径上",
+      "failure_scenario": "`await asyncio.gather(*tasks)` 会在创建新任务之前把该顶点上一批交易日志任务等完，而 `log_transaction` 是一次真实的数据库写入（打开 session 后 insert）。这样每次组件读取上游结果都要先等上一次日志落库，日志从原来的后台并行变成串行阻塞，读取吞吐被数据库延迟牵着走；顶点被多个下游引用时，这种等待会按引用次数叠加。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.78,
+      "rule": "PERFORMANCE-002"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/vertex/base.py",
+      "line": 656,
+      "summary": "取消时遍历共享任务集合，会顺手取消别的请求刚创建的日志任务",
+      "failure_scenario": "外层的 `except asyncio.CancelledError` 分支不加锁地遍历 `self.log_transaction_tasks` 并 `cancel()` 所有未完成任务。这个集合是按顶点共享的：同一个顶点可能同时被多个下游读取，被取消的那个请求会把别人刚创建、正常进行中的日志任务一起取消，且 `log_transaction` 只捕获 `Exception`，`CancelledError` 会直接中断，导致该条交易记录丢失或写库中断。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "RELIABILITY-003"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/vertex/vertex_types.py",
+      "line": 110,
+      "summary": "等待异步事务日志会拖慢组件输出获取",
+      "failure_scenario": "_log_transaction_async 原本是发后不管的后台调用，现在用 await 串在 get_output 的错误路径上。每次取未构建组件的输出时都要等这次日志写入真正完成才返回默认值，日志后端慢或阻塞时会拖长构建过程中的报错延迟；该日志只用于记录状态，不需要阻塞返回值。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.55,
+      "rule": "非关键的异步日志记录不应阻塞主流程返回值"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/vertex/vertex_types.py",
+      "line": 149,
+      "summary": "await 日志异常会让成功路径抛出错误",
+      "failure_scenario": "成功分支取到 result 后要 await _log_transaction_async；若日志写入抛异常，原本应返回的 result 不再返回而直接向上抛错，一次记录失败就变成取输出失败。旧实现不等待日志，异常不会影响返回值。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "非关键副作用失败不应中断主逻辑的成功返回"
+    },
+    {
+      "file": "src/backend/base/langflow/graph/vertex/base.py",
+      "line": 678,
+      "summary": "未构建分支中把日志写入改为 await，日志失败会掩盖原始 ValueError",
+      "failure_scenario": "在 not self.built 分支里，原来 fire-and-forget 的日志调用改成了 await。若 _log_transaction_async 内部抛异常（DB 不可用、序列化失败等），异常会先于 ValueError 抛出，调用方看到的是日志错误而不是“组件尚未构建”这一真实原因，错误信息被掩盖且可能触发上层不同的重试/降级逻辑。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "错误路径中的日志/监控调用不应阻断或替换原始业务异常"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\langflow-ai__langflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\langflow-ai__langflow@9513d15.diff\n  caseId              langflow-ai__langflow@9513d15\n  --issue             (未传)\n  --taskId            langflow-ai__langflow@9513d15\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 1 / not-reached 0\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 4/4 / 新候选 3 / no-issue 1 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 68.6s · 模型调用 12 次 · token 输入 9,966（未命中） · 输出 7,150 · 缓存命中 118,528（92.2%） · 工具 12 次（主会话 12 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0037\n[time] 阶段耗时 | 总墙钟 71.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 2.4s (3.3%)\n[time] 阶段 | 六阶段审计 57.9s (81.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 10.8s (15.2%)\n[time] 审计明细 | P1 8.7s (15.1%) | P2 1.7s (2.9%) | P3 4.0s (6.9%) | P4 26.6s (46.1%) | P5 11.7s (20.3%) | P6 5.0s (8.7%)\n[usage] 任务总计 | 模型调用 16 次（Agent 12 + 一次性 4） | token 输入 14,454（未命中） | 输出 8,254 | 缓存命中 118,528（89.1%） | $0.0047\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 2,133 / 输出 926 / 缓存 0） | 独立证伪 2 次（输入 2,355 / 输出 178 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\langflow-ai__langflow@9513d15\\audit\\20261201_050902_875.json",
+  "token_usage": {
+    "input_tokens": 14454,
+    "output_tokens": 8254,
+    "cache_read_input_tokens": 118528
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 9966,
+      "output_tokens": 7150,
+      "cache_read_input_tokens": 118528
+    },
+    "coverage_repair": {
+      "input_tokens": 4488,
+      "output_tokens": 1104,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

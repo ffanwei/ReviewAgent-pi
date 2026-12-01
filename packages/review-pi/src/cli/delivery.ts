@@ -52,6 +52,7 @@ import {
 } from "./reviews-tips-zh.js";
 import { removeStaleReviewsZh } from "./reviews-zh.js";
 import type { ReviewTipsDocumentLike } from "./presentation-projection.js";
+import type { UsageScope } from "../observability/usage-ledger.js";
 import { assembleUnifiedTips, countTips, filterFindingsForTips } from "./unified-tips.js";
 
 /**
@@ -161,6 +162,8 @@ export interface DeliveryInput {
     /** run 开始时刻（收尾摘要的 durationMs 基准） */
     readonly startedAt: number;
   };
+  /** 收尾一次性调用的用量账本作用域（缺席 = 不写账） */
+  readonly usageScope?: UsageScope;
   readonly modelFallback?: ModelFallbackRecord;
   readonly ports: {
     readonly oneShot: DeliveryOneShotPort;
@@ -191,8 +194,11 @@ export interface DeliveryOutcome {
 export interface SkipDeliveryInput {
   readonly identity: { readonly caseId: string; readonly taskId: string };
   readonly skip: ReviewSkip;
-  /** 原始变更文件的首个（与既有跳过上报口径一致） */
-  readonly firstFile?: string;
+  /**
+   * 原始变更文件全集（过滤前 diff）：跳过检视时按文件逐个上报空 tips，
+   * 保证平台对每个变更文件都有一次登记（ADR-0119）。
+   */
+  readonly files?: readonly string[];
   /** 无文件可检视路径的收尾指标（变更规模取过滤前 diff；预算 / 资源为 0） */
   readonly metrics?: ReviewSummaryMetrics;
   readonly task?: DeliveryTaskPort;
@@ -206,24 +212,30 @@ export interface SkipDeliveryOutcome {
 }
 
 /**
- * 跳过交付（ADR-0075 / ADR-0078 / ADR-0081 / ADR-0100）：超大 diff 用固定
- * 文案；无可检视文件与正常零意见共用四节结构化模板。另发首个文件空 tips +
- * 单 JSON stdout 文档。不写 audit / run.json，不发进度事件。
+ * 跳过交付（ADR-0075 / ADR-0078 / ADR-0081 / ADR-0100 / ADR-0119）：超大 diff
+ * 用固定文案；无可检视文件与正常零意见共用四节结构化模板。跳过检视时仍按
+ * **变更文件全集逐个**发空 tips（每个文件一次），再发单 JSON stdout 文档。
+ * 不写 audit / run.json，不发进度事件。
  */
 export async function deliverSkip(input: SkipDeliveryInput): Promise<SkipDeliveryOutcome> {
   const { log } = input;
   const task = input.task;
   if (task !== undefined && task.started) {
-    if (input.firstFile !== undefined) {
-      await reportFilesWithoutTips({
+    if (input.files !== undefined && input.files.length > 0) {
+      const sent = await reportFilesWithoutTips({
         label: "",
         taskId: input.identity.taskId,
         reportFileResult: (args) =>
           task.reportFile({ filePath: args.filePath, reviewTips: args.reviewTips }),
-        files: [input.firstFile],
+        files: input.files,
         reportedFiles: input.reportedFiles,
         log,
       });
+      if (sent > 0) {
+        log(
+          `review-pi: MCP mrReviewResult 已上报 ${String(sent)} 个变更文件 / 0 条意见（跳过检视）\n`,
+        );
+      }
     }
     const markdownContent =
       input.skip.reason === "diff-too-large"
@@ -387,23 +399,26 @@ interface TipsAssembly {
 async function assembleTips(input: DeliveryInput): Promise<TipsAssembly> {
   const { log } = input.ports;
   const { record } = input.run;
+  // 呈现层 findings：genericReview 抑制命中项不进中文 tips；reviews_all 仍是全量。
+  const presentationFindings =
+    input.run.presentationFindings ?? record.baseline.findings;
   const minConfidence = input.limits.confidenceMin;
   const minSeverity = input.limits.severityMin;
-  const eligible = filterFindingsForTips(record.baseline.findings, {
+  const eligible = filterFindingsForTips(presentationFindings, {
     minConfidence,
     minSeverity,
   });
   const keptFindings = eligible.kept;
   const allFindingsFiltered =
-    record.baseline.findings.length > 0 && keptFindings.length === 0;
-  const codeByFinding = await readCodeLines(input.repoPath, record.baseline.findings);
+    presentationFindings.length > 0 && keptFindings.length === 0;
+  const codeByFinding = await readCodeLines(input.repoPath, presentationFindings);
 
   // ADR-0090：tips 语义字段随 Finding.tips 直接交付（候选阶段产出），
   // 不再有「业务关闭时补一次语义生成」的模型调用。业务开启时片级回调
   // 登记的 semanticByMergeKey 仍优先（source / ruleId 在片级捕获更准）。
 
   const unifiedTips = assembleUnifiedTips({
-    mergedFindings: record.baseline.findings,
+    mergedFindings: presentationFindings,
     semanticByMergeKey: input.tips.semanticByMergeKey,
     codeByFinding,
     minConfidence,
@@ -422,7 +437,7 @@ async function assembleTips(input: DeliveryInput): Promise<TipsAssembly> {
   let tipsDoc: ReviewTipsDocumentLike | undefined;
   if (countTips(unifiedTips.tips) > 0) {
     tipsDoc = unifiedTips.tips;
-  } else if (record.baseline.findings.length === 0 || allFindingsFiltered) {
+  } else if (presentationFindings.length === 0 || allFindingsFiltered) {
     tipsDoc = [];
   } else {
     log("review-pi: 统一生成未覆盖任何意见，本次不产分组意见（不回落英文引擎）\n");
@@ -437,7 +452,7 @@ async function assembleTips(input: DeliveryInput): Promise<TipsAssembly> {
     unreportedTips:
       input.mcp.task === undefined
         ? []
-        : collectUnreportedTips(tipsDoc, record.baseline.findings, input.mcp.submittedFindingKeys),
+        : collectUnreportedTips(tipsDoc, presentationFindings, input.mcp.submittedFindingKeys),
   };
 }
 
@@ -552,12 +567,14 @@ async function publishSummary(
   }
   const { log, clock } = input.ports;
   const { record } = input.run;
+  const presentationFindings =
+    input.run.presentationFindings ?? record.baseline.findings;
   const submittedSourceIds = new Set(
-    record.baseline.findings
+    presentationFindings
       .filter((finding) => input.mcp.submittedFindingKeys.has(findingMergeKey(finding)))
       .map((finding) => finding.id),
   );
-  const summaryFindings = record.baseline.findings.filter((finding) =>
+  const summaryFindings = presentationFindings.filter((finding) =>
     submittedSourceIds.has(finding.id),
   );
   const summaryTips =
@@ -571,7 +588,7 @@ async function publishSummary(
             ),
           }))
           .filter((file) => file.reviewTips.length > 0);
-  const unreported = record.baseline.findings.length - summaryFindings.length;
+  const unreported = presentationFindings.length - summaryFindings.length;
   if (unreported > 0) {
     log(
       `review-pi: 检视总结只覆盖已上报的 ${String(summaryFindings.length)} 条意见` +
@@ -579,7 +596,7 @@ async function publishSummary(
     );
   }
   log(
-    record.baseline.findings.length === 0
+    presentationFindings.length === 0
       ? "review-pi: MCP saveReviewSummary 未发现检视意见，发送结构化模板（不调用模型）\n"
       : summaryFindings.length === 0
         ? "review-pi: MCP saveReviewSummary 无已上报的检视意见，发送结构化模板（不调用模型）\n"
@@ -603,6 +620,7 @@ async function publishSummary(
       : {}),
     ...(input.mcp.reportedFiles.length > 0 ? { reportedFiles: [...input.mcp.reportedFiles] } : {}),
     metrics,
+    ...(input.usageScope !== undefined ? { usageScope: input.usageScope } : {}),
   });
   const summaryMs = clock.now() - summaryStartedAt;
   if (summaryReport.degradedReason !== undefined) {

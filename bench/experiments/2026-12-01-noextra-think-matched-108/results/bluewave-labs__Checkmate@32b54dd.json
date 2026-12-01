@@ -1,0 +1,125 @@
+{
+  "instance_id": "bluewave-labs__Checkmate@32b54dd",
+  "repo": "bluewave-labs/Checkmate",
+  "base_commit": "05dd5f7de27ae7f2139714f0bc577484642e2c77",
+  "head_commit": "32b54ddf11ea27b8ed85d2139fe38e0dcb7f3d43",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 222.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 9,
+  "review_output": [
+    {
+      "file": "server/src/service/infrastructure/networkService.js",
+      "line": 159,
+      "summary": "expectedValue 匹配把 JSON 响应体当字符串处理，会让接口监控一直报下线或直接抛错",
+      "failure_scenario": "新的 expectedValue 匹配分支没有区分 payload 的类型。响应头是 application/json 时，payload 已经被 JSON.parse 成对象，此时 payload.includes(...) 对对象调用会抛 TypeError，payload === expectedValue 拿对象和字符串比永远是 false，new RegExp(...).test(payload) 实际在测 \"[object Object]\"。结果是：配了 include 或 regex 的 JSON 接口监控每轮都抛错；配了 equal 的接口即使返回值正确也会被判失败，并把 code 改写成 500、status 设成 false，监控长期误报下线。另外 matchMethod 允许为空（历史数据常见），空值时三个分支都不进，ok 恒为 false，同样直接判失败。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "server/src/service/infrastructure/networkService.js",
+      "line": 313,
+      "summary": "歧义分支把 404 赋给了 status 又被覆盖，返回结果里 code 始终是 undefined",
+      "failure_scenario": "歧义分支里先写 dockerResponse.status = 404，下一行又写 dockerResponse.status = false，把前一行覆盖掉，看起来本来是给 code 赋 404。结果这个分支返回的响应没有 code 字段。statusService.buildCheck 会把 code 直接当作 check.statusCode 存库，于是检查记录和事件列表里状态码是 undefined，前端 HttpStatusLabel 拿不到值，用户看不到失败原因。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "server/src/db/mongo/MongoDB.js",
+      "line": 69,
+      "summary": "迁移失败只打一行控制台日志，服务照常启动，剩下的监控会按 0.6% 的阈值跑",
+      "failure_scenario": "runMigrations 里 0001 迁移的 catch 只 console.error 并 return false，调用的 index.js 又不看返回值，MongoDB.connect 也不检查，所以迁移中途失败（比如某条历史文档 save 校验不通过）时异常被吞掉，服务照常启动。此时已迁移的监控阈值是百分比（如 60），没迁移到的还是 0.6；statusService 用百分比算失败率，0.6 会被当成 0.6%，只要有一次失败就立刻判下线，两套阈值混跑，监控结果不可信。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "RELIABILITY-003"
+    },
+    {
+      "file": "client/src/Pages/Incidents/Components/IncidentTable/index.jsx",
+      "line": 239,
+      "summary": "给 DataTable 传了只含 tooltipContent 的 config，空列表时不再显示 “No data”",
+      "failure_scenario": "DataTable 的 config 默认值里有 emptyView: \"No data\"，但只要调用方传了 config，整个默认对象就被替换掉，emptyView 变成 undefined。这次给事件表格加了 config={{ tooltipContent: GetTooltip }}, 于是筛选后没有事件时，表格体渲染的是一个空单元格，用户看不到任何提示，不知道是没数据还是还在加载。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "UI-REGRESSION-004"
+    },
+    {
+      "file": "server/src/service/infrastructure/networkService.js",
+      "line": 156,
+      "summary": "同时配置 expectedValue 和 jsonPath 时，jsonPath 校验永远不会执行",
+      "failure_scenario": "新的 expectedValue 分支里每个出口都直接 return，导致后面的 jsonPath 校验变成死代码。用户在监控里同时填了 expectedValue 和 jsonPath（表单两个字段都能填）时，原本会检查响应 JSON 结构是否匹配，现在只要 expectedValue 命中就直接返回成功，jsonPath 配错或响应结构变化都不会被发现，配置形同虚设。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "CORRECTNESS-005"
+    },
+    {
+      "file": "server/src/service/infrastructure/networkService.js",
+      "line": 1,
+      "summary": "引入了业务代码里没用到的 assert.match",
+      "failure_scenario": "文件顶部新增的 `import { match } from \"assert\"` 在整份文件里没有任何使用点，看起来是调试时留下的，或者本意是想用 assert.match 做返回值匹配。留着会让后面的维护者以为请求匹配逻辑依赖 Node 的 assert，排查时被误导。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.9,
+      "rule": "MAINTAINABILITY-007"
+    },
+    {
+      "file": "client/src/Pages/Logs/Queue/components/JobTable/index.jsx",
+      "line": 52,
+      "summary": "monitorInterval 缺失时表格显示 \"undefined ms\"",
+      "failure_scenario": "新增的 interval 列直接拼接 `${row.monitorInterval} ms`，未对空值或缺失字段做兜底。当后端未返回 monitorInterval（undefined/null）或字段名不一致时，页面会出现 \"undefined ms\" / \"null ms\" 这类错误文本，影响用户对任务间隔的判断。建议先判空，缺失时显示占位符（如 \"-\" 或 N/A），并确认源数据字段命名一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "展示字段渲染需对 null/undefined 做兜底，避免把未定义值直接拼进用户可见文本"
+    },
+    {
+      "file": "client/src/Validation/validation.js",
+      "line": 133,
+      "summary": "新容器标识正则允许斜杠前缀且匹配范围过宽，可能放行非法输入",
+      "failure_scenario": "正则 /^(\\/+)?([a-zA-Z0-9][a-zA-Z0-9_.-]*[a-zA-Z0-9]|[a-zA-Z0-9]+|[a-f0-9]{12,64})$/ 新增了可选的 /+ 前缀，并且分支 [a-zA-Z0-9][a-zA-Z0-9_.-]*[a-zA-Z0-9] 允许任意长度的名字（含大写、点、连字符）。这会让大量本不合法的字符串（如 //abc、A、a.b、../../../x 这类带斜杠前缀的路径样式）通过校验，后续拼接到接口或路径上时可能引发查询失败或路径注入类问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "输入校验正则应尽量贴合合法标识格式，避免过宽匹配与路径样式前缀"
+    },
+    {
+      "file": "server/src/service/infrastructure/statusService.js",
+      "line": 161,
+      "summary": "恢复阈值由 <= 改成 < 导致恰好等于阈值时无法恢复",
+      "failure_scenario": "失败率恰好等于 statusWindowThreshold 时，原先会走恢复分支把 monitor.status 置为 true，现在改为严格小于后不再进入该分支，监控会一直停留在 down 状态，直到失败率进一步降低才恢复，造成状态误报与恢复延迟。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "边界条件一致性：判断失败率与阈值关系的比较符应与阈值语义一致，避免边界值出现漏判"
+    }
+  ],
+  "stderr_tail": "-repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\bluewave-labs__Checkmate\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\bluewave-labs__Checkmate@32b54dd.diff\n  caseId              bluewave-labs__Checkmate@32b54dd\n  --issue             (未传)\n  --taskId            bluewave-labs__Checkmate@32b54dd\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 已过滤 1 个文件 / 39471 字符（lockfile=1），明细见审计 mrFilter\nreview-pi: 覆盖账本 candidate 8 / no-issue 2 / not-reached 16（no-signal=3 budget=13）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 5/8 / 新候选 3 / no-issue 2 / 预算跳过 13 / 验证拒绝 3\n✓ 完成 · 耗时 220.0s · 模型调用 18 次 · token 输入 24,536（未命中） · 输出 23,073 · 缓存命中 520,576（95.5%） · 工具 24 次（主会话 24 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0114\n[time] 阶段耗时 | 总墙钟 221.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.4%)\n[time] 阶段 | 六阶段审计 191.8s (86.8%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 28.4s (12.8%)\n[time] 审计明细 | P1 11.2s (5.9%) | P2 3.3s (1.7%) | P3 9.2s (4.8%) | P4 120.3s (62.8%) | P5 32.4s (16.9%) | P6 15.2s (7.9%)\n[usage] 任务总计 | 模型调用 32 次（Agent 18 + 一次性 14） | token 输入 31,146（未命中） | 输出 25,761 | 缓存命中 526,080（94.4%） | $0.0130\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,110 / 输出 2,143 / 缓存 5,504） | 独立证伪 6 次（输入 5,500 / 输出 545 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\bluewave-labs__Checkmate@32b54dd\\audit\\20261201_062031_810.json",
+  "token_usage": {
+    "input_tokens": 31146,
+    "output_tokens": 25761,
+    "cache_read_input_tokens": 526080
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 24536,
+      "output_tokens": 23073,
+      "cache_read_input_tokens": 520576
+    },
+    "coverage_repair": {
+      "input_tokens": 6610,
+      "output_tokens": 2688,
+      "cache_read_input_tokens": 5504
+    }
+  }
+}

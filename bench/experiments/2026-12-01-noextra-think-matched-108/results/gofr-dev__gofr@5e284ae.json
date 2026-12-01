@@ -1,0 +1,85 @@
+{
+  "instance_id": "gofr-dev__gofr@5e284ae",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "de79ab765d0d34d78a42ebdd50a21a6f26841b7f",
+  "head_commit": "5e284aec0447be34c96a252e959067c8bcd9cd4c",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 190.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 5,
+  "review_output": [
+    {
+      "file": "pkg/gofr/handler.go",
+      "line": 73,
+      "summary": "每个请求都改写全应用共享的 container.Logger，并发请求会互相覆盖并留下错误的 trace_id",
+      "failure_scenario": "ServeHTTP 把 h.container.Logger 换成请求级的 ContextLogger，并在返回时恢复成进入时读到的那个值。但 h.container 是整个应用只有一份的容器，所有请求和后台 goroutine 都从同一个对象取 logger。两个请求并发时，A 记下原值 base 并写入 LA，B 记下的“原值”已是 LA 并写入 LB；A 先返回把字段恢复成 base，B 后返回又恢复成 LA，容器里从此永久挂着一个绑定在已结束请求上的 ContextLogger，之后整个进程的日志（包括 subscriber 后台日志）都会带上那个旧请求的 trace_id。同时这处对接口字段的并发读写本身是数据竞争，go test -race 会直接报错。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.9,
+      "rule": "CONCURRENCY-001"
+    },
+    {
+      "file": "pkg/gofr/handler.go",
+      "line": 91,
+      "summary": "goroutine 里在打日志时才去读 h.container.Logger，超时后错误日志会丢掉或串上别人的 trace_id",
+      "failure_scenario": "业务 goroutine 没有使用本次请求创建好的 ctxLogger，而是在真正写日志那一刻再读一次 h.container.Logger。请求超时时 ServeHTTP 走 `case <-c.Context.Done()` 分支直接返回，defer 已经把 Logger 恢复成别的值，但业务 goroutine 还在继续跑，此时 h.logError(h.container.Logger, err) 和 panicRecoveryHandler 拿到的已经不是本请求的 logger：最需要 trace_id 的超时错误日志反而没有 trace_id，或者被记到正在处理的其他请求名下。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "pkg/gofr/logging/logger.go",
+      "line": 256,
+      "summary": "用 map 里的魔术键传递 trace_id，会悄悄删掉调用方自己的同名 map 参数",
+      "failure_scenario": "extractTraceIDAndFilterArgs 把任何带 `__trace_id__` 键的 map[string]any 参数当作内部元数据从 message 里剔除，但这个约定只存在于 ContextLogger 和 logf 之间，没有类型保护。业务代码如果正好在日志里打印一份含 `__trace_id__` 键的 map（例如透传上游的结构化日志或请求体），这条参数会凭空消失，日志内容被静默改写；另外循环里用 `traceID == \"\"` 只取第一个命中的 map，出现第二个同类 map 时会原样留在 message 中输出，与注释所说的“剔除 trace 元数据”不一致。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "MAINTAINABILITY-003"
+    },
+    {
+      "file": "pkg/gofr/handler.go",
+      "line": 47,
+      "summary": "ErrorLogEntry 删除 TraceID 字段，日志中不再输出 trace_id",
+      "failure_scenario": "ErrorLogEntry 删除了 TraceID 字段及 PrettyPrint 中的输出，ServeHTTP 里取 traceID 的语句也被移除。结果是错误日志条目失去 trace_id，排查问题时无法再按链路追踪定位，若下游日志系统或测试依赖 json 字段 trace_id 也会失配。这属于可观测性/兼容性回归，而非纯格式改动。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "删除已对外输出的结构化日志字段属于兼容性变更，需确认无消费方依赖"
+    },
+    {
+      "file": "pkg/gofr/handler.go",
+      "line": 155,
+      "summary": "logError 改为匿名接收者后语义变化，注释仍称 with traceID",
+      "failure_scenario": "logError 的接收者由 h handler 改为无名的 handler，方法不再能访问容器；同时上方注释仍写「Log the error(if any) with traceID and errorMessage」，与实际行为（已不再带 traceID）不一致，会误导后续维护者。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.45,
+      "rule": "注释须与实现保持一致，避免误导"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\gofr-dev__gofr@5e284ae.diff\n  caseId              gofr-dev__gofr@5e284ae\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@5e284ae\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 5 / not-reached 4（no-signal=4）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 7/11 / 新候选 2 / no-issue 5 / 预算跳过 0 / 验证拒绝 4\n✓ 完成 · 耗时 188.1s · 模型调用 17 次 · token 输入 21,995（未命中） · 输出 21,671 · 缓存命中 460,416（95.4%） · 工具 19 次（主会话 19 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0104\n[time] 阶段耗时 | 总墙钟 189.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.5%)\n[time] 阶段 | 六阶段审计 165.2s (87.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 23.1s (12.2%)\n[time] 审计明细 | P1 5.2s (3.1%) | P2 2.5s (1.5%) | P3 3.7s (2.2%) | P4 109.1s (66.0%) | P5 40.7s (24.6%) | P6 4.0s (2.4%)\n[usage] 任务总计 | 模型调用 26 次（Agent 17 + 一次性 9） | token 输入 32,112（未命中） | 输出 24,151 | 缓存命中 465,152（93.5%） | $0.0126\n[usage] 一次性明细 | 解析修复 1 次（输入 1,745 / 输出 1,656 / 缓存 0） | 覆盖补漏 5 次（输入 4,490 / 输出 2,112 / 缓存 4,736） | 独立证伪 3 次（输入 5,627 / 输出 368 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\gofr-dev__gofr@5e284ae\\audit\\20261201_062336_478.json",
+  "token_usage": {
+    "input_tokens": 32112,
+    "output_tokens": 24151,
+    "cache_read_input_tokens": 465152
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 21995,
+      "output_tokens": 21671,
+      "cache_read_input_tokens": 460416
+    },
+    "coverage_repair": {
+      "input_tokens": 10117,
+      "output_tokens": 2480,
+      "cache_read_input_tokens": 4736
+    }
+  }
+}

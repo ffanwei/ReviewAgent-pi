@@ -1,0 +1,75 @@
+{
+  "instance_id": "FreeCAD__FreeCAD@39c5968",
+  "repo": "FreeCAD/FreeCAD",
+  "base_commit": "b59cd794274c8c007b2ef16c3a06fecf30c0aef1",
+  "head_commit": "39c5968bdc6c0b20d94d4a629cd43eafee1e56d0",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 173.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/App/Application.cpp",
+      "line": 1167,
+      "summary": "资源目录不再截断 Conda 注入的 NUL 字符，会算错资源路径",
+      "failure_scenario": "getResourceDir() / getLibraryDir() / getHelpDir() 原来写的是 `std::string(RESOURCEDIR).c_str()`，这个 `.c_str()` 的唯一作用就是让重新构造的字符串在第一个嵌入的 NUL 处停下，把 Conda 注入的垃圾字符丢掉（注释 #6892 就写着这件事）。改成 `auto path = std::string(RESOURCEDIR)` 后，`std::string` 会按字面量数组的真实长度把 NUL 之后的内容一起保留下来，注释描述的清理动作实际已经不存在了。后果：在 RESOURCEDIR/LIBRARYDIR/DOCDIR 含嵌入 NUL 的构建（如 conda-forge 打包）中，path 变成 \"/opt/conda/share/freecad\\0<垃圾>\" 这样的串，`QDir(QString::fromStdString(path)).isAbsolute()` 与后续 `mConfig[\"AppHomePath\"] + path` 都基于错误字符串计算，返回的目录不再是真实安装目录，从而找不到资源/图标/文档目录，也就是 #6892 那个问题被重新引入。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "src/App/Application.cpp",
+      "line": 3486,
+      "summary": "_NSGetExecutablePath 失败时 buf 内存泄漏",
+      "failure_scenario": "新代码用 if-init 把 `buf` 的声明放在条件里，只有在 `_NSGetExecutablePath(buf, &sz) == 0` 成功时才会在分支内 `delete [] buf`。若该调用返回非 0（失败，例如路径缓冲区仍不足或系统错误），分支不进入，`new char[++sz]` 分配的缓冲区永远不会释放，造成内存泄漏，且失败路径也没有任何回退处理。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "动态分配的内存必须在所有路径上释放"
+    },
+    {
+      "file": "src/App/Application.cpp",
+      "line": 1182,
+      "summary": "LIBRARYDIR 不再截断 Conda 注入的 NUL 字符，路径会带尾部垃圾且 isAbsolute 判断失效",
+      "failure_scenario": "原写法 std::string(LIBRARYDIR).c_str() 借用 const char* 构造，会在第一个 NUL 处截断，用来剥离 Conda 注入的 NUL 字符；改成 auto path = std::string(LIBRARYDIR) 后 NUL 被保留在 std::string 中。后续 QString::fromStdString 会截断显示，但 path += PATHSEP 不会，一旦返回该 path，调用方拿到的字符串带有 NUL 与后续垃圾字符（例如资源目录被拼成 \".../lib\\0.../\"），且 dir.isAbsolute() 的判断与最终返回内容可能不一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "必须在外部字符串转 std::string 时剥离 NUL，保持与注释描述的修复一致"
+    },
+    {
+      "file": "src/App/Application.cpp",
+      "line": 1196,
+      "summary": "DOCDIR 同样不再截断 NUL，帮助文档路径可能被污染",
+      "failure_scenario": "把 std::string(DOCDIR).c_str() 改为 std::string(DOCDIR) 后，Conda 注入的 NUL 字符不再被去掉。紧接着执行 path += PATHSEP，PATHSEP 会追加在 NUL 之后，返回的 std::string 长度和内容与 des 意图（截断到 NUL 前）不同，调用方作为路径打开帮助目录时可能得到错误路径。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "外部字符串转 std::string 时须剥离 NUL，保持注释所述修复行为"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\FreeCAD__FreeCAD\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\FreeCAD__FreeCAD@39c5968.diff\n  caseId              FreeCAD__FreeCAD@39c5968\n  --issue             (未传)\n  --taskId            FreeCAD__FreeCAD@39c5968\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 27 / not-reached 11（no-signal=11）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 30/41 / 新候选 3 / no-issue 27 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 171.2s · 模型调用 17 次 · token 输入 28,722（未命中） · 输出 20,002 · 缓存命中 511,744（94.7%） · 工具 27 次（主会话 27 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0111\n[time] 阶段耗时 | 总墙钟 172.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.4%)\n[time] 阶段 | 六阶段审计 145.3s (84.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 26.0s (15.1%)\n[time] 审计明细 | P1 16.9s (11.6%) | P2 4.3s (3.0%) | P3 7.8s (5.4%) | P4 104.6s (72.0%) | P5 8.8s (6.0%) | P6 2.8s (1.9%)\n[usage] 任务总计 | 模型调用 24 次（Agent 17 + 一次性 7） | token 输入 51,867（未命中） | 输出 23,954 | 缓存命中 513,792（90.8%） | $0.0154\n[usage] 一次性明细 | 覆盖补漏 4 次（输入 14,034 / 输出 3,573 / 缓存 0） | 独立证伪 3 次（输入 9,111 / 输出 379 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\FreeCAD__FreeCAD@39c5968\\audit\\20261201_051858_391.json",
+  "token_usage": {
+    "input_tokens": 51867,
+    "output_tokens": 23954,
+    "cache_read_input_tokens": 513792
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 28722,
+      "output_tokens": 20002,
+      "cache_read_input_tokens": 511744
+    },
+    "coverage_repair": {
+      "input_tokens": 23145,
+      "output_tokens": 3952,
+      "cache_read_input_tokens": 2048
+    }
+  }
+}

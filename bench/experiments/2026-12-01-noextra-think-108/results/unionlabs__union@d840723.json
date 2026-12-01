@@ -1,0 +1,65 @@
+{
+  "instance_id": "unionlabs__union@d840723",
+  "repo": "unionlabs/union",
+  "base_commit": "efab2bedc6beb4e1bb01906cba9e0dabd3072f13",
+  "head_commit": "d840723278f1d4cecc02ac540385725a1c54ca84",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 205.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "voyager/modules/consensus/ethereum/src/main.rs",
+      "line": 167,
+      "summary": "以太坊的秒级时间戳被当作纳秒包装，返回值小 1e9 倍",
+      "failure_scenario": "`finality_update().data.finalized_header.execution.timestamp` 与 latest 分支的 `header.timestamp` 都是 Unix 秒，而本次改动用 `Timestamp::from_nanos(...)` 把它们当成纳秒存进新类型。`Timestamp` 的语义是纳秒，于是 `queryLatestTimestamp` 对以太坊返回的是「1.7e9 纳秒」这种比真实值小 1e9 倍的时间；`WaitForTimestamp` 用 `chain_timestamp >= timestamp`（`lib/voyager-message/src/call.rs:238`）和纳秒目标比较，永远不可能满足，会一直 `defer(now() + 1)` 重发，等待以太坊时间戳的客户端更新流程会卡死。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "UNIT-001"
+    },
+    {
+      "file": "voyager/modules/consensus/movement/src/main.rs",
+      "line": 165,
+      "summary": "Aptos 的微秒时间戳被当成纳秒包装，返回值小 1000 倍",
+      "failure_scenario": "`block.inner().block_timestamp.0` 是 Aptos 的 Unix 微秒时间戳（仓库别处 `* 1000` 才转成纳秒），本次改动用 `Timestamp::from_nanos(timestamp)` 直接当作纳秒。结果是 movement 共识模块（以及 `voyager/modules/state/movement/src/main.rs` 的同一段逻辑）返回的时间戳比真实值小 1000 倍，任何按纳秒等待 movement 链出块时间的判断都会提前判定为「已到达」，或在跨链时间比较中出现约 1000 倍的偏差。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "UNIT-002"
+    },
+    {
+      "file": "lib/voyager-message/src/rpc.rs",
+      "line": 46,
+      "summary": "RPC 返回类型由 i64 改为 Timestamp，属于对外接口破坏性变更",
+      "failure_scenario": "queryLatestTimestamp 的返回类型从 `RpcResult<i64>` 改为 `RpcResult<Timestamp>`，序列化后的 JSON 结构会改变（例如从整数变为对象或带单位字段）。所有依赖该 RPC 的客户端或其他调用方若按 i64 解析，将解析失败或拿到错误数据。",
+      "severity": "P2",
+      "category": "兼容性",
+      "confidence": 0.7,
+      "rule": "对外 RPC 接口变更需同步通知调用方并保持兼容"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\unionlabs__union\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\unionlabs__union@d840723.diff\n  caseId              unionlabs__union@d840723\n  --issue             (未传)\n  --taskId            unionlabs__union@d840723\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 9 / not-reached 24（no-signal=6 budget=18）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 10/16 / 新候选 1 / no-issue 9 / 预算跳过 18 / 验证拒绝 5\n✓ 完成 · 耗时 198.5s · 模型调用 20 次 · token 输入 32,279（未命中） · 输出 20,940 · 缓存命中 562,560（94.6%） · 工具 36 次（主会话 36 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0120\n[time] 阶段耗时 | 总墙钟 200.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.5s (0.8%)\n[time] 阶段 | 六阶段审计 167.9s (83.9%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 30.8s (15.4%)\n[time] 审计明细 | P1 4.4s (2.6%) | P2 6.5s (3.9%) | P3 8.9s (5.3%) | P4 126.0s (75.2%) | P5 14.4s (8.6%) | P6 7.5s (4.5%)\n[usage] 任务总计 | 模型调用 34 次（Agent 20 + 一次性 14） | token 输入 43,549（未命中） | 输出 24,308 | 缓存命中 565,376（92.8%） | $0.0145\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 5,700 / 输出 2,894 / 缓存 2,048） | 独立证伪 6 次（输入 5,570 / 输出 474 / 缓存 768）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\unionlabs__union@d840723\\audit\\20261201_050904_263.json",
+  "token_usage": {
+    "input_tokens": 43549,
+    "output_tokens": 24308,
+    "cache_read_input_tokens": 565376
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 32279,
+      "output_tokens": 20940,
+      "cache_read_input_tokens": 562560
+    },
+    "coverage_repair": {
+      "input_tokens": 11270,
+      "output_tokens": 3368,
+      "cache_read_input_tokens": 2816
+    }
+  }
+}

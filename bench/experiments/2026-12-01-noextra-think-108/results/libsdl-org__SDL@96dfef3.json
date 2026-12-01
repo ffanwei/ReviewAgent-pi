@@ -1,0 +1,75 @@
+{
+  "instance_id": "libsdl-org__SDL@96dfef3",
+  "repo": "libsdl-org/SDL",
+  "base_commit": "ab34ea5a2684766e510de1daf8ae44c41b6af704",
+  "head_commit": "96dfef35c4b0b89f2f8d9c2ecc4f5e3a25d3e7a0",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 172.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/gpu/vulkan/SDL_gpu_vulkan.c",
+      "line": 5881,
+      "summary": "新建纹理失败时会先解引用 NULL，纹理的空指针保护失效",
+      "failure_scenario": "VULKAN_INTERNAL_CycleActiveTexture 里，VULKAN_INTERNAL_CreateTexture 可能返回 NULL，但这个返回值在 `if (!texture) { return; }` 之前就被传给了 VULKAN_INTERNAL_TextureTransitionToDefaultUsage。该函数第一行就访问 texture->subresourceCount，所以在显存不足/创建失败时会直接空指针崩溃，原本写在后面的判空永远走不到。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "NULL-DEREF-001"
+    },
+    {
+      "file": "src/gpu/vulkan/SDL_gpu_vulkan.c",
+      "line": 10533,
+      "summary": "清理逻辑只在 presenting 时执行，不呈现的应用不再回收空内存分配",
+      "failure_scenario": "提交路径里的清理工作（回收已完成的命令缓冲区、释放 usedRegionCount 为 0 的内存分配、执行待销毁资源）被整体包进了 `if (presenting)`。presenting 取的是 presentDataCount > 0，所以离屏渲染、无窗口渲染这类从不上屏的应用永远进不了这个分支：checkEmptyAllocations 只会在这里被消费和复位，其他清理入口（VULKAN_WaitForFences）也不处理它，结果是空的内存分配一直占着显存，同时已提交的命令缓冲区和 fence 也不再随提交回收，长时间运行的离屏渲染会持续涨显存。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RESOURCE-LIFECYCLE-001"
+    },
+    {
+      "file": "src/gpu/vulkan/SDL_gpu_vulkan.c",
+      "line": 10775,
+      "summary": "碎片整理后不再提交命令缓冲，拷贝与内存释放实际未执行",
+      "failure_scenario": "原实现在解锁后用 VULKAN_Submit 提交记录好的命令缓冲，现在直接 return true。这样 VULKAN_INTERNAL_DefragmentMemory 记录的 VkImageCopy/VkBufferCopy、屏障以及释放旧资源的命令都不会被提交到 GPU，函数却向调用方报告成功。结果是碎片整理看起来成功但显存迁移没有发生，甚至旧资源被 CPU 侧释放而 GPU 仍在引用，可能引发悬空资源或数据损坏。此外命令缓冲未提交也未回收，存在泄漏。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "记录到命令缓冲的操作必须被提交才会生效；函数成功返回前需确保 GPU 工作已提交，否则不能返回成功"
+    },
+    {
+      "file": "src/gpu/vulkan/SDL_gpu_vulkan.c",
+      "line": 10601,
+      "summary": "内存整理失败后 defragInProgress 标志不会复位，导致后续永远不再整理内存",
+      "failure_scenario": "VULKAN_INTERNAL_DefragmentMemory 在入口处把 renderer->defragInProgress 置为 1，但新版本函数在分配失败等错误路径上直接 return false，整个函数体内没有任何把 defragInProgress 复位为 0 的代码。调用方 VULKAN_Submit 在 !renderer->defragInProgress 条件成立时才调用该函数，一旦某次整理失败，标志将永久停留为 1，之后所有呈现都不再触发内存整理，allocationsToDefrag 只会持续堆积，最终导致显存碎片化乃至 OOM。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "资源/状态标志必须在所有失败路径上恢复，否则一次性错误会变成永久性功能失效"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\libsdl-org__SDL\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\libsdl-org__SDL@96dfef3.diff\n  caseId              libsdl-org__SDL@96dfef3\n  --issue             (未传)\n  --taskId            libsdl-org__SDL@96dfef3\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 2 / not-reached 12（no-signal=12）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 4/16 / 新候选 2 / no-issue 2 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 170.5s · 模型调用 17 次 · token 输入 26,626（未命中） · 输出 21,789 · 缓存命中 420,736（94.0%） · 工具 22 次（主会话 22 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0110\n[time] 阶段耗时 | 总墙钟 171.4s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.5%)\n[time] 阶段 | 六阶段审计 156.1s (91.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 14.4s (8.4%)\n[time] 审计明细 | P1 6.9s (4.4%) | P2 3.5s (2.2%) | P3 114.1s (73.1%) | P4 9.9s (6.4%) | P5 16.5s (10.6%) | P6 5.1s (3.3%)\n[usage] 任务总计 | 模型调用 21 次（Agent 17 + 一次性 4） | token 输入 37,079（未命中） | 输出 23,616 | 缓存命中 420,736（91.9%） | $0.0130\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 4,918 / 输出 1,564 / 缓存 0） | 独立证伪 2 次（输入 5,535 / 输出 263 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\libsdl-org__SDL@96dfef3\\audit\\20261201_052434_862.json",
+  "token_usage": {
+    "input_tokens": 37079,
+    "output_tokens": 23616,
+    "cache_read_input_tokens": 420736
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 26626,
+      "output_tokens": 21789,
+      "cache_read_input_tokens": 420736
+    },
+    "coverage_repair": {
+      "input_tokens": 10453,
+      "output_tokens": 1827,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

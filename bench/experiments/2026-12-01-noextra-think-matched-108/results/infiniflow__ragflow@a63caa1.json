@@ -1,0 +1,65 @@
+{
+  "instance_id": "infiniflow__ragflow@a63caa1",
+  "repo": "infiniflow/ragflow",
+  "base_commit": "0a42e5777eb966b26aaf8f2a7d593ae99a4aa87a",
+  "head_commit": "a63caa1087852ada98964678be26b7c4d8363af6",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 134.5,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "graphrag/entity_resolution.py",
+      "line": 114,
+      "summary": "循环中的 lambda 仍然捕获循环变量，多个待合并分组都会使用最后一组",
+      "failure_scenario": "第 114 行修好之后，for 循环才能正常走到第 115 行的 start_soon，但那个 lambda 闭包引用的是变量 merging_nodes 本身，而不是这一轮的值。trio 的任务要等到循环结束后的检查点才会执行，此时 merging_nodes 已经是最后一个分组的节点列表。结果是：其余分组中的重复实体永远不会被合并，图谱里留下重复实体；同一个节点列表还会被提交多次、并发合并。第一个任务已经调用 graph.remove_node(node1)，第二个任务再执行 graph.neighbors(node1) 就会抛出 NetworkXError（node not in graph）；即使没有抛出异常，多个任务同时修改同一个 graph 的邻接表，也可能抛出 RuntimeError（dictionary changed size during iteration）。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "graphrag/utils.py",
+      "line": 442,
+      "summary": "删除 relation 改成逐条 await 后变成串行网络往返，外层 nursery 已没有作用",
+      "failure_scenario": "第 442 行把 start_soon 换成 await trio.to_thread.run_sync，这次删除确实改对了（原来 lambda 捕获的是最后一个 from_node/to_node，导致只有最后一条边被删）。但代价是删除彻底串行：removed_edges 有多少条，就要等多少次删除请求返回，每轮还会占用一个线程。合并一份文档时，被删除的边可能上百条，set_graph 的删索引阶段会明显变慢。同时，外层 `async with trio.open_nursery()` 里已经没有任何 start_soon，成了一个空壳，这会让读代码的人误以为这里仍然是并发。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.55,
+      "rule": "PERFORMANCE-002"
+    },
+    {
+      "file": "graphrag/general/extractor.py",
+      "line": 207,
+      "summary": "合并节点时 keywords 属性不再被合并，导致关键词丢失",
+      "failure_scenario": "旧代码虽然写法有误，但意图是对 keywords 与 source_id 两个属性都做合并去重。新代码只保留并合并了 source_id，keywords 属性完全没有更新，node1 的 keywords 在节点合并后被丢弃，节点描述的关键词集合与 source_id 不再同步，影响后续基于 keywords 的检索/摘要一致性。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "合并实体时需同步合并所有约定属性，避免属性集缺失导致数据不一致"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\infiniflow__ragflow\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\infiniflow__ragflow@a63caa1.diff\n  caseId              infiniflow__ragflow@a63caa1\n  --issue             (未传)\n  --taskId            infiniflow__ragflow@a63caa1\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 0 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 1/2 / 新候选 1 / no-issue 0 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 133.0s · 模型调用 15 次 · token 输入 16,649（未命中） · 输出 17,103 · 缓存命中 253,568（93.8%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0078\n[time] 阶段耗时 | 总墙钟 133.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.5%)\n[time] 阶段 | 六阶段审计 126.8s (94.7%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 6.3s (4.7%)\n[time] 审计明细 | P1 2.5s (1.9%) | P2 2.9s (2.3%) | P3 4.5s (3.6%) | P4 95.1s (75.0%) | P5 16.6s (13.1%) | P6 5.2s (4.1%)\n[usage] 任务总计 | 模型调用 17 次（Agent 15 + 一次性 2） | token 输入 18,268（未命中） | 输出 17,783 | 缓存命中 254,720（93.3%） | $0.0082\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 69 / 输出 570 / 缓存 1,152） | 独立证伪 1 次（输入 1,550 / 输出 110 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\infiniflow__ragflow@a63caa1\\audit\\20261201_061816_780.json",
+  "token_usage": {
+    "input_tokens": 18268,
+    "output_tokens": 17783,
+    "cache_read_input_tokens": 254720
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 16649,
+      "output_tokens": 17103,
+      "cache_read_input_tokens": 253568
+    },
+    "coverage_repair": {
+      "input_tokens": 1619,
+      "output_tokens": 680,
+      "cache_read_input_tokens": 1152
+    }
+  }
+}

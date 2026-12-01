@@ -1,0 +1,115 @@
+{
+  "instance_id": "keycloak__keycloak@04ad5d5",
+  "repo": "keycloak/keycloak",
+  "base_commit": "ad511cbc538f1d9727d17cc423420abc50367af4",
+  "head_commit": "04ad5d530007517b60e2bf8706542556078d17f7",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 279.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 8,
+  "review_output": [
+    {
+      "file": "test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java",
+      "line": 18,
+      "summary": "越界异常消息里 nodeIndex 和 clusterSize 传参顺序写反了",
+      "failure_scenario": "异常文案是「Requested nodeIndex: %d, cluster size: %d」，但 formatted 传入的顺序是 (server.clusterSize(), nodeIndex)，两个数字正好对调。使用者拿到「nodeIndex: 2, cluster size: 1」这类反向提示，会以为集群只有 1 个节点、而自己请求的下标是 2，排查方向被带偏。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.9,
+      "rule": "DIAGNOSTICS-001"
+    },
+    {
+      "file": "test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java",
+      "line": 17,
+      "summary": "node() 只校验上界，负数下标会直接抛 ArrayIndexOutOfBoundsException",
+      "failure_scenario": "这里只判断 nodeIndex >= clusterSize()，没有判断负数。传 -1 这类负数时会一路走到 ClusteredKeycloakServer.getBaseUrl(index)，用 containers[index] 取数组元素，抛出的是 ArrayIndexOutOfBoundsException 而不是本方法已经准备好的 IllegalArgumentException，使用者看不出是「下标非法」还是框架内部出了别的问题。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "tests/base/pom.xml",
+      "line": 146,
+      "summary": "mixed-cluster profile 设置的 kc.test.server 不会传给测试 JVM，profile 实际不生效",
+      "failure_scenario": "这个 profile 只是把 kc.test.server 定义成 Maven 属性。测试 JVM 的配置来自 keycloak-test.properties、环境变量和系统属性，Maven 属性不会被自动转发；本模块的 surefire 配置也只下发了 java.util.logging.manager 和 ForkJoinPool.common.threadFactory 两个系统属性，根 pom 里只有 ${surefire.system.args}。结果是加上 -Pmixed-cluster 跑 tests/base 时，测试框架拿不到 cluster 这个值，仍然用默认服务器启动；测试看起来通过了，但其实没有跑在集群上。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.7,
+      "rule": "TESTCONFIG-001"
+    },
+    {
+      "file": "tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java",
+      "line": 39,
+      "summary": "新增的集群测试没有断言，只打印两个 URL 再睡 60 秒",
+      "failure_scenario": "testUrls 除了打印两个节点地址，唯一动作是 Thread.sleep(60 秒)。它不会因为节点连不上集群、或者节点版本混用出问题而失败，只会让 CI 白等一分钟并一直跑着两个 Keycloak 容器加一个数据库。另外前面用 assumeTrue(clusterSize()==2) 兜底，一旦集群规模不是 2（比如默认配置变了），测试会被静默跳过，看起来仍然是绿的。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.8,
+      "rule": "TESTQUALITY-001"
+    },
+    {
+      "file": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "line": 127,
+      "summary": "停止集群时某个节点失败会跳过其余节点，遗留运行中的容器",
+      "failure_scenario": "stop() 在 forEach 里逐台调用 DockerKeycloakDistribution.stop()。这个方法在停止失败时会抛 RuntimeException，异常会立刻打断 forEach，后面的节点就不会再被停止。而集群里的容器是以 MANUAL_STOP=true 启动的，没有别的地方会去清理它们，结果是一部分 Keycloak 容器和映射端口一直留在机器上，后续测试可能撞端口或内存不足。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "LIFECYCLE-001"
+    },
+    {
+      "file": "test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java",
+      "line": 87,
+      "summary": "internal 模式下取容器内部 IP 与端口缺乏空值/空集合防护",
+      "failure_scenario": "getJdbcUrl 在 internal=true 时直接调用 getNetworkSettings().getNetworks().values().iterator().next().getIpAddress()，并取 getExposedPorts().get(0)。当容器未启动（JdbcDatabaseContainer 未 start 时 getContainerInfo() 可能为 null，网络 map 为空或 IP 为 null）或镜像未声明暴露端口时，会抛出 NullPointerException / NoSuchElementException / IndexOutOfBoundsException，导致获取 JDBC URL 直接失败；且返回的 url.replace(...) 在 host:port 未匹配时静默返回原 URL，掩盖配置错误。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "对外部输入（容器运行时状态、网络配置、暴露端口列表）应先做空值与边界校验再使用，避免 NPE/越界异常；字符串替换应校验是否实际匹配。"
+    },
+    {
+      "file": "test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java",
+      "line": 88,
+      "summary": "internal 模式用暴露端口替代映射端口可能不匹配容器内实际监听端口",
+      "failure_scenario": "internal=true 时把 JDBC URL 中的 firstMappedPort 替换为 getExposedPorts().get(0)，假定容器暴露的第一个端口就是数据库实际监听端口，而原 URL 使用的是 Docker 映射到宿主机的 firstMappedPort；对于多端口暴露或暴露顺序与映射端口不一致的镜像，替换后端口错误，容器网络内的连接会失败。此外该逻辑仅在 getJdbcUrl 中生效，start() 等其它读取端口的路径仍用映射端口，存在使用不一致。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "端口替换应基于 JDBC URL 中实际映射的端口对应的容器端口，而非简单取暴露端口列表首个元素。"
+    },
+    {
+      "file": "test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java",
+      "line": 86,
+      "summary": "url.replace 基于 host:port 字符串匹配可能误替换或静默不生效",
+      "failure_scenario": "使用 url.replace(container.getHost() + \":\" + container.getFirstMappedPort(), ip + \":\" + container.getExposedPorts().get(0)) 做替换，若 getHost() 返回的是 localhost 而 URL 中使用 127.0.0.1（或反之），或 host 字符串在 URL 其他位置重复出现，替换会静默失效或误改；replace 一次性替换所有匹配也与预期单一替换不符。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "字符串替换前应确认匹配存在并使用精确替换，避免静默无效果或重复替换。"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\keycloak__keycloak\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\keycloak__keycloak@04ad5d5.diff\n  caseId              keycloak__keycloak@04ad5d5\n  --issue             (未传)\n  --taskId            keycloak__keycloak@04ad5d5\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 5 / no-issue 5 / not-reached 20（no-signal=12 budget=8）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 6/18 / 新候选 3 / no-issue 5 / 预算跳过 8 / 验证拒绝 4\n✓ 完成 · 耗时 274.8s · 模型调用 22 次 · token 输入 33,887（未命中） · 输出 31,850 · 缓存命中 914,816（96.4%） · 工具 43 次（主会话 43 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0162\n[time] 阶段耗时 | 总墙钟 276.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.8s (0.6%)\n[time] 阶段 | 六阶段审计 241.7s (87.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 33.3s (12.0%)\n[time] 审计明细 | P1 3.4s (1.4%) | P2 3.6s (1.5%) | P3 4.5s (1.9%) | P4 195.3s (80.9%) | P5 29.1s (12.1%) | P6 5.3s (2.2%)\n[usage] 任务总计 | 模型调用 34 次（Agent 22 + 一次性 12） | token 输入 40,617（未命中） | 输出 35,514 | 缓存命中 925,568（95.8%） | $0.0182\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,389 / 输出 3,166 / 缓存 8,320） | 独立证伪 4 次（输入 5,341 / 输出 498 / 缓存 2,432）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\keycloak__keycloak@04ad5d5\\audit\\20261201_063233_432.json",
+  "token_usage": {
+    "input_tokens": 40617,
+    "output_tokens": 35514,
+    "cache_read_input_tokens": 925568
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 33887,
+      "output_tokens": 31850,
+      "cache_read_input_tokens": 914816
+    },
+    "coverage_repair": {
+      "input_tokens": 6730,
+      "output_tokens": 3664,
+      "cache_read_input_tokens": 10752
+    }
+  }
+}

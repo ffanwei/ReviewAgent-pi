@@ -1,0 +1,125 @@
+{
+  "instance_id": "google-gemini__gemini-cli@77ea28a",
+  "repo": "google-gemini/gemini-cli",
+  "base_commit": "de968877895a8ae5f0edb83a43b37fa190cc8ec9",
+  "head_commit": "77ea28a234023019ddda3f4a5f7a81b3514d3eb8",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 145.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 9,
+  "review_output": [
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 146,
+      "summary": "prompt 命令把文本 JSON.stringify 后提交，模型收到的是带引号和 \\n 转义的字符串",
+      "failure_scenario": "submit_prompt 的 content 会被原样当作本次要发给 Gemini 的查询，但这里先用 JSON.stringify 处理了提示词文本：结果是首尾多出一对双引号，正文里的换行变成字面量 \\n、引号变成 \\\"。MCP 服务器返回的提示词模板通常多行且带引号（如示例代码、JSON 片段），因此用户执行 prompt 命令后，模型看到的不是原始文本，而是被转义过的一行字符串，模板效果和渲染都会失真。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.88,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 135,
+      "summary": "prompt 返回多条消息时只用了第一条，其余内容被丢弃",
+      "failure_scenario": "MCP 的 prompts/get 返回的是消息数组，常见的写法是「一条 system/说明 + 一条 user 模板」。这里只检查并使用 messages[0]，其余消息既不拼接也不提示，用户执行命令后模型只能看到其中一段，缺失的部分没有任何报错，很难被发现。另外当第一条不是 text 类型（图片、resource）时也会直接报「empty or invalid prompt response」。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 30,
+      "summary": "prompt 命令直接使用服务器给的名称，会和内置命令同名冲突并静默覆盖",
+      "failure_scenario": "命令名直接取 prompt.name，且这些命令被追加在整个列表最后；命令汇总时同名项是「后加入者覆盖先加入者」。于是 MCP 服务器只要提供一个名为 help、clear、auth、quit 之类的 prompt，用户输入 /help、/quit 时执行的就是 MCP 的 prompt，内置命令被静默顶掉；两个服务器有同名 prompt 时也会互相覆盖，只有一个能用。名称里含空格时（如 \"code review\"）根本无法调用，因为命令按空白切分。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "ROBUSTNESS-003"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 115,
+      "summary": "每次执行 prompt 命令都新建一条 MCP 连接，用完才断开",
+      "failure_scenario": "这里用 connectToMcpServer 重新建连，它内部会 new Client 并 createTransport；对 stdio 服务器意味着每次执行命令都要拉起一个子进程、重新握手，对 SSE/HTTP 服务器则重新建连接（必要时还要重新走 OAuth）。启动阶段已经为每个服务器建立过连接，这里不复用，导致单次命令的延迟和资源开销明显变大；finally 里的 close() 也没有 await，进程退出/清理会和命令返回抢跑。",
+      "severity": "P2",
+      "category": "性能",
+      "confidence": 0.7,
+      "rule": "PERF-004"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/mcpCommand.ts",
+      "line": 270,
+      "summary": "服务器无工具也无提示词时不再显示 /mcp auth 认证提示",
+      "failure_scenario": "「工具数和提示词数都为 0」这个新分支直接输出 No tools or prompts available 就结束了，认证提示只保留在「无工具但有提示词」的分支里。而需要 OAuth 的服务器一旦认证失败，通常就是 0 工具 0 提示词，于是 /mcp 不再告诉用户可以用 `/mcp auth <server>` 去认证，用户看到的是一个连不上的服务器却没有任何下一步指引。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "REGRESSION-005"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 26,
+      "summary": "prompt 命令只在启动时生成一次，运行期刷新出的提示词没有对应命令",
+      "failure_scenario": "命令列表在启动时由 createPromptCommands 从 getMCPServerPrompts 取一次快照生成，而提示词缓存会在每次连接/重新发现时被覆盖写入（包括 /mcp refresh 和认证后重新发现）。结果是：本会话中新认证成功的服务器、或刷新后新增的 prompt 会出现在 /mcp 列表里，但用户没有任何斜杠命令可用，必须重启 CLI，行为前后不一致且没有任何提示。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "STATE-006"
+    },
+    {
+      "file": "packages/cli/src/ui/commands/promptCommands.ts",
+      "line": 92,
+      "summary": "显式传入的空字符串参数被当成未提供，必填参数会误报缺失",
+      "failure_scenario": "参数收集用 if (value) 判断，空字符串会被当作没传。而自动补全推荐的写法正是 `--name=\"\"`，用户如果确实想传空值，必填参数会得到「Missing required argument」，可选参数则被悄悄丢掉、不会传给服务器。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-007"
+    },
+    {
+      "file": "packages/core/src/tools/mcp-client.ts",
+      "line": 490,
+      "summary": "删除“无工具则抛错”校验可能掩盖配置错误",
+      "failure_scenario": "discoverTools 原本在 discoveredTools.length === 0 时抛出 'No enabled tools found'，调用方依赖该异常把服务器标记为异常或给出提示。移除该校验后，返回空数组会被当作成功，服务器状态可能被置为 CONNECTED，用户看到的是“连接成功但没有任何工具”，配置错误或权限问题被静默吞掉，排查困难。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "空集合是配置错误时应显式报告"
+    },
+    {
+      "file": "packages/core/src/tools/mcp-client.ts",
+      "line": 507,
+      "summary": "discoverPrompts 依赖字符串匹配“Method not found”忽略错误过于脆弱",
+      "failure_scenario": "discoverPrompts 用 error.message?.includes('Method not found') 判断服务器未实现 prompts 能力，依赖 SDK 错误文案。若 SDK 版本或服务器返回不同措辞（如 'Method not found.' 之外的错误码），会把正常缺省能力当成真实错误打印日志；同时若错误对象不是 Error 实例则完全不记录，真正失败也被静默吞掉，难以发现 prompts 注册异常。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.4,
+      "rule": "不应依赖错误消息文本做控制流判断"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\google-gemini__gemini-cli\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\google-gemini__gemini-cli@77ea28a.diff\n  caseId              google-gemini__gemini-cli@77ea28a\n  --issue             (未传)\n  --taskId            google-gemini__gemini-cli@77ea28a\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 26 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 6（失败 0）/ 覆盖 hunk 27/29 / 新候选 2 / no-issue 26 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 144.0s · 模型调用 18 次 · token 输入 30,878（未命中） · 输出 16,391 · 缓存命中 516,352（94.4%） · 工具 28 次（主会话 28 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0104\n[time] 阶段耗时 | 总墙钟 145.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.9s (0.6%)\n[time] 阶段 | 六阶段审计 115.2s (79.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 28.9s (19.9%)\n[time] 审计明细 | P1 4.0s (3.5%) | P2 3.3s (2.9%) | P3 5.8s (5.0%) | P4 73.5s (63.9%) | P5 22.9s (19.9%) | P6 5.6s (4.9%)\n[usage] 任务总计 | 模型调用 27 次（Agent 18 + 一次性 9） | token 输入 45,060（未命中） | 输出 20,185 | 缓存命中 518,400（92.0%） | $0.0134\n[usage] 一次性明细 | 覆盖补漏 6 次（输入 8,005 / 输出 3,454 / 缓存 2,048） | 独立证伪 3 次（输入 6,177 / 输出 340 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\google-gemini__gemini-cli@77ea28a\\audit\\20261201_051204_915.json",
+  "token_usage": {
+    "input_tokens": 45060,
+    "output_tokens": 20185,
+    "cache_read_input_tokens": 518400
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 30878,
+      "output_tokens": 16391,
+      "cache_read_input_tokens": 516352
+    },
+    "coverage_repair": {
+      "input_tokens": 14182,
+      "output_tokens": 3794,
+      "cache_read_input_tokens": 2048
+    }
+  }
+}

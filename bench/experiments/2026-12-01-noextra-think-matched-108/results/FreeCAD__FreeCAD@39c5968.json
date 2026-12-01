@@ -1,0 +1,75 @@
+{
+  "instance_id": "FreeCAD__FreeCAD@39c5968",
+  "repo": "FreeCAD/FreeCAD",
+  "base_commit": "b59cd794274c8c007b2ef16c3a06fecf30c0aef1",
+  "head_commit": "39c5968bdc6c0b20d94d4a629cd43eafee1e56d0",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 207.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/App/Application.cpp",
+      "line": 1167,
+      "summary": "去掉空字符截断后，#6892 的路径残留问题会被重新引入",
+      "failure_scenario": "原先 `std::string(RESOURCEDIR).c_str()` 是先构造临时串再按 C 字符串重新构造，遇到内嵌 `\\0` 会截断，这正是 #6892 里针对 Conda 注入空字符的规避手段。改成 `std::string(RESOURCEDIR)` 后不再截断，宏里 `\\0` 之后的内容会原样留在返回值里。getLibraryDir（1182 行）和 getHelpDir（1196 行）同样如此。结果是这些构建下拿到的资源目录带有尾部乱码：`QString::fromStdString(path)`、`FileInfo::stringToPath()`（内部直接 `std::filesystem::path(str)`）都会把空字符一起带下去，后续按路径读取样式表、图标、翻译、模板文件会失败，`FreeCAD.getResourceDir()` 交给 Python 的 `os.path.join(...)` + `open(...)` 也可能直接抛 `ValueError: embedded null byte`。上方的注释仍然写着 “remove them”，说明这个截断是被有意保留的，本次改写把它一并删掉了。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.66,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "src/App/Application.cpp",
+      "line": 421,
+      "summary": "AbortIOException 的 Python 异常类型名被顺带改了",
+      "failure_scenario": "原来传给 `PyErr_NewException` 的名字是 `\"Base.PyExc_FC_AbortIOException\"`（模块名 Base、类型名 PyExc_FC_AbortIOException），重构后统一由 lambda 拼成 `\"Base.\" + ename`，这个名字变成了 `\"Base.AbortIOException\"`。其余 12 个异常的名字本来就与属性名一致，所以只有这一个变了。属性名没变，`except Base.AbortIOException` 仍然有效，但该异常类型的 `__name__` 和打印结果会从 `Base.PyExc_FC_AbortIOException` 变成 `Base.AbortIOException`，任何按类型名做判断、比对或打日志的脚本行为会跟着变。这是重构里夹带的行为变化，需要确认是否有意为之。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.42,
+      "rule": "BEHAVIOR-003"
+    },
+    {
+      "file": "src/App/Application.cpp",
+      "line": 1182,
+      "summary": "去掉 c_str() 后 getLibraryDir 不再截断空字符，路径残留问题回归",
+      "failure_scenario": "原代码 `std::string(LIBRARYDIR).c_str()` 利用 c_str() 在首个 '\\0' 处截断，从而去掉 Conda 注入的空字符。改为 `auto path = std::string(LIBRARYDIR);` 后，若宏 LIBRARYDIR 含内嵌空字符，空字符及其后内容会被保留在 path 中。上方注释明确写着 \"#6892: Conda may inject null characters => remove them\"，说明此处依赖截断来清理路径。后续 QString::fromStdString(path) 会把整个含空字符的路径交给 QDir 判断绝对路径，可能导致判断错误或返回带非法字符的路径，重新引入 #6892 的问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "守住原有对空字符截断的语义，避免重新引入已修复的路径残留缺陷"
+    },
+    {
+      "file": "src/App/Application.cpp",
+      "line": 1196,
+      "summary": "去掉 c_str() 后 getHelpDir 不再截断空字符，路径残留问题回归",
+      "failure_scenario": "原代码 `std::string(DOCDIR).c_str()` 通过 c_str() 在首个 '\\0' 处截断以去掉 Conda 注入的空字符。改为 `auto path = std::string(DOCDIR);` 后空字符及其后续内容会保留，随后 `path += PATHSEP` 和 `QString::fromStdString(path)` 会把含内嵌空字符的路径交给 QDir 判断绝对路径，可能误判或返回非法路径，重新引入 #6892 描述的问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "守住原有对空字符截断的语义，避免重新引入已修复的路径残留缺陷"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\FreeCAD__FreeCAD\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\FreeCAD__FreeCAD@39c5968.diff\n  caseId              FreeCAD__FreeCAD@39c5968\n  --issue             (未传)\n  --taskId            FreeCAD__FreeCAD@39c5968\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 37 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 39/40 / 新候选 2 / no-issue 37 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 204.8s · 模型调用 27 次 · token 输入 30,687（未命中） · 输出 23,362 · 缓存命中 1,121,536（97.3%） · 工具 37 次（主会话 37 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0140\n[time] 阶段耗时 | 总墙钟 205.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.3%)\n[time] 阶段 | 六阶段审计 177.4s (86.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 27.6s (13.4%)\n[time] 审计明细 | P1 115.9s (65.3%) | P2 2.7s (1.5%) | P3 8.1s (4.6%) | P4 27.4s (15.4%) | P5 17.8s (10.1%) | P6 5.5s (3.1%)\n[usage] 任务总计 | 模型调用 32 次（Agent 27 + 一次性 5） | token 输入 44,645（未命中） | 输出 27,597 | 缓存命中 1,124,224（96.2%） | $0.0171\n[usage] 一次性明细 | 覆盖补漏 4 次（输入 11,502 / 输出 4,044 / 缓存 640） | 独立证伪 1 次（输入 2,456 / 输出 191 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\FreeCAD__FreeCAD@39c5968\\audit\\20261201_062107_578.json",
+  "token_usage": {
+    "input_tokens": 44645,
+    "output_tokens": 27597,
+    "cache_read_input_tokens": 1124224
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 30687,
+      "output_tokens": 23362,
+      "cache_read_input_tokens": 1121536
+    },
+    "coverage_repair": {
+      "input_tokens": 13958,
+      "output_tokens": 4235,
+      "cache_read_input_tokens": 2688
+    }
+  }
+}

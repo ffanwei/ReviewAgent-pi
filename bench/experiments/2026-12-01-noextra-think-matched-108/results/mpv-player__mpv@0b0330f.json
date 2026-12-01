@@ -1,0 +1,65 @@
+{
+  "instance_id": "mpv-player__mpv@0b0330f",
+  "repo": "mpv-player/mpv",
+  "base_commit": "5ba7ee513751dd005379a06fb627303e6fe1b3dd",
+  "head_commit": "0b0330fa9d5d70c78f36e1010a3b826fa7046387",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 159.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "misc/language.c",
+      "line": 340,
+      "summary": "文件名里的 forced 和 sdh 标签同时出现时，语言识别会出错或直接失效",
+      "failure_scenario": "标签解析循环用 `checked_tag` 限定「只检查一次标签」。现在一次标签检查要同时识别 hearing-impaired 和 forced 两个属性，一旦文件名里有两个标签，第二个标签就不会被当作标签处理，而被当成语言子标签继续解析。例如 `movie.en.sdh.forced.srt`：先认出 forced，再回到 `sdh` 时已经不再做标签判断，结果把语言猜成 `sdh`（一个不存在的语言码）；反过来 `movie.en.forced.sdh.srt` 先认出 sdh，`forced` 被当成语言子标签，长度校验失败后整个函数返回空，语言和 forced 标记全部丢失。这会让外部字幕的语言、forced 标记以及优先级判断都不正确。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "player/loadfile.c",
+      "line": 920,
+      "summary": "外部文件自带的 forced 标志被无条件覆盖为 false",
+      "failure_scenario": "新增的 `t->forced_track = flags & TRACK_FORCED;` 会直接覆盖上一步从容器里复制过来的 forced 标志。外部文件（例如 .mkv、.mp4、.edl 形式的字幕/音轨文件）本身可以被 demuxer 标记为 forced，此时用户没有传 `forced` 参数，flags 里就没有 TRACK_FORCED，结果容器自带的 forced 也被清成 false。行为变化是：`--sub-file=ext.mkv` 或 `sub-add ext.mkv` 加载的 forced 字幕不再被当作 forced，track-list 里 `forced` 属性消失，字幕默认选择（选择逻辑会优先 prefer forced）也随之改变。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "player/command.c",
+      "line": 6324,
+      "summary": "sub-reload 会把用户用 sub-add 设的 forced 标记丢掉",
+      "failure_scenario": "cmd_track_reload 先在 6308 行把 `t->forced_track` 转成 TRACK_FORCED 传给 mp_add_external_file，本意是重载后保留这个标记；但紧接着在 `!nt->lang` 分支里把 `&nt->forced_track` 交给 mp_guess_lang_from_filename，而这个函数一进门就把 `*forced` 置为 false。于是当文件名里没有 `forced` 字样时（例如 `sub-add movie.srt forced` 后执行 `sub-reload`），刚恢复的 forced 标记又被清掉，轨道不再被当作 forced。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.65,
+      "rule": "CORRECTNESS-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mpv-player__mpv\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\mpv-player__mpv@0b0330f.diff\n  caseId              mpv-player__mpv@0b0330f\n  --issue             (未传)\n  --taskId            mpv-player__mpv@0b0330f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 8 / not-reached 7（no-signal=1 budget=6）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 8/9 / 新候选 0 / no-issue 8 / 预算跳过 6 / 验证拒绝 1\n✓ 完成 · 耗时 157.5s · 模型调用 20 次 · token 输入 20,729（未命中） · 输出 18,469 · 缓存命中 493,824（96.0%） · 工具 23 次（主会话 23 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0095\n[time] 阶段耗时 | 总墙钟 158.3s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.5%)\n[time] 阶段 | 六阶段审计 137.9s (87.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 19.6s (12.4%)\n[time] 审计明细 | P1 38.6s (28.0%) | P2 3.0s (2.2%) | P3 6.3s (4.6%) | P4 58.4s (42.4%) | P5 25.4s (18.4%) | P6 6.1s (4.4%)\n[usage] 任务总计 | 模型调用 29 次（Agent 20 + 一次性 9） | token 输入 23,175（未命中） | 输出 20,053 | 缓存命中 500,864（95.6%） | $0.0103\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,351 / 输出 1,477 / 缓存 7,040） | 独立证伪 1 次（输入 1,095 / 输出 107 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\mpv-player__mpv@0b0330f\\audit\\20261201_063437_785.json",
+  "token_usage": {
+    "input_tokens": 23175,
+    "output_tokens": 20053,
+    "cache_read_input_tokens": 500864
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 20729,
+      "output_tokens": 18469,
+      "cache_read_input_tokens": 493824
+    },
+    "coverage_repair": {
+      "input_tokens": 2446,
+      "output_tokens": 1584,
+      "cache_read_input_tokens": 7040
+    }
+  }
+}

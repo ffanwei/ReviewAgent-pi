@@ -82,6 +82,12 @@ export interface ReviewToolkitOptions {
    */
   readonly ledger?: ContextLedger;
   /**
+   * 只看 diff 消融（`limits.retrieval.diffOnly`）：true 时不暴露任何工具
+   * （schema 面为空，请求里没有 tools），模型只能依据 prompt 里的 diff 判断。
+   * 不是「工具被预算拦掉」——避免模型把轮次花在被 gate 拒绝的调用上。
+   */
+  readonly diffOnly?: boolean;
+  /**
    * 规则 Skill 包根（仅 skill 会话）。注入后 `review.get_file` 在仓库读取
    * 失败时回退到包根，`skill://` 前缀强制读包；缺省 = 主会话（零变化）。
    */
@@ -105,7 +111,7 @@ export interface ReviewToolkit {
 export function buildReviewToolkit(options: ReviewToolkitOptions): ReviewToolkit {
   const runtime = options.runtime ?? DEFAULT_REVIEW_RUNTIME;
   const micro = runtime.limits.micro;
-  const schemas = visibleToolSchemas(options.knowledge);
+  const schemas = options.diffOnly === true ? [] : visibleToolSchemas(options.knowledge);
   const visibleNames = new Set(schemas.map((schema) => schema.name));
   const handlers = reviewToolHandlers();
   const repoPromise = memoizedRepo(options, runtime);

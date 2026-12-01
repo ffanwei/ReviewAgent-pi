@@ -1,0 +1,45 @@
+{
+  "instance_id": "timescale__timescaledb@2568b01",
+  "repo": "timescale/timescaledb",
+  "base_commit": "17fb43d888dbe3b328da6b08b310bc83d3167d39",
+  "head_commit": "2568b018719e25f262255626c474a461da38fc21",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 115.8,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 1,
+  "review_output": [
+    {
+      "file": "tsl/src/hypercore/hypercore_handler.c",
+      "line": 109,
+      "summary": "新 helper 忽略了传入的锁模式，删改压缩表的调用点全部退化为 AccessShareLock",
+      "failure_scenario": "hypercore_open_compressed 接收了 LOCKMODE mode 参数，但函数体里固定用 AccessShareLock 打开压缩表，mode 完全没被使用。原先各调用点自己 table_open(hsinfo->compressed_relid, <各自需要的锁>) 时会申请对应强度的锁，重构后这些锁全部被静默降级：删除/解压路径（hypercore_index_delete_tuples、hypercore_tuple_delete、hypercore_decompress_update_segment）本应持 RowExclusiveLock，锁定行路径（hypercore_tuple_lock）本应持 RowShareLock，重写压缩表路径（compress_and_swap_heap）本应持 AccessExclusiveLock。失败场景：并发会话对同一个压缩表做删除或 recompress 时，双方都只取到 AccessShareLock，互相不冲突，于是可以在没有排他保护的情况下同时修改压缩表的堆页面、同时执行 finish_heap_swap；重压缩期间的冻结元组与并发删除交错，可能造成压缩段被重复删除、行数统计错乱或表交换后数据丢失。compress_and_swap_heap 中 2207 行注释“We have an AccessExclusivelock from above so no tuple lock is needed during update of the pg_class catalog table”也因锁被降级而不再成立。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.93,
+      "rule": "CONCURRENCY-LOCK-001"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\timescale__timescaledb\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\timescale__timescaledb@2568b01.diff\n  caseId              timescale__timescaledb@2568b01\n  --issue             (未传)\n  --taskId            timescale__timescaledb@2568b01\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 14 / not-reached 7（no-signal=7）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 14/21 / 新候选 0 / no-issue 14 / 预算跳过 0 / 验证拒绝 7\n✓ 完成 · 耗时 114.4s · 模型调用 14 次 · token 输入 18,144（未命中） · 输出 11,649 · 缓存命中 255,744（93.4%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0065\n[time] 阶段耗时 | 总墙钟 115.3s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.6%)\n[time] 阶段 | 六阶段审计 89.6s (77.8%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 24.9s (21.6%)\n[time] 审计明细 | P1 3.0s (3.3%) | P2 2.8s (3.1%) | P3 8.6s (9.6%) | P4 58.7s (65.5%) | P5 13.7s (15.3%) | P6 2.8s (3.2%)\n[usage] 任务总计 | 模型调用 18 次（Agent 14 + 一次性 4） | token 输入 28,812（未命中） | 输出 15,171 | 缓存命中 257,792（89.9%） | $0.0090\n[usage] 一次性明细 | 覆盖补漏 2 次（输入 5,578 / 输出 3,141 / 缓存 0） | 独立证伪 2 次（输入 5,090 / 输出 381 / 缓存 2,048）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\timescale__timescaledb@2568b01\\audit\\20261201_063156_974.json",
+  "token_usage": {
+    "input_tokens": 28812,
+    "output_tokens": 15171,
+    "cache_read_input_tokens": 257792
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18144,
+      "output_tokens": 11649,
+      "cache_read_input_tokens": 255744
+    },
+    "coverage_repair": {
+      "input_tokens": 10668,
+      "output_tokens": 3522,
+      "cache_read_input_tokens": 2048
+    }
+  }
+}

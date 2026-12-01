@@ -1,0 +1,55 @@
+{
+  "instance_id": "timescale__timescaledb@f84194c",
+  "repo": "timescale/timescaledb",
+  "base_commit": "09513b064bc823c5525d82c242d9affe0a308e17",
+  "head_commit": "f84194cb231ad14a2f03b5ead75e99d64826972f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 457.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "tsl/src/compression/compression.c",
+      "line": 1084,
+      "summary": "row_compressor_append_row 定义改成非 static，但文件里的 static 原型还在，链接属性冲突导致编译失败",
+      "failure_scenario": "本次把 row_compressor_append_row 的定义从 `static void` 改成了 `void`，想让它在文件外可用；但文件头部的原型声明没有同步修改，仍是 `static void row_compressor_append_row(...)`（第 129 行）。同一个函数先以内部链接（static）声明，随后又以外部链接（无存储类说明符的函数定义等同 extern）定义，C 语言里属于链接属性冲突，GCC 会直接报 `non-static declaration of 'row_compressor_append_row' follows static declaration`，tsl/src/compression/compression.c 编不过，整个扩展无法构建。即使编译器放行，compression.h 也没有声明这个函数（本次只在头文件里新增了 row_compressor_build_tuple 与 row_compressor_clear_batch），全仓也没有任何文件调用它，改动想达到的“对外可用”目的并没有实现。",
+      "severity": "P0",
+      "category": "可靠性",
+      "confidence": 0.76,
+      "rule": "BUILD-001"
+    },
+    {
+      "file": "tsl/src/compression/compression.c",
+      "line": 1765,
+      "summary": "decompress_batch 构造解压元组时去掉了 t_tableOid 赋值，可能导致后续依赖该字段的逻辑拿不到正确表 OID",
+      "failure_scenario": "原代码在 heap_form_tuple 后显式设置 decompressed_tuple->t_tableOid = decompressor->out_rel->rd_id，新代码删除了该赋值，元组的 t_tableOid 将保持 heap_form_tuple 的默认值（InvalidOid）。解压后的 tuple 被 ExecStoreHeapTuple 存入 slot 后走 bulk insert / 索引更新路径，若有触发器、约束、表达式索引或系统函数依赖 t_tableOid（例如分区路由、returns tableOid 的场景），会读到无效 OID 导致行为错误或断言失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "构造用于插入表的元组时应保持 t_tableOid 与目标表一致，不应无说明地删除该赋值"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\timescale__timescaledb\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\timescale__timescaledb@f84194c.diff\n  caseId              timescale__timescaledb@f84194c\n  --issue             (未传)\n  --taskId            timescale__timescaledb@f84194c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 43 / not-reached 29（no-signal=29）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 44/73 / 新候选 1 / no-issue 43 / 预算跳过 0 / 验证拒绝 23\n✓ 完成 · 耗时 455.1s · 模型调用 18 次 · token 输入 56,634（未命中） · 输出 56,984 · 缓存命中 1,175,936（95.4%） · 工具 34 次（主会话 34 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0272\n[time] 阶段耗时 | 总墙钟 456.3s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.2%)\n[time] 阶段 | 六阶段审计 365.7s (80.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 89.6s (19.6%)\n[time] 审计明细 | P1 7.0s (1.9%) | P2 4.2s (1.2%) | P3 8.2s (2.2%) | P4 316.3s (86.5%) | P5 26.0s (7.1%) | P6 3.9s (1.1%)\n[usage] 任务总计 | 模型调用 34 次（Agent 18 + 一次性 16） | token 输入 102,567（未命中） | 输出 69,900 | 缓存命中 1,182,080（92.0%） | $0.0372\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 23,414 / 输出 11,546 / 缓存 0） | 独立证伪 8 次（输入 22,519 / 输出 1,370 / 缓存 6,144）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\timescale__timescaledb@f84194c\\audit\\20261201_053126_748.json",
+  "token_usage": {
+    "input_tokens": 102567,
+    "output_tokens": 69900,
+    "cache_read_input_tokens": 1182080
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 56634,
+      "output_tokens": 56984,
+      "cache_read_input_tokens": 1175936
+    },
+    "coverage_repair": {
+      "input_tokens": 45933,
+      "output_tokens": 12916,
+      "cache_read_input_tokens": 6144
+    }
+  }
+}

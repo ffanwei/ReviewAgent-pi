@@ -1,6 +1,7 @@
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
 import type { LlmUsage } from "../contracts/llm.js";
+import type { StructuredResponseFormat } from "../contracts/structured.js";
 import {
   classifyHttpFailure,
   classifyThrownFailure,
@@ -22,6 +23,7 @@ import {
 } from "../observability/request-timeline.js";
 import { extractModelJson } from "../shared/model-json.js";
 import { extractChatUsage, type RawWireUsage } from "../shared/wire-usage.js";
+import type { UsageScope, UsageSource } from "../observability/usage-ledger.js";
 
 /**
  * 一次性模型调用缝（ADR-0045）：报文 / 总结 / 候选修复生成用的最小 chat completion。
@@ -36,9 +38,9 @@ import { extractChatUsage, type RawWireUsage } from "../shared/wire-usage.js";
  * 配额类 429、非 JSON / 缺 content 的确定性非法输出不重试。次数与退避来自
  * `limits.retry.oneShotAttempts` / `limits.retry.*`（经 `ReportLlmRuntime`）。
  *
- * 结构化输出（P1 步骤 4）：可选 `responseFormat: "json_object"`，只在**一次性**
- * 调用（tips / 候选修复）上使用；不碰检视会话的 wire 字节。供应商不支持时
- * （HTTP 400/422）自动**无 response_format 重试一次**，不让结构化选项把调用打死。
+ * 结构化输出（P1 步骤 4）：可选 `responseFormat`，支持 `json_object` 与
+ * `json_schema`。供应商不支持时按 `json_schema → json_object → 无` 有界降级
+ * （只在 HTTP 400/422 时触发，最多两次额外尝试）。
  *
  * 纪律：**绝不抛错**（失败收敛为 `{ok:false, reason}`，调用方决定降级）；
  * key 只进 Authorization 头，绝不进 reason / 任何留痕。
@@ -56,10 +58,24 @@ export interface OneShotLlmInput {
   readonly retry?: RetryPolicy;
   /** 输出预算（生成 Markdown / JSON 的上限；缺席 = 服务端缺省） */
   readonly maxTokens?: number;
-  /** 结构化输出请求（仅 `json_object`；供应商不支持时自动降级） */
-  readonly responseFormat?: "json_object";
+  /** 结构化输出请求（`json_object` 或 `json_schema`；供应商不支持时自动降级） */
+  readonly responseFormat?: StructuredResponseFormat;
   /** 调用用途（进程级 usage 观测用；缺席 = 不分类） */
   readonly purpose?: OneShotPurpose;
+  /**
+   * 用量账本作用域（ADR-0066 收敛）：成功回包时按 `purpose` 写一条账。
+   * 缺席 = 不写账（直调内核 / 测试；行为与历史一致）。
+   */
+  readonly usageScope?: UsageScope;
+  /**
+   * 供应商专属请求体附加字段（如「关思考」；缺省 = 不加，行为与历史一致）。
+   * 只做顶层合并：`model` / `messages` / `max_tokens` / `response_format` /
+   * `stream` 等标准字段永远优先，extras 不会改写它们。
+   *
+   * 供应商以 400/422 拒绝 extras 时，本层会摘掉 extras 重发一次，并按
+   * `baseUrl + modelId` 记住「该模型不吃 extras」，进程内后续请求不再携带。
+   */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
   /** 传输层注入（测试确定性）；缺省 globalThis.fetch */
   readonly fetch?: FetchFunction;
   /**
@@ -78,7 +94,8 @@ export type OneShotPurpose =
   | "candidate-repair"
   | "reply-repair"
   | "coverage-repair"
-  | "finding-verification";
+  | "finding-verification"
+  | "history-verdict";
 
 /**
  * 一次成功的一次性调用样本（进程级 usage 观测）。
@@ -149,15 +166,35 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
   const startedAt = Date.now();
   const policy = input.retry ?? DEFAULT_RETRY_POLICY;
   const timeline = createOneShotTimeline(input);
-  const first = await runAttempts(input, policy, timeline);
+  // 该模型已证明不吃 extras：后续请求直接不带，避免每次都先撞一次 400。
+  let effectiveInput =
+    hasWireExtras(input) && wireExtrasRejectedFor(input) ? withoutWireExtras(input) : input;
+  const first = await runAttempts(effectiveInput, policy, timeline);
   let result: OneShotLlmResult;
   if (first.ok) {
     result = toResult(first);
-  } else if (input.responseFormat !== undefined && (first.failure.status === 400 || first.failure.status === 422)) {
-    // 结构化输出不被供应商支持：去掉 response_format 再走一轮（同样有界）
-    const { responseFormat: _omit, ...withoutFormat } = input;
-    const fallback = await runAttempts(withoutFormat, policy, timeline);
-    result = toResult(fallback, "after retrying without response_format");
+  } else if (
+    isUnsupportedFormatStatus(first.failure.status) &&
+    hasWireExtras(effectiveInput) &&
+    !wireExtrasRejectedFor(effectiveInput)
+  ) {
+    // extras（关思考等）不被供应商接受：摘掉 extras 重发一次，记住该模型。
+    // 先摘 extras 再降 response_format —— 前者是成本优化，后者才是回包契约。
+    markWireExtrasRejected(effectiveInput);
+    effectiveInput = withoutWireExtras(effectiveInput);
+    const retried = await runAttempts(effectiveInput, policy, timeline);
+    if (retried.ok) {
+      result = toResult(retried);
+    } else if (
+      effectiveInput.responseFormat !== undefined &&
+      isUnsupportedFormatStatus(retried.failure.status)
+    ) {
+      result = await retryWithFallbackFormats(effectiveInput, policy, timeline);
+    } else {
+      result = toResult(retried, "after retrying without wire extras");
+    }
+  } else if (input.responseFormat !== undefined && isUnsupportedFormatStatus(first.failure.status)) {
+    result = await retryWithFallbackFormats(input, policy, timeline);
   } else {
     result = toResult(first);
   }
@@ -168,9 +205,9 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
     (result.text.trim() === "" || result.finishReason === "length")
   ) {
     const retryInput: OneShotLlmInput = {
-      ...input,
+      ...effectiveInput,
       maxTokens:
-        input.maxTokens === undefined ? 4_096 : Math.min(input.maxTokens * 2, 65_536),
+        effectiveInput.maxTokens === undefined ? 4_096 : Math.min(effectiveInput.maxTokens * 2, 65_536),
     };
     const previousUsage = result.usage;
     const retried = await runAttempts(retryInput, policy, timeline);
@@ -185,6 +222,88 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
   finishOneShotTimeline(timeline, result, first.ok ? undefined : first.failure);
   emitOneShotLifecycle(input, result, startedAt);
   return result;
+}
+
+/** 供应商明确拒绝 response_format 的状态；其余 4xx 不降级，避免掩盖坏请求 */
+function isUnsupportedFormatStatus(status: number | undefined): boolean {
+  return status === 400 || status === 422;
+}
+
+/**
+ * 进程内「该 baseUrl+model 不吃 wireExtras」备忘。只在首次 400/422 后置位；
+ * 一旦置位，后续请求直接不带 extras，避免每次补漏都先撞一次 400。
+ */
+const wireExtrasRejectedModels = new Set<string>();
+
+function wireExtrasKey(input: OneShotLlmInput): string {
+  return `${input.baseUrl}\u0000${input.modelId}`;
+}
+
+function wireExtrasRejectedFor(input: OneShotLlmInput): boolean {
+  return wireExtrasRejectedModels.has(wireExtrasKey(input));
+}
+
+function markWireExtrasRejected(input: OneShotLlmInput): void {
+  wireExtrasRejectedModels.add(wireExtrasKey(input));
+}
+
+/** 测试用：清空 extras 回退备忘（生产不需要） */
+export function clearWireExtrasRejectionMemo(): void {
+  wireExtrasRejectedModels.clear();
+}
+
+function hasWireExtras(input: OneShotLlmInput): boolean {
+  return input.wireExtras !== undefined && Object.keys(input.wireExtras).length > 0;
+}
+
+function withoutWireExtras(input: OneShotLlmInput): OneShotLlmInput {
+  if (input.wireExtras === undefined) {
+    return input;
+  }
+  const { wireExtras: _omit, ...rest } = input;
+  return rest;
+}
+
+/**
+ * 有界降级：`json_schema → json_object → 无`。
+ *
+ * 只在供应商返回 400/422 时触发；每一档最多一轮（内部传输重试仍按策略），
+ * 一旦成功或换成非格式错误就停止。避免结构化选项把调用直接打死。
+ */
+async function retryWithFallbackFormats(
+  input: OneShotLlmInput,
+  policy: RetryPolicy,
+  timeline: TimelineRecorder | null,
+): Promise<OneShotLlmResult> {
+  let format = input.responseFormat;
+  let result: OneShotLlmResult | undefined;
+  while (format !== undefined) {
+    const nextFormat = format === "json_object" ? undefined : "json_object";
+    const nextInput: OneShotLlmInput =
+      nextFormat === undefined
+        ? withoutResponseFormat(input)
+        : { ...input, responseFormat: nextFormat };
+    const outcome = await runAttempts(nextInput, policy, timeline);
+    const suffix =
+      nextFormat === undefined
+        ? "after retrying without response_format"
+        : "after retrying with json_object";
+    result = toResult(outcome, suffix);
+    if (outcome.ok || !isUnsupportedFormatStatus(outcome.failure.status)) {
+      return result;
+    }
+    format = nextFormat;
+  }
+  // 循环从已声明的 format 进入，至少执行一次；保底返回避免类型上的 undefined。
+  return result ?? toResult(
+    await runAttempts(withoutResponseFormat(input), policy, timeline),
+    "after retrying without response_format",
+  );
+}
+
+function withoutResponseFormat(input: OneShotLlmInput): OneShotLlmInput {
+  const { responseFormat: _omit, ...rest } = input;
+  return rest;
 }
 
 /** 全文留痕（ADR-0073）：成功发 response、失败发 error；仅当 sink 已安装时生效 */
@@ -256,7 +375,9 @@ async function attemptOneShot(
   timeline: TimelineRecorder | null,
 ): Promise<RetryAttempt<OneShotCompletion>> {
   const fetch = input.fetch ?? globalThis.fetch;
+  // extras 先展开：标准字段写在后面，任何同名键都以标准字段为准。
   const body = JSON.stringify({
+    ...(input.wireExtras ?? {}),
     model: input.modelId,
     messages: [
       { role: "system", content: input.system },
@@ -264,7 +385,12 @@ async function attemptOneShot(
     ],
     ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
     ...(input.responseFormat !== undefined
-      ? { response_format: { type: input.responseFormat } }
+      ? {
+          response_format:
+            typeof input.responseFormat === "string"
+              ? { type: input.responseFormat }
+              : input.responseFormat,
+        }
       : {}),
     stream: false,
   });
@@ -440,14 +566,30 @@ function wireUsageToLlmUsage(raw: RawWireUsage | null): LlmUsage | undefined {
 
 function emitOneShotSample(input: OneShotLlmInput, usage: LlmUsage | undefined): void {
   const sink = usageSink;
-  if (sink === null) {
-    return;
+  if (sink !== null) {
+    sink({
+      modelId: input.modelId,
+      ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
+      ...(usage !== undefined ? { usage } : {}),
+    });
   }
-  sink({
-    modelId: input.modelId,
-    ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
-    ...(usage !== undefined ? { usage } : {}),
-  });
+  // 账本写入与 sink 并列：sink 是历史观测缝（CLI 旧 collector），账本是
+  // 唯一汇总源。缺席 scope = 直调内核 / 测试，不写账（零行为变化）。
+  const scope = input.usageScope;
+  if (scope !== undefined) {
+    scope.ledger.record({
+      scope: scope.id,
+      source: purposeSource(input.purpose),
+      modelId: input.modelId,
+      ...(usage !== undefined ? { usage } : {}),
+      attempts: 1,
+    });
+  }
+}
+
+/** 一次性用途 → 账本来源（同一枚举，缺省归 other） */
+function purposeSource(purpose: OneShotPurpose | undefined): UsageSource {
+  return purpose ?? "other";
 }
 
 /**

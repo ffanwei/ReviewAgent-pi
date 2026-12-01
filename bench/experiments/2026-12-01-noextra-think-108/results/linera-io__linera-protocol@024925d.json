@@ -1,0 +1,55 @@
+{
+  "instance_id": "linera-io__linera-protocol@024925d",
+  "repo": "linera-io/linera-protocol",
+  "base_commit": "c4a8ac301274ccdfc8d0fc87871d557534a8405f",
+  "head_commit": "024925dfbeff5daaecdd2cd733cda2825eff1bb7",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 199.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "linera-core/src/updater.rs",
+      "line": 175,
+      "summary": "无法达成 quorum 时直接跳出循环，宽限期内本可收集到的错误丢失，返回的错误类型随响应快慢而变化",
+      "failure_scenario": "旧逻辑在「再也不可能达成 quorum」时也是设置 end_time，让其他验证者用宽限期的剩余时间把结果或错误送回来。新代码改成立刻 break，于是只要剩余权重不够，就立刻不再等待。这样一来同一个故障在不同响应顺序下会走不同分支：先收到的几个验证者若返回的是不同错误（各自权重都没到 validity_threshold），就直接返回 CommunicationError::Sample；而如果再多等一会儿，后到的响应可能让某个错误累计到 validity_threshold，从而返回 CommunicationError::Trusted，调用方就能按具体 NodeError 分支处理。最直接的受害者是 find_received_certificates：它在 client/mod.rs:1526 把 Trusted(NodeError::InactiveChain) 当成「链已停用」直接返回 Ok，一旦变成 Sample 就会向上抛错，使 prepare_chain 间歇性失败。此外，调用方即使显式传入了 grace_period，在这条路径上也不再有任何效果。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "RELIABILITY-QUORUM-001"
+    },
+    {
+      "file": "linera-core/src/updater.rs",
+      "line": 109,
+      "summary": "新增的 grace_period 参数接受任意 f64，传负数、NaN 或过大的值会在通信循环里 panic",
+      "failure_scenario": "新参数是 `impl Into<Option<f64>>`，调用方可以直接传 `Some(x)`，而第 181 行用 `start_time.elapsed().mul_f64(grace_period)` 直接相乘。`mul_f64` 对负数、NaN 和溢出会 panic，`Instant::now() + duration` 溢出同样会 panic。现在四个调用点都传 None 所以暂时没问题，但这是一个对调用方开放的参数，将来谁传一个非法值就会让整个 quorum 通信任务直接崩溃，而不是返回一个通信错误。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "ROBUSTNESS-INPUT-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\linera-io__linera-protocol\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\linera-io__linera-protocol@024925d.diff\n  caseId              linera-io__linera-protocol@024925d\n  --issue             (未传)\n  --taskId            linera-io__linera-protocol@024925d\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 6 / not-reached 5（no-signal=5）\nreview-pi: 覆盖补漏 请求 4（失败 0）/ 覆盖 hunk 6/11 / 新候选 0 / no-issue 6 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 197.0s · 模型调用 18 次 · token 输入 30,161（未命中） · 输出 27,091 · 缓存命中 432,384（93.5%） · 工具 25 次（主会话 25 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0130\n[time] 阶段耗时 | 总墙钟 198.4s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.3s (0.6%)\n[time] 阶段 | 六阶段审计 188.7s (95.1%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 8.5s (4.3%)\n[time] 审计明细 | P1 8.7s (4.6%) | P2 2.5s (1.3%) | P3 6.2s (3.3%) | P4 119.1s (63.2%) | P5 47.4s (25.1%) | P6 4.6s (2.4%)\n[usage] 任务总计 | 模型调用 24 次（Agent 18 + 一次性 6） | token 输入 35,329（未命中） | 输出 27,908 | 缓存命中 432,384（92.4%） | $0.0140\n[usage] 一次性明细 | 解析修复 1 次（输入 1,500 / 输出 1,410 / 缓存 0） | 覆盖补漏 4 次（输入 4,104 / 输出 750 / 缓存 0） | 独立证伪 1 次（输入 1,064 / 输出 67 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\linera-io__linera-protocol@024925d\\audit\\20261201_052101_708.json",
+  "token_usage": {
+    "input_tokens": 35329,
+    "output_tokens": 27908,
+    "cache_read_input_tokens": 432384
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 30161,
+      "output_tokens": 27091,
+      "cache_read_input_tokens": 432384
+    },
+    "coverage_repair": {
+      "input_tokens": 5168,
+      "output_tokens": 817,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

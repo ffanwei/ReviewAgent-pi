@@ -16,9 +16,11 @@ import type {
   ReviewPhase,
   RuleSkillAudit,
 } from "../contracts/run.js";
-import { runDirPath } from "../run/run-record.js";
+import { runDirPath, type ExperimentSource } from "../run/run-record.js";
 import { loadRuleSkills, type RuleSkill } from "../knowledge/rule-skill.js";
+import type { RepoSnapshotFile } from "../loop/messages.js";
 import { withRequestTimelineAppend, runWithRequestTimelineScope } from "../observability/request-timeline.js";
+import { createUsageLedger, createUsageScope, type UsageLedger } from "../observability/usage-ledger.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
@@ -46,6 +48,14 @@ export interface ReviewRunContext {
   readonly caseId: string;
   readonly repoPath: string;
   readonly issueDescription: string;
+  /**
+   * 输入语义（缺省 `diff`）：repo 模式用 scan 提示词与文件快照消息。
+   * 缺省字段是为了让测试 / 旧调用方零改动。
+   */
+  readonly reviewMode?: "diff" | "repo";
+  readonly fileSnapshot?: readonly RepoSnapshotFile[];
+  /** 数据源标识：MR = `mr`，全仓扫描 = `repo-scan`（缺省按 `mr` 处理）。 */
+  readonly source?: ExperimentSource;
   readonly apiKey: string;
   readonly baseUrl?: string;
   readonly fetch: FetchFunction;
@@ -81,6 +91,8 @@ export interface ReviewRunContext {
   readonly startedAt: Date;
   readonly emit: RunProgressSink;
   readonly onShardFindings?: ReviewShardFindingsHook;
+  /** 本 run 的用量账本：各遍建独立 scope，CLI / repo 汇总只读投影 */
+  readonly usageLedger: UsageLedger;
 }
 
 /** `runReview` 已解析的缺省值与入口度量结果 */
@@ -108,6 +120,9 @@ export async function buildRunContext(
     caseId: input.caseId,
     repoPath: input.repoPath,
     issueDescription: input.issueDescription,
+    ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
+    ...(input.fileSnapshot !== undefined ? { fileSnapshot: input.fileSnapshot } : {}),
+    source: input.reviewMode === "repo" ? "repo-scan" : "mr",
     apiKey: input.apiKey,
     ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
     fetch: input.fetch,
@@ -135,6 +150,7 @@ export async function buildRunContext(
     ruleSkillAudit: loaded.audit,
     startedAt: resolved.startedAt,
     emit: resolved.emit,
+    usageLedger: input.usageLedger ?? createUsageLedger(),
     ...(input.onShardFindings !== undefined
       ? { onShardFindings: input.onShardFindings }
       : {}),
@@ -248,7 +264,7 @@ async function runPassesSerial(
     // 报文载荷生成是一次性模型调用，续写本片已关闭的时间线（ADR-0076）。
     const reportStartedAt = now();
     await withRequestTimelineAppend(built.runDir, () =>
-      notifyShardFindings(context.onShardFindings, built.label, pass.findings, built.files),
+      notifyShardFindings(context.onShardFindings, built.label, pass.presentationFindings, built.files),
     );
     const callbackMs = Math.max(0, now() - reportStartedAt);
     const hasNext = index < descriptors.length - 1;
@@ -380,7 +396,7 @@ async function runPassesConcurrent(
               notifyShardFindings(
                 context.onShardFindings,
                 built.label,
-                pass.findings,
+                pass.presentationFindings,
                 built.files,
               ),
             );
@@ -496,6 +512,8 @@ export function buildPass(
     caseId: context.caseId,
     repoPath: context.repoPath,
     issueDescription: context.issueDescription,
+    ...(context.reviewMode !== undefined ? { reviewMode: context.reviewMode } : {}),
+    ...(context.fileSnapshot !== undefined ? { fileSnapshot: context.fileSnapshot } : {}),
     apiKey: context.apiKey,
     fetch: context.fetch,
     runtime: context.runtime,
@@ -505,6 +523,12 @@ export function buildPass(
     ruleSkills: context.ruleSkills,
     ruleSkillAudit: context.ruleSkillAudit,
     startedAt,
+    usageScope: createUsageScope(
+      context.usageLedger,
+      `pass-${context.caseId}-r${String(context.rep)}-${
+        descriptor.kind === "single" ? "single" : `s${String(descriptor.shard.index)}`
+      }`,
+    ),
     ...(context.tipsConfidenceMin !== undefined
       ? { tipsConfidenceMin: context.tipsConfidenceMin }
       : {}),

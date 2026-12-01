@@ -1,0 +1,75 @@
+{
+  "instance_id": "kestra-io__kestra@3c2a276",
+  "repo": "kestra-io/kestra",
+  "base_commit": "a716094a9d3c3522fb40ea988b3dab2763d7519c",
+  "head_commit": "3c2a2765fcd06d7fe127e362ddc9a706d4073047",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 174.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "script/src/main/java/io/kestra/plugin/scripts/exec/scripts/runners/CommandsWrapper.java",
+      "line": 179,
+      "summary": "interpreter 与 beforeCommands 被拼接两次，真正的脚本不会被执行",
+      "failure_scenario": "CommandsWrapper.run() 先把 interpreter、beforeCommands、commands 组合成 finalCommands 写回 this.commands，但 interpreter 和 beforeCommands 字段没有清空。随后 Process.run() 与 Docker.run()/configure() 又调用 TaskRunner.renderCommands()，把 interpreter 和 beforeCommands 再拼到这份已组合好的命令前面。结果传给进程/容器的 argv 是 [sh, -c, \"before\", sh, -c, \"before\\nscript\"]，sh 只吃掉紧随其后的第一个参数，用户写的 commands 完全不会执行；只设置 interpreter 时则会得到 [sh, -c, sh, -c, \"script\"]，同样拿到错误参数。由于新增用例 LogConsumerTest 直接调用 Docker.run 而没有经过 CommandsWrapper.run()，测试无法暴露这个问题。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/core/models/tasks/runners/TaskRunner.java",
+      "line": 139,
+      "summary": "renderCommands 把 interpreter、beforeCommands、commands 平铺成一个列表，多条命令只有第一条会执行",
+      "failure_scenario": "新的 renderCommands() 用 flatMap 把三段命令原样串联，没有像 ScriptService.scriptCommands() 那样把 beforeCommands 和 commands 用换行拼成「一个」脚本字符串。因此当 TaskCommands 提供 interpreter 且 commands 有多条时（这正是新接口设计的用法），命令行会变成 [sh, -c, \"cmd1\", \"cmd2\"]，sh -c 只执行 cmd1，cmd2 被当成 $0 参数丢掉；beforeCommands 也会脱离 interpreter 单独成为脚本参数被执行。命令越多，丢失越严重。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "script/src/main/java/io/kestra/plugin/scripts/runner/docker/Docker.java",
+      "line": 431,
+      "summary": "只为 DEBUG 日志而在容器启动后渲染命令，渲染失败会留下运行中的容器",
+      "failure_scenario": "渲染命令这一步从 if (logger.isDebugEnabled()) 里面挪到了外面，于是每次运行都会渲染一次，即使没有开 DEBUG。更麻烦的是它现在位于 startContainerCmd 之后、而容器清理的 finally 块（第 535 行开始）在这段代码之后才生效：如果渲染抛出 IllegalVariableEvaluationException 或 IOException（例如命令里引用了不存在的变量、或 kestra:// 内部文件下载失败），已经启动的容器就不会进入清理逻辑，成为残留容器。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "RESOURCE-001"
+    },
+    {
+      "file": "core/src/main/java/io/kestra/core/models/tasks/runners/TaskCommands.java",
+      "line": 24,
+      "summary": "getCommands 返回类型由 List<String> 改为 Property<List<String>>，破坏接口兼容性",
+      "failure_scenario": "接口方法签名从 `List<String> getCommands()` 改为 `Property<List<String>> getCommands()`，同时新增 `getInterpreter()` 与 `getBeforeCommands()` 两个抽象方法。这是二进制与源码层面的不兼容变更：已有实现类不会自动提供新方法，已有调用方按 List 使用返回值也会编译或运行时失败，升级后可能直接出现 AbstractMethodError 或编译错误。",
+      "severity": "P1",
+      "category": "兼容性",
+      "confidence": 0.75,
+      "rule": "公共接口方法签名变更需保持向后兼容或提供迁移/默认实现"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\kestra-io__kestra\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\kestra-io__kestra@3c2a276.diff\n  caseId              kestra-io__kestra@3c2a276\n  --issue             (未传)\n  --taskId            kestra-io__kestra@3c2a276\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 21 / not-reached 11（no-signal=4 budget=7）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 22/26 / 新候选 1 / no-issue 21 / 预算跳过 7 / 验证拒绝 2\n✓ 完成 · 耗时 168.8s · 模型调用 14 次 · token 输入 31,142（未命中） · 输出 19,743 · 缓存命中 367,360（92.2%） · 工具 19 次（主会话 19 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0109\n[time] 阶段耗时 | 总墙钟 171.0s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 2.1s (1.2%)\n[time] 阶段 | 六阶段审计 142.3s (83.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 26.6s (15.6%)\n[time] 审计明细 | P1 5.2s (3.6%) | P2 2.6s (1.8%) | P3 4.8s (3.3%) | P4 104.3s (73.4%) | P5 20.2s (14.2%) | P6 5.2s (3.6%)\n[usage] 任务总计 | 模型调用 24 次（Agent 14 + 一次性 10） | token 输入 43,585（未命中） | 输出 23,087 | 缓存命中 367,872（89.4%） | $0.0136\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 9,950 / 输出 3,165 / 缓存 512） | 独立证伪 2 次（输入 2,493 / 输出 179 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\kestra-io__kestra@3c2a276\\audit\\20261201_050903_022.json",
+  "token_usage": {
+    "input_tokens": 43585,
+    "output_tokens": 23087,
+    "cache_read_input_tokens": 367872
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 31142,
+      "output_tokens": 19743,
+      "cache_read_input_tokens": 367360
+    },
+    "coverage_repair": {
+      "input_tokens": 12443,
+      "output_tokens": 3344,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

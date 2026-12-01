@@ -1,0 +1,75 @@
+{
+  "instance_id": "cline__cline@419534c",
+  "repo": "cline/cline",
+  "base_commit": "a1bf1f95a30ca95581d9811488636aec42dd2f80",
+  "head_commit": "419534ccd4241fc11827741eb0d76ba0c9d21277",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 107.2,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1322,
+      "summary": "后台 commit 没有 catch，git 失败会变成未处理的 Promise 拒绝",
+      "failure_scenario": "`this.checkpointTracker.commit()` 现在只挂了 `.then(...)`，没有 `.catch(...)`，而 `commit()` 在失败时是主动 throw 的（src/integrations/checkpoints/CheckpointTracker.ts:190-196 里 catch 后重新 `throw new Error(\"Failed to create checkpoint: ...\")`）。改动前这里是 `await`，拒绝会沿着 `saveCheckpoint` 的调用栈抛给上层；现在这个拒绝既不会被上层看到，也没有任何地方捕获，checkpoint 失败在日志里只剩一行 `console.error`，用户界面照样显示检查点已创建。具体场景：shadow git 仓库正处于另一个 git 操作（同一任务后续工具又会调 `saveCheckpoint`）、磁盘已满、git 进程被权限拦截时，`commit()` reject，得到一个没有处理者的 Promise 拒绝；同时回调里的 `updateClineMessage` 也可能因为 index 变化抛错（src/core/task/message-state.ts:136-138 越界会 throw），同样无人接收。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.85,
+      "rule": "RELIABILITY-001"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1324,
+      "summary": "异步回填用“最后一条 checkpoint 消息”定位，前一次 commit 的 hash 可能写到后一条消息上",
+      "failure_scenario": "回调里用 `findLastIndex(..., m => m.say === \"checkpoint_created\")` 找“当前最后一条”检查点消息，但这次 commit 对应的其实是它触发时刚 `say` 出去的那条消息。commit 要跑好几秒（注释自己也说了），期间任务不会停：下一个工具执行完又调 `saveCheckpoint`，列表末尾会多出一条新的 `checkpoint_created`。此时前一次 commit 的回调才 resolve，它会把自己的 hash 写到最新那条消息上，于是前一条 checkpoint 消息永远没有 hash，后一条消息被覆盖成前一次的 hash。具体后果：`presentMultifileDiff` 里取第一条 checkpoint 消息的 hash 做基准（index.ts:618-631），拿不到就弹“Unexpected error: No checkpoint hash found”；`restoreCheckpoint` 遇到没有 hash 的消息会回退到“上一条有 hash 的消息”执行 `resetHead`（index.ts:429-433），用户点的是这步的检查点，实际恢复的却是更早的状态，还提示“Workspace files have been restored to the checkpoint”。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CONCURRENCY-002"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1321,
+      "summary": "不看 commit 结果就发 checkpoint_created，界面会出现还原不了的检查点",
+      "failure_scenario": "原来只有拿到 `commitHash` 才 `say(\"checkpoint_created\")`，现在变成无条件先发消息、hash 之后再补。所以 commit 失败或返回空 hash（`commit()` 用 `(result.commit || \"\")`，可能为空串）时，聊天里仍然会多出一行“检查点已创建”，但这行永远没有 hash。UI 侧 `ChatRow.tsx:1012-1020` 只要看到 `say === \"checkpoint_created\"` 就渲染 `CheckmarkControl`，而它只拿到 `messageTs`、不校验 hash，所以“对比”“还原”按钮都是可点的：点对比会在 `presentMultifileDiff` 里因为 `!hash` 直接 `console.error(\"No checkpoint hash found\")` 后静默返回（index.ts:566-571），用户点了没反应；点“Restore Files”会走回退分支恢复到上一条有 hash 的检查点，并提示“Workspace files have been restored to the checkpoint”，用户以为恢复成功，实际状态不对。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.75,
+      "rule": "STATE-003"
+    },
+    {
+      "file": "src/core/task/index.ts",
+      "line": 1322,
+      "summary": "commit 不再被等待，检查点快照可能包含之后才发生的文件改动",
+      "failure_scenario": "`commit()` 内部是先 `addCheckpointFiles(git)`（等价 `git add .`）再 `git commit`（CheckpointTracker.ts:171-182），也就是快照内容取自 git add 真正执行那一刻的工作区。改成不等待之后，这个时刻从“调用 saveCheckpoint 的那一刻”变成了“后台 git 子进程真正跑起来的那一刻”，中间可能已经过去了数秒。在小仓库里通常无碍，但注释提到的正是大 shadow 仓库这种 add/commit 很慢的情况：这段时间里 agent 可能已经执行完下一个工具并改了文件，于是这个检查点里就包含了本该属于下一个检查点的改动，两个检查点变成同一份内容。后果是用户在这个检查点上“还原”，拿回的不是当时的代码，检查点之间的 diff 也丢了（`presentMultifileDiff` 显示“No changes found”）。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CONSISTENCY-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\cline__cline\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\cline__cline@419534c.diff\n  caseId              cline__cline@419534c\n  --issue             (未传)\n  --taskId            cline__cline@419534c\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 1 / no-issue 0 / not-reached 0\nreview-pi: 覆盖补漏 请求 0（失败 0）/ 覆盖 hunk 0/0 / 新候选 0 / no-issue 0 / 预算跳过 0\n✓ 完成 · 耗时 104.2s · 模型调用 16 次 · token 输入 18,925（未命中） · 输出 13,364 · 缓存命中 253,568（93.1%） · 工具 24 次（主会话 24 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0071\n[time] 阶段耗时 | 总墙钟 105.6s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.3s (1.2%)\n[time] 阶段 | 六阶段审计 104.2s (98.6%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 0.1s (0.1%)\n[time] 审计明细 | P1 7.7s (7.4%) | P2 4.2s (4.0%) | P3 4.2s (4.0%) | P4 58.2s (55.9%) | P5 25.4s (24.4%) | P6 4.4s (4.2%)\n[usage] 任务总计 | 模型调用 16 次（Agent 16 + 一次性 0） | token 输入 18,925（未命中） | 输出 13,364 | 缓存命中 253,568（93.1%） | $0.0071\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\cline__cline@419534c\\audit\\20261201_061536_064.json",
+  "token_usage": {
+    "input_tokens": 18925,
+    "output_tokens": 13364,
+    "cache_read_input_tokens": 253568
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 18925,
+      "output_tokens": 13364,
+      "cache_read_input_tokens": 253568
+    },
+    "coverage_repair": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_read_input_tokens": 0
+    }
+  }
+}

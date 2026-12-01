@@ -1,0 +1,75 @@
+{
+  "instance_id": "mpv-player__mpv@ff45a81",
+  "repo": "mpv-player/mpv",
+  "base_commit": "5ba7ee513751dd005379a06fb627303e6fe1b3dd",
+  "head_commit": "ff45a8103e3c5ec3e786b950b4852c2750de936f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 315.6,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "video/out/vo_gpu_next.c",
+      "line": 923,
+      "summary": "新增的 vflip 判断未检查 frame->current 是否为空，重绘时会空指针崩溃",
+      "failure_scenario": "新加的这一行直接读 frame->current->params.vflip，但 draw_frame 拿到的 vo_frame 的 current 字段可能为 NULL。vo.c 的 do_redraw 在没有可复用帧时会用一个全零的 vo_frame 调用驱动 draw_frame，此时 current 就是 NULL，于是这一行会解引用空指针导致播放器崩溃。同一个函数里其它 4 处访问 frame->current 之前都先做了非空判断，只有这里漏了。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-001"
+    },
+    {
+      "file": "video/out/vo_dmabuf_wayland.c",
+      "line": 713,
+      "summary": "dmabuf-wayland 自己处理了 vflip，却没有声明 VO_CAP_VFLIP，导致误插滤镜并打出错误日志",
+      "failure_scenario": "这个后端在 reconfig 时按 img->params.vflip 设置 Wayland buffer transform，说明它自己能处理垂直翻转。但驱动 caps 没有加 VO_CAP_VFLIP，于是输出链路认为该 VO 不支持 vflip，会尝试插入 swscale 的 vflip 滤镜。dmabuf 的硬件格式不被 sws 支持，插入失败后每次格式变化都会打印 “Video vflip with this format not supported”，check_vo_caps 还会再打一条 “video output does not support this” 的告警，而实际上画面是靠 Wayland transform 正确显示的，用户看到的是两条误导性的错误信息。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "CONFIG-002"
+    },
+    {
+      "file": "video/mp_image.h",
+      "line": 61,
+      "summary": "新增的 vflip 没有加入 mp_image_params_equal，中途 vflip 变化会被当成「参数没变」",
+      "failure_scenario": "mp_image_params 加了 vflip 字段，但负责判断「图像参数是否变化」的 mp_image_params_equal 没有把 vflip 纳入比较。当显示矩阵在播放中途从翻转变成不翻转（例如换片、分段切换）时，输出链路据此认为参数没变而不重新配置，于是下游继续使用旧的 vflip：gpu 的硬件解码分支是从链路级别的 image_params 取 vflip 的（只有 reconfig 时才更新），会一直按旧的翻转状态渲染，而软解分支用的是逐帧 mpi->params.vflip，会出现同一视频软解正确、硬解翻转错乱的差异。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.66,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "video/mp_image.c",
+      "line": 1098,
+      "summary": "未校验 DISPLAYMATRIX 侧数据长度即读取 matrix[0..4]",
+      "failure_scenario": "代码把 sd->data 直接强转为 int32_t* 并读取 matrix[0]、matrix[1]、matrix[3]、matrix[4] 计算行列式，但未检查 sd->size 是否至少为 9 个 int32（36 字节）。av_display_rotation_get 内部通常也无长度校验，若 side data 被裁剪或构造为短小缓冲，将发生越界读，读取到堆上相邻数据，导致 vflip 乃至旋转角计算错误，严重时可触发 ASAN/崩溃。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "访问外部传入的 side data 前必须校验其长度是否满足所读取元素的边界"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mpv-player__mpv\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\mpv-player__mpv@ff45a81.diff\n  caseId              mpv-player__mpv@ff45a81\n  --issue             (未传)\n  --taskId            mpv-player__mpv@ff45a81\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 4 / not-reached 10（no-signal=5 budget=5）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 5/10 / 新候选 1 / no-issue 4 / 预算跳过 5 / 验证拒绝 5\n✓ 完成 · 耗时 314.2s · 模型调用 37 次 · token 输入 41,628（未命中） · 输出 38,986 · 缓存命中 1,431,296（97.2%） · 工具 56 次（主会话 56 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0208\n[time] 阶段耗时 | 总墙钟 315.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.2%)\n[time] 阶段 | 六阶段审计 287.9s (91.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 26.5s (8.4%)\n[time] 审计明细 | P1 4.1s (1.4%) | P2 5.0s (1.7%) | P3 74.6s (25.9%) | P4 176.5s (61.3%) | P5 16.9s (5.9%) | P6 10.8s (3.8%)\n[usage] 任务总计 | 模型调用 50 次（Agent 37 + 一次性 13） | token 输入 55,791（未命中） | 输出 41,792 | 缓存命中 1,431,808（96.2%） | $0.0235\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 7,741 / 输出 2,334 / 缓存 512） | 独立证伪 5 次（输入 6,422 / 输出 472 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\mpv-player__mpv@ff45a81\\audit\\20261201_053539_795.json",
+  "token_usage": {
+    "input_tokens": 55791,
+    "output_tokens": 41792,
+    "cache_read_input_tokens": 1431808
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 41628,
+      "output_tokens": 38986,
+      "cache_read_input_tokens": 1431296
+    },
+    "coverage_repair": {
+      "input_tokens": 14163,
+      "output_tokens": 2806,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

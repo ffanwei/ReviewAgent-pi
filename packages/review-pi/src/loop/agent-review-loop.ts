@@ -9,6 +9,7 @@ import type {
   CandidateNormalizationRecord,
   CandidateRejection,
   CandidateRejectionCounts,
+  GenericReviewSuppressionRecord,
   PhaseParseFailure,
   PhaseRecord,
   RejectionStage,
@@ -26,8 +27,15 @@ import type { DiffScope } from "../gate/diff-scope.js";
 import { validateFinding } from "../finding/finding-schema.js";
 import { assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
 import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
-import { addUsage, piUsageToLlmUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import { piUsageToLlmUsage } from "../provider/usage-map.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
+import { createDetachedUsageScope, type UsageScope } from "../observability/usage-ledger.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
+import type { GenericReviewLimits } from "../shared/config-limits.js";
+import {
+  filterGenericSuggestions,
+  mergeGenericReviewSuppressions,
+} from "../shared/generic-review-policy.js";
 import { classifyCacheBreaks } from "./cache-break.js";
 import {
   MAX_TOOL_CALLS,
@@ -41,6 +49,7 @@ import {
   CANDIDATES_PHASE_INDEX,
   PHASE_COUNT,
   PHASE_ORDER,
+  SCAN_PHASE_ORDER,
   buildStageInstruction,
 } from "./phases.js";
 import { createRequestProgress } from "../shared/request-progress.js";
@@ -87,6 +96,8 @@ export type PhaseReplyRepairFn = (input: {
 
 export interface AgentReviewLoopInputs {
   readonly systemPrompt: string;
+  /** 输入语义（缺省 `diff`）：repo 模式用 scan 阶段指令与阶段名。 */
+  readonly reviewMode?: "diff" | "repo";
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
@@ -127,6 +138,11 @@ export interface AgentReviewLoopInputs {
    */
   readonly evidenceGrounding?: EvidenceGateOptions;
   /**
+   * 通用检视建议类抑制（`limits.genericReview`）：缺省 undefined = 不过滤
+   * （内核直调 / 单测零漂移）。只过滤主会话候选；skill 候选在之后追加，天然豁免。
+   */
+  readonly genericReview?: GenericReviewLimits;
+  /**
    * 运行进度投影（ADR-0016）：缺省不注入 = 零输出、零行为变化。事件只投影既有
    * 留痕（阶段推进 / 请求首尾 / 工具首尾 / skill 会话首尾），不改 wire 字节、
    * 不进审计、不影响退出码。
@@ -143,6 +159,11 @@ export interface AgentReviewLoopInputs {
    * 只进时间线行，不进审计 / wire 字节。
    */
   readonly shard?: TimelineShard;
+  /**
+   * 用量账本作用域（ADR-0066 收敛）：本 pass 的 Agent / Skill / 一次性调用
+   * 统一写这里；缺席 = 直调内核 / 测试，自动建一个独立作用域。
+   */
+  readonly usageScope?: UsageScope;
 }
 
 /** skill 会话接线（由 run 层提供 pack 与 toolkit 工厂） */
@@ -167,6 +188,13 @@ export interface SkillPassRequest {
 
 export interface AgentReviewLoopOutcome {
   readonly findings: readonly Finding[];
+  /**
+   * 呈现层 findings：全量 findings 去掉通用检视建议类抑制命中的条目。
+   * `reviews_all.json` / stdout 用全量；中文 tips / MCP 上报用这一份。
+   */
+  readonly presentationFindings: readonly Finding[];
+  /** 被呈现层抑制的 finding id（`reviews_all` 仍保留）；review-pass 据此重算路径修复后的内容键 */
+  readonly suppressedFindingIds: readonly string[];
   /** 累计 usage：主会话 + skill 会话（skill 的真实成本不隐藏，ADR-0014 负后果一节已明示） */
   readonly usage: LlmUsage;
   readonly rounds: number;
@@ -204,7 +232,7 @@ const MAX_PHASE_PARSE_RETRIES = 1;
 /** 离线 salvage 后仍失败时，短窗口 LLM 修复的 run 级上限 */
 const MAX_SHORT_REPAIRS_PER_RUN = 2;
 
-/** 有界候选修复（P1 步骤 3）：整个 run 最多 2 次调用，单次最多 8 条候选 */
+/** 有界候选修复（P1 步骤 3）：整个 run 最多 2 次修复流程（每次至多 1 次解析重发），单次最多 8 条候选 */
 const MAX_REPAIR_CALLS_PER_RUN = 2;
 const MAX_REPAIR_CANDIDATES_PER_CALL = 8;
 
@@ -218,8 +246,11 @@ export async function runAgentReviewLoop(
   const rejections: CandidateRejection[] = [];
   const findings: Finding[] = [];
   const truncationReasons: string[] = [];
-  let usage: LlmUsage = ZERO_USAGE;
+  // 用量账本作用域（ADR-0066）：本 pass 的 Agent / Skill / 一次性调用统一写这里；
+  // 直调内核 / 测试没有上层账本时自动建独立作用域，audit.usage 仍从账本派生。
+  const usageScope = inputs.usageScope ?? createDetachedUsageScope("loop");
   let executedToolCalls = 0;
+  let attemptedToolCalls = 0;
   let round = 1;
   let phaseIndex = 0;
   let phaseRequestCount = 0;
@@ -261,6 +292,10 @@ export async function runAgentReviewLoop(
   let skillToolCalls = 0;
   let skillBashCalls = 0;
   let skillLedgerHits = 0;
+  let genericReviewSuppression: GenericReviewSuppressionRecord | undefined;
+  let suppressedCandidates: ReadonlySet<unknown> = new Set();
+  let suppressedCandidateIds: ReadonlySet<string> = new Set();
+  const suppressedFindingIds = new Set<string>();
   let roundSkillBatches: readonly SkillCandidateBatch[] = [];
   // 首次模型请求时刻（唯一新增内核仪器；不是逐请求/逐工具耗时）
   let firstRequestAt: Date | undefined;
@@ -270,6 +305,8 @@ export async function runAgentReviewLoop(
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
   const maxRounds = runtime.limits.loop.maxRounds;
+  const maxToolCalls = runtime.maxToolCalls ?? MAX_TOOL_CALLS;
+  const maxToolAttempts = runtime.maxToolAttempts ?? Number.POSITIVE_INFINITY;
   // 阶段压缩（ADR-0113）：compact = Phase 1+2 合并为一次请求、Phase 3 无额外
   // 上下文需求时跳过 Phase 4。缺省 off，路径与历史逐请求一致。
   const compactStages = runtime.limits.loop.stageCompression === "compact";
@@ -362,7 +399,18 @@ export async function runAgentReviewLoop(
 
   const agentTools = buildAgentTools(inputs.toolkit, {
     beforeExecute: (call) => {
-      if (executedToolCalls >= MAX_TOOL_CALLS) {
+      if (attemptedToolCalls >= maxToolAttempts) {
+        phaseSkippedToolCalls += 1;
+        appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: TOOL_BUDGET_EXHAUSTED_SUMMARY,
+        });
+        return { kind: "skip", text: TOOL_BUDGET_EXHAUSTED_SUMMARY };
+      }
+      attemptedToolCalls += 1;
+      if (executedToolCalls >= maxToolCalls) {
         phaseSkippedToolCalls += 1;
         appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
         toolCallLog.push({
@@ -417,7 +465,7 @@ export async function runAgentReviewLoop(
         site: "main",
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
         round,
-        phase: phaseNameOf(phaseIndex),
+        phase: phaseNameOf(phaseIndex, inputs.reviewMode),
         phaseIndex: phaseIndex + 1,
       }),
     },
@@ -451,7 +499,15 @@ export async function runAgentReviewLoop(
     shouldStopAfterTurn: (context): boolean | Promise<boolean> => {
       const message = context.message;
       const turnUsage = piUsageToLlmUsage(message.usage);
-      usage = addUsage(usage, turnUsage);
+      usageScope.ledger.record({
+        scope: usageScope.id,
+        source: "agent",
+        modelId: model.id,
+        usage: turnUsage,
+        attempts: 1,
+        phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+        round,
+      });
       requestProgress.end(turnUsage);
       // 输出撞上 max_tokens 上界（思维链含在预算内时尤易发生）：不翻转控制流
       // （相位推进与 DSH 一致），但必须留痕——否则截断静默成"审 0 条"。
@@ -496,6 +552,7 @@ export async function runAgentReviewLoop(
     ...(inputs.skillPass !== undefined ? { skillPassLog } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
     ...(totalRejections(rejectionCounts) > 0 ? { rejectionCounts } : {}),
+    ...(genericReviewSuppression !== undefined ? { genericReview: genericReviewSuppression } : {}),
     ...(inputs.evidenceGrounding !== undefined && evidenceGroundingCounts.checked > 0
       ? {
           evidenceGrounding: {
@@ -525,8 +582,19 @@ export async function runAgentReviewLoop(
     firstRequestAt,
     model: { id: model.id, baseUrl: model.baseUrl },
   };
+  // Agent 本体账：主会话 + Skill 会话 + 短窗口解析修复；全部来自同一 scope 的
+  // 用量账本，调用方不再手工 addUsage（候选修复 / 覆盖补漏属一次性账，不进这里）。
+  const usage = usageScope.ledger.aggregate({
+    scope: usageScope.id,
+    sources: ["agent", "skill", "reply-repair"],
+  }).usage;
+  const presentationFindings = findings.filter(
+    (finding) => !suppressedFindingIds.has(finding.id),
+  );
   return {
     findings,
+    presentationFindings,
+    suppressedFindingIds: [...suppressedFindingIds],
     usage,
     rounds: round,
     toolCalls: executedToolCalls + skillToolCalls,
@@ -616,7 +684,7 @@ export async function runAgentReviewLoop(
     } else {
       phaseLog.push({
         round,
-        phase: phaseNameOf(phaseIndex),
+        phase: phaseNameOf(phaseIndex, inputs.reviewMode),
         requestCount: phaseRequestCount,
         ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
         ...(parsed.parseFailure !== undefined ? { parseFailure: parsed.parseFailure } : {}),
@@ -668,6 +736,7 @@ export async function runAgentReviewLoop(
         followUp(phase5SweepMessage());
         return false;
       }
+      collectGenericReviewSuppression();
       await runRoundSkillPasses(seedMessages);
     }
 
@@ -716,6 +785,16 @@ export async function runAgentReviewLoop(
       }
     }
     findings.push(...gate.findings);
+    const suppressedFindings = gate.findings.filter((finding) =>
+      suppressedCandidateIds.has(finding.id),
+    );
+    for (const finding of suppressedFindings) {
+      suppressedFindingIds.add(finding.id);
+    }
+    genericReviewSuppression = mergeGenericReviewSuppressions(
+      genericReviewSuppression,
+      filterGenericSuggestions(suppressedFindings, inputs.genericReview).suppression,
+    );
     rejections.push(...gate.rejections);
     for (const rejection of gate.rejections) {
       rejectionCounts[rejection.stage] += 1;
@@ -747,6 +826,32 @@ export async function runAgentReviewLoop(
     emitPhase(0);
     followUp(phaseMessage(0));
     return false;
+  }
+
+  /**
+   * 通用检视建议类抑制：在 Phase 5 候选归一完成后、skill 候选合并之前标记。
+   *
+   * 不在候选阶段丢弃——被抑制的 finding 仍进入全量真源 `reviews_all`；
+   * 这里只记录命中集合，候选门之后按 id 分出 presentationFindings。
+   * skill 合并时命中的主候选不占同根因键，避免它遮蔽用户规则 Skill 的候选。
+   */
+  function collectGenericReviewSuppression(): void {
+    const filtered = filterGenericSuggestions(roundCandidates, inputs.genericReview);
+    suppressedCandidates = new Set(filtered.suppressed);
+    suppressedCandidateIds = new Set(
+      filtered.suppressed
+        .map((candidate) => candidateIdOf(candidate))
+        .filter((id): id is string => id !== undefined),
+    );
+  }
+
+  /** 归一化后的候选一定有 id；缺失时返回 undefined，不参与按 id 分账。 */
+  function candidateIdOf(candidate: unknown): string | undefined {
+    if (typeof candidate !== "object" || candidate === null) {
+      return undefined;
+    }
+    const id = (candidate as { id?: unknown }).id;
+    return typeof id === "string" && id.length > 0 ? id : undefined;
   }
 
   /**
@@ -818,14 +923,30 @@ export async function runAgentReviewLoop(
       return { skill: outcome.record.skill, candidates: normalized.candidates };
     });
 
+    // 被呈现层抑制的主候选不占同根因键：skill 候选先合并，抑制候选追加到
+    // 末尾。候选门看到 skill 在前，同根因时 skill 胜出；抑制候选若存活，只
+    // 进全量真源、不进 presentationFindings。
+    const primaryVisible = roundCandidates.filter(
+      (candidate) => !suppressedCandidates.has(candidate),
+    );
+    const primarySuppressed = roundCandidates.filter((candidate) =>
+      suppressedCandidates.has(candidate),
+    );
     const merged = mergeSkillCandidates({
-      primary: roundCandidates,
+      primary: primaryVisible,
       batches: normalizedBatches,
     });
-    roundCandidates = merged.candidates;
+    roundCandidates = [...merged.candidates, ...primarySuppressed];
     roundSkillBatches = merged.survivingBatches;
     outcomes.forEach((outcome, index) => {
-      usage = addUsage(usage, outcome.usage);
+      usageScope.ledger.record({
+        scope: usageScope.id,
+        source: "skill",
+        modelId: model.id,
+        usage: outcome.usage,
+        attempts: 1,
+        round,
+      });
       skillToolCalls += outcome.record.toolCallCount;
       skillBashCalls += outcome.bashCallCount;
       skillLedgerHits += outcome.ledgerHitCount;
@@ -978,7 +1099,7 @@ export async function runAgentReviewLoop(
   function recordSkippedPhase(index: number, note: string): void {
     phaseLog.push({
       round,
-      phase: phaseNameOf(index),
+      phase: phaseNameOf(index, inputs.reviewMode),
       requestCount: 0,
       note,
     });
@@ -1019,12 +1140,17 @@ export async function runAgentReviewLoop(
   /** 短窗口 LLM 修复：只带畸形回复与 schema，不带会话/diff/工具证据。 */
   async function shortRepairReply(raw: string): Promise<string | undefined> {
     if (inputs.phaseReplyRepair !== undefined) {
-      return inputs.phaseReplyRepair({ raw, phase: phaseNameOf(phaseIndex) });
+      return inputs.phaseReplyRepair({ raw, phase: phaseNameOf(phaseIndex, inputs.reviewMode) });
     }
     const format =
       phaseIndex === CANDIDATES_PHASE_INDEX
         ? '{"candidates":[<候选对象>]}'
         : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
+    const replyRepairExtras = thinkingExtrasFor(
+      "reply-repair",
+      model.id,
+      runtime.limits.thinking,
+    );
     const result = await completeOneShot({
       baseUrl: model.baseUrl,
       apiKey: inputs.apiKey,
@@ -1032,7 +1158,7 @@ export async function runAgentReviewLoop(
       system:
         "你是 JSON 语法修复器。只修复 JSON 语法错误，不改变字段值、不增删候选。" +
         "只输出修复后的 JSON 对象，不要解释，不要 Markdown 围栏。",
-      user: `阶段：${phaseNameOf(phaseIndex)}。
+      user: `阶段：${phaseNameOf(phaseIndex, inputs.reviewMode)}。
 目标格式：${format}
 
 待修复回复：
@@ -1041,14 +1167,15 @@ ${raw}`,
       maxTokens: Math.min(runtime.maxOutputTokens ?? 16_000, 16_000),
       responseFormat: "json_object",
       purpose: "reply-repair",
+      usageScope,
+      ...(replyRepairExtras !== undefined ? { wireExtras: replyRepairExtras } : {}),
       ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     });
     if (!result.ok) {
       return undefined;
     }
-    if (result.usage !== undefined) {
-      usage = addUsage(usage, result.usage);
-    }
+    // usage 由 one-shot 边界写账（source=reply-repair），这里不再手工累加；
+    // audit.usage 在收尾时从同一 scope 的账本派生，避免双算。
     return result.text;
   }
 
@@ -1057,7 +1184,7 @@ ${raw}`,
     emitProgress({
       kind: "phase",
       round,
-      phase: phaseNameOf(index),
+      phase: phaseNameOf(index, inputs.reviewMode),
       index: index + 1,
       total: PHASE_COUNT,
     });
@@ -1077,6 +1204,7 @@ ${raw}`,
       index,
       runtime.limits.testFiles.skip,
       runtime.limits.loop.stageCompression,
+      inputs.reviewMode,
     );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]
@@ -1123,7 +1251,7 @@ ${raw}`,
         "6. 顺序/并发/幂等：新增的去重、集合遍历、异步改写是否破坏顺序或幂等。",
         "本次变更新写或重写的代码路径，即使旧代码已有 TODO 或已知缺口，也要把新实现中缺失的校验/分支视为本次引入的问题。",
       ].join("\n"),
-      '只回一个 JSON 对象：{"candidates":[...]}；没有新增就回 {"candidates":[]}。',
+      '只回一个 JSON 对象：{"candidates":[...]}；没有新增就回 {"candidates":[]}。多条候选必须是多个独立对象，每个对象只出现一次 id。',
     ].join("\n\n");
     return { role: "user", content, timestamp: Date.now() };
   }
@@ -1168,8 +1296,12 @@ function totalRejections(counts: CandidateRejectionCounts): number {
   return Object.values(counts).reduce((total, value) => total + value, 0);
 }
 
-function phaseNameOf(phaseIndex: number): PhaseRecord["phase"] {
-  const name = PHASE_ORDER[phaseIndex];
+function phaseNameOf(
+  phaseIndex: number,
+  reviewMode: "diff" | "repo" = "diff",
+): PhaseRecord["phase"] {
+  const order = reviewMode === "repo" ? SCAN_PHASE_ORDER : PHASE_ORDER;
+  const name = order[phaseIndex];
   if (name === undefined) {
     throw new Error(`missing phase name at index ${phaseIndex}`);
   }

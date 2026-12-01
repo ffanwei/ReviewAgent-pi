@@ -1,0 +1,65 @@
+{
+  "instance_id": "immich-app__immich@7e2009f",
+  "repo": "immich-app/immich",
+  "base_commit": "4d6d5537b713ca80bb2a670fdc7be66882b12d5c",
+  "head_commit": "7e2009f038cbf3f26403af6582af3cf8ba91672f",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 247.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "server/src/services/metadata.service.ts",
+      "line": 459,
+      "summary": "motion photo 子视频的 fileModifiedAt 改用 EXIF ModifyDate，可能早于自己的拍摄时间",
+      "failure_scenario": "这一行把子视频的 fileModifiedAt 从原来的真实文件时间 asset.fileModifiedAt 换成了 dates.modifyDate。modifyDate 优先取 exif 里的 ModifyDate（服务器时区解析后得到的时间点），和父图真实文件 mtime 不是一回事；更麻烦的是，它可能比同一行写入的 fileCreatedAt 更早（例如图片被编辑软件写过较旧的 ModifyDate，或相机本地时间按服务器时区解析后前移）。子视频落盘后还会被单独排一次元数据抽取（同文件 497 行），那次抽取会走本 MR 新增的「取更早时间」兜底，把子视频的 fileCreatedAt 再往前挪，于是子视频和父图的日期不再一致，在时间线上错位。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "CORRECTNESS-005"
+    },
+    {
+      "file": "server/src/services/metadata.service.ts",
+      "line": 601,
+      "summary": "直接取文件 mtime 作为兜底日期，mtime 不可信时会把资产永久挪到时间线最前面",
+      "failure_scenario": "无 EXIF 日期时，现在无条件取「文件创建时间与修改时间中更早的那个」。文件修改时间并不总是真实拍摄时间：从 zip/备份恢复出来的文件，mtime 可能是归档里记录的旧时间；被工具 touch 过、或由不规范客户端上报的 fileModifiedAt 也可能明显偏离。这类资产会被排到时间线很早的位置，而且兜底结果会在 222 行写回 fileCreatedAt 并持久化，后续每次重新抽取都沿用这个错误日期，只能靠用户手动改日期修正。原来的实现只用 fileCreatedAt（客户端上报的拍摄时间），不存在这条新的错误路径。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "RELIABILITY-011"
+    },
+    {
+      "file": "server/src/services/metadata.service.ts",
+      "line": 453,
+      "summary": "同一次抽取里重复调用 getDates，日志会重复打印两遍",
+      "failure_scenario": "handleMetadataExtraction 在 164 行已经用同一个 asset 和同一份 exifTags 调过 getDates，并把结果解构为 dateTimeOriginal/localDateTime/modifyDate。这里在 applyMotionPhotos 里又调了一次，结果完全相同，只是多算一遍，而且 getDates 内部有 logger.warn（缺时区、缺日期）和 logger.verbose，一次抽取会把这些日志打两遍，排查问题时容易误判处理了几次。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.5,
+      "rule": "MAINTAINABILITY-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\immich-app__immich\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\immich-app__immich@7e2009f.diff\n  caseId              immich-app__immich@7e2009f\n  --issue             (未传)\n  --taskId            immich-app__immich@7e2009f\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 已过滤 1 个文件 / 928 字符（lockfile=1），明细见审计 mrFilter\nreview-pi: 覆盖账本 candidate 2 / no-issue 1 / not-reached 0\nreview-pi: 覆盖补漏 请求 1（失败 0）/ 覆盖 hunk 1/1 / 新候选 0 / no-issue 1 / 预算跳过 0\n✓ 完成 · 耗时 245.8s · 模型调用 26 次 · token 输入 27,897（未命中） · 输出 31,260 · 缓存命中 714,368（96.2%） · 工具 35 次（主会话 35 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0147\n[time] 阶段耗时 | 总墙钟 247.1s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.4%)\n[time] 阶段 | 六阶段审计 242.7s (98.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 3.4s (1.4%)\n[time] 审计明细 | P1 31.6s (13.0%) | P2 2.6s (1.1%) | P3 4.9s (2.0%) | P4 175.8s (72.5%) | P5 22.0s (9.1%) | P6 5.7s (2.4%)\n[usage] 任务总计 | 模型调用 27 次（Agent 26 + 一次性 1） | token 输入 27,968（未命中） | 输出 31,417 | 缓存命中 715,648（96.2%） | $0.0147\n[usage] 一次性明细 | 覆盖补漏 1 次（输入 71 / 输出 157 / 缓存 1,280）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\immich-app__immich@7e2009f\\audit\\20261201_062435_295.json",
+  "token_usage": {
+    "input_tokens": 27968,
+    "output_tokens": 31417,
+    "cache_read_input_tokens": 715648
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 27897,
+      "output_tokens": 31260,
+      "cache_read_input_tokens": 714368
+    },
+    "coverage_repair": {
+      "input_tokens": 71,
+      "output_tokens": 157,
+      "cache_read_input_tokens": 1280
+    }
+  }
+}

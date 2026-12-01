@@ -1,0 +1,75 @@
+{
+  "instance_id": "browser-use__browser-use@0b21e50",
+  "repo": "browser-use/browser-use",
+  "base_commit": "fa461585f1fc2d4a430e68e6c115a12f4936fe73",
+  "head_commit": "0b21e50ca640581ecd46990475c8b223eaa05045",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 140.3,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "browser_use/browser/browser.py",
+      "line": 111,
+      "summary": "端口字段允许为 None，但代码把它直接拼进 URL 和启动参数",
+      "failure_scenario": "chrome_remote_debugging_port 的类型是 int | None，任何地方都没有对 None 做判断，就把它拼进端点地址、启动参数和 socket 连接里。一旦用户显式传 None（或从配置/环境变量里传进来空值），就会拼出 http://localhost:None/json/version 和 --remote-debugging-port=None，浏览器直接启动失败；走到内置浏览器分支时，s.connect_ex(('localhost', None)) 会直接抛 TypeError，连启动都没开始就崩。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "RELIABILITY-INPUT-001"
+    },
+    {
+      "file": "browser_use/browser/browser.py",
+      "line": 218,
+      "summary": "自定义端口启动时没有独立 user-data-dir，已开着 Chrome 时新端口根本不会打开",
+      "failure_scenario": "这条路径拼出的启动参数里没有 --user-data-dir（CHROME_ARGS 里那一行仍是注释），也就是说手动启动的 Chrome 用的是默认用户目录。如果用户本机已经有一个 Chrome 开着同一个默认目录，新起的进程只会把请求转交给已有实例然后退出，--remote-debugging-port 指定的新端口不会被监听。结果是按新文档说的“不关闭已打开的 Chrome、换个端口再起一个”实际走不通，10 次轮询都拿不到 200，最后 connect_over_cdp 失败并抛 RuntimeError“你需要关闭所有已打开的 Chrome”。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "RELIABILITY-LIFECYCLE-002"
+    },
+    {
+      "file": "tests/test_browser.py",
+      "line": 180,
+      "summary": "新测试 mock 了 requests.get，但被测代码用的是 httpx，断言的分支并没被真正模拟",
+      "failure_scenario": "新测试声称“检测已运行浏览器的返回 200”，于是把 requests.get 换成了假实现；但 browser.py 里检测端口用的是 httpx.AsyncClient().get，所以这个 mock 完全没生效。测试实际走的是“真实发 HTTP → 连接失败 → 启动新进程”的分支，而且没有替换 asyncio.sleep，10 次轮询会真等约 10 秒。也就是说这条用例既没有验证它文档里写的复用分支，又给测试集加了约 10 秒耗时，并且依赖本机 9223 端口没人占用才能稳定通过。",
+      "severity": "P3",
+      "category": "可测试性",
+      "confidence": 0.7,
+      "rule": "TESTABILITY-MOCK-001"
+    },
+    {
+      "file": "tests/test_browser.py",
+      "line": 4,
+      "summary": "测试模块顶层新增 import psutil，环境未安装时整个测试文件收集阶段即报错",
+      "failure_scenario": "在测试文件顶部直接 import psutil，没有 try/except 或 pytest.importorskip 保护。若 CI 或开发者环境没有安装 psutil，pytest 在收集阶段就会因 ImportError 让整个 tests/test_browser.py 全部用例失败（而非仅跳过相关用例），掩盖真实测试结果，并给本不需要 psutil 的其他用例带来硬依赖。",
+      "severity": "P2",
+      "category": "可测试性",
+      "confidence": 0.7,
+      "rule": "测试依赖应通过 pytest.importorskip / 可选导入保护，避免可选依赖缺失导致整个测试模块收集失败"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\browser-use__browser-use\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\browser-use__browser-use@0b21e50.diff\n  caseId              browser-use__browser-use@0b21e50\n  --issue             (未传)\n  --taskId            browser-use__browser-use@0b21e50\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 4 / no-issue 4 / not-reached 7（no-signal=7）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 5/12 / 新候选 1 / no-issue 4 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 132.6s · 模型调用 16 次 · token 输入 16,788（未命中） · 输出 15,740 · 缓存命中 317,440（95.0%） · 工具 16 次（主会话 16 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0076\n[time] 阶段耗时 | 总墙钟 133.5s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 119.2s (89.3%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 13.5s (10.1%)\n[time] 审计明细 | P1 3.0s (2.5%) | P2 3.4s (2.9%) | P3 3.6s (3.0%) | P4 90.0s (75.6%) | P5 13.5s (11.4%) | P6 5.5s (4.6%)\n[usage] 任务总计 | 模型调用 23 次（Agent 16 + 一次性 7） | token 输入 22,124（未命中） | 输出 17,001 | 缓存命中 319,872（93.5%） | $0.0088\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 3,309 / 输出 1,126 / 缓存 2,432） | 独立证伪 2 次（输入 2,027 / 输出 135 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\browser-use__browser-use@0b21e50\\audit\\20261201_061114_765.json",
+  "token_usage": {
+    "input_tokens": 22124,
+    "output_tokens": 17001,
+    "cache_read_input_tokens": 319872
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 16788,
+      "output_tokens": 15740,
+      "cache_read_input_tokens": 317440
+    },
+    "coverage_repair": {
+      "input_tokens": 5336,
+      "output_tokens": 1261,
+      "cache_read_input_tokens": 2432
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "instance_id": "immich-app__immich@5f47591",
+  "repo": "immich-app/immich",
+  "base_commit": "584e5894bfd4fe356e790fa9781ccee4e5224874",
+  "head_commit": "5f4759196534661bd332085514878d0efbb7ce84",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 186.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "server/src/services/person.service.ts",
+      "line": 624,
+      "summary": "mergePerson 每次合并都会多写一次数据库，即使没有任何字段需要更新",
+      "failure_scenario": "这里把 update 初值改成了 { id: primaryPerson.id }，于是下面 `if (Object.keys(update).length > 0)` 永远为 true。以前没有姓名/生日可继承时不会写库，现在每次合并都会对主 person 执行一次 UPDATE。person 表有 person_updated_at 触发器（更新时把 updatedAt 置为 now()）和 updateId 触发器，所以即使什么都没改，这条记录的 updatedAt/updateId 也会变，同步客户端会把它当成“人像有变化”重新拉取。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "server/src/services/person.service.ts",
+      "line": 553,
+      "summary": "缩略图失败日志把 person 对象直接拼进字符串，输出成 [object Object]",
+      "failure_scenario": "这条日志用模板字符串拼 `person`，而 person 是对象（也可能是 undefined），实际只会打印 `person [object Object] has no face asset`，看不出是哪个 person 出的问题。同时“person 不存在”和“没有 face asset”两种情况被合并成同一句文案，排查时无法区分。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.85,
+      "rule": "MAINTAINABILITY-003"
+    },
+    {
+      "file": "server/src/services/person.service.ts",
+      "line": 567,
+      "summary": "图片类型的人像缩略图也被强制要求存在 preview 文件，否则直接失败",
+      "failure_scenario": "新增的 `asset.files.length === 0` 提前返回对图片和视频一视同仁。但下面 getInputDimensions 里图片走的是 originalPath，根本不需要 PREVIEW 文件。所以当一张图片的 asset_files 里没有 PREVIEW 记录（例如缩略图任务还没跑或失败过）时，人像缩略图任务现在会直接返回 FAILED，而改动前可以正常用原图生成。",
+      "severity": "P3",
+      "category": "可靠性",
+      "confidence": 0.45,
+      "rule": "CORRECTNESS-004"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\immich-app__immich\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\immich-app__immich@5f47591.diff\n  caseId              immich-app__immich@5f47591\n  --issue             (未传)\n  --taskId            immich-app__immich@5f47591\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 已过滤 3 个文件 / 12759 字符（exclude=3），明细见审计 mrFilter\nreview-pi: 覆盖账本 candidate 2 / no-issue 16 / not-reached 61（budget=61）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 16/16 / 新候选 0 / no-issue 16 / 预算跳过 61\n✓ 完成 · 耗时 180.2s · 模型调用 20 次 · token 输入 25,995（未命中） · 输出 20,511 · 缓存命中 791,040（96.8%） · 工具 28 次（主会话 28 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0116\n[time] 阶段耗时 | 总墙钟 181.9s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.5s (0.8%)\n[time] 阶段 | 六阶段审计 161.9s (89.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 18.5s (10.2%)\n[time] 审计明细 | P1 4.3s (2.7%) | P2 4.1s (2.6%) | P3 6.6s (4.1%) | P4 128.6s (79.6%) | P5 12.0s (7.5%) | P6 6.0s (3.7%)\n[usage] 任务总计 | 模型调用 28 次（Agent 20 + 一次性 8） | token 输入 27,688（未命中） | 输出 22,306 | 缓存命中 797,568（96.6%） | $0.0124\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 1,693 / 输出 1,795 / 缓存 6,528）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\immich-app__immich@5f47591\\audit\\20261201_061113_567.json",
+  "token_usage": {
+    "input_tokens": 27688,
+    "output_tokens": 22306,
+    "cache_read_input_tokens": 797568
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 25995,
+      "output_tokens": 20511,
+      "cache_read_input_tokens": 791040
+    },
+    "coverage_repair": {
+      "input_tokens": 1693,
+      "output_tokens": 1795,
+      "cache_read_input_tokens": 6528
+    }
+  }
+}

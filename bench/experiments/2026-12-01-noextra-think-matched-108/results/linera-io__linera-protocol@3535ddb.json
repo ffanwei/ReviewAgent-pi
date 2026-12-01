@@ -1,0 +1,65 @@
+{
+  "instance_id": "linera-io__linera-protocol@3535ddb",
+  "repo": "linera-io/linera-protocol",
+  "base_commit": "c31634e52d719fdf60694f47812e2f007022ae26",
+  "head_commit": "3535ddb83de7dfae5db1732a7f1535031d31380a",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 167.0,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "linera-core/src/client/mod.rs",
+      "line": 854,
+      "summary": "分页只看本页是否不足 1000 条就停下，validator 页大小不同时会少拿 received_log",
+      "failure_scenario": "客户端用「本页条数 < CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES」当作「日志已经取完」的判断，这隐含假设每个 validator 每页都恰好返回 1000 条。但页大小是服务端的实现细节（state.rs 里的常量，旁边还写着 TODO(#4638) 要再调这个数字），客户端与 validator 的二进制版本可以不一致：一旦 validator 的上限更小，客户端收到一页「短页」就会提前跳出循环，日志里剩下的条目拿不到。本轮同步因此只会下载一部分收到的证书，tracker 也只推进到第一条没下载的位置（第 935-945 行），链状态要等后续若干轮同步才能补齐，期间的余额与消息视图都是旧的。附带问题：日志长度刚好是 1000 的整数倍时，会多发一次注定返回空列表的请求。响应里其实已经带了 count_received_log（每次响应都由服务端填充），直接拿 offset 和它比较就能准确判断有没有取完。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.7,
+      "rule": "PROTOCOL-001"
+    },
+    {
+      "file": "linera-core/src/client/mod.rs",
+      "line": 848,
+      "summary": "分页循环没有次数上限，validator 一直返回满页时客户端会无限循环",
+      "failure_scenario": "这个循环唯一的退出条件是「本页条数 < 1000」，既没有页数上限，也没有累计条数上限，推进完全依赖对端按 offset 返回新内容。如果 validator 因为 bug 或恶意行为忽略 offset、每次都返回同样的 1000 条满页（响应由它自己的密钥签名，签名校验拦不住），客户端就会一直请求下去：remote_log 无限增长最终耗尽内存，循环卡死，而且这段代码跑在 communicate_with_quorum 里，会拖住整轮 find_received_certificates。改动前这里只发一次请求，不存在这个问题。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.5,
+      "rule": "ROBUSTNESS-002"
+    },
+    {
+      "file": "linera-core/src/chain_worker/state.rs",
+      "line": 1418,
+      "summary": "start 超过日志长度时 read 可能越界或截断行为不一致",
+      "failure_scenario": "新代码用 `start.saturating_add(CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES).min(chain.received_log.count())` 计算 end，但没有把 start 本身限制在 count 以内。当客户端传入的 `request_received_log_excluding_first_n` 大于等于 `received_log.count()` 时，start > end，随后调用 `chain.received_log.read(start..end)` 会构造一个下界大于上界的非法区间。原实现 `read(start..)` 对超长 start 可能安全返回空或由实现处理，而新代码在 start 超过 count 时把 end 钳到 count 后会产生 start > end，可能触发 panic 或返回错误，导致 ChainInfo 查询失败。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "区间边界需保证 start <= end，且 start 不应超出容器长度，否则区间读取会非法"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\linera-io__linera-protocol\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\linera-io__linera-protocol@3535ddb.diff\n  caseId              linera-io__linera-protocol@3535ddb\n  --issue             (未传)\n  --taskId            linera-io__linera-protocol@3535ddb\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 3 / not-reached 0\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 4/4 / 新候选 1 / no-issue 3 / 预算跳过 0 / 验证拒绝 0\n✓ 完成 · 耗时 164.7s · 模型调用 20 次 · token 输入 23,182（未命中） · 输出 20,559 · 缓存命中 470,144（95.3%） · 工具 23 次（主会话 23 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0103\n[time] 阶段耗时 | 总墙钟 165.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.6%)\n[time] 阶段 | 六阶段审计 157.8s (95.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 7.0s (4.2%)\n[time] 审计明细 | P1 96.5s (61.2%) | P2 3.4s (2.1%) | P3 8.1s (5.1%) | P4 10.4s (6.6%) | P5 34.5s (21.9%) | P6 4.9s (3.1%)\n[usage] 任务总计 | 模型调用 24 次（Agent 20 + 一次性 4） | token 输入 25,415（未命中） | 输出 21,324 | 缓存命中 471,808（94.9%） | $0.0108\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 1,044 / 输出 690 / 缓存 1,664） | 独立证伪 1 次（输入 1,189 / 输出 75 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\linera-io__linera-protocol@3535ddb\\audit\\20261201_062542_969.json",
+  "token_usage": {
+    "input_tokens": 25415,
+    "output_tokens": 21324,
+    "cache_read_input_tokens": 471808
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 23182,
+      "output_tokens": 20559,
+      "cache_read_input_tokens": 470144
+    },
+    "coverage_repair": {
+      "input_tokens": 2233,
+      "output_tokens": 765,
+      "cache_read_input_tokens": 1664
+    }
+  }
+}

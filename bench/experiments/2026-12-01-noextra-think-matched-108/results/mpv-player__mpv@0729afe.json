@@ -1,0 +1,65 @@
+{
+  "instance_id": "mpv-player__mpv@0729afe",
+  "repo": "mpv-player/mpv",
+  "base_commit": "5809d4d1bc54c3a3a32b38c7cf8a6ed90e91f7db",
+  "head_commit": "0729afe8d7067f0e4d69000309ec6f3e24ac3926",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 342.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 3,
+  "review_output": [
+    {
+      "file": "player/command.c",
+      "line": 7783,
+      "summary": "启动时的全量更新被推迟到音视频链建好之后，每次启动都会多重建一遍 VO/AO 和 seek",
+      "failure_scenario": "mp_initialize 里那次「全量更新」（main.c:387，flags = UPDATE_OPTS_MASK，覆盖 UPDATE_VO/UPDATE_VD/UPDATE_AD/UPDATE_AUDIO/UPDATE_HWDEC 全部位）现在只是入队，真正执行的地方变成了 playloop.c:1292 的 mp_option_run_callbacks。但 mpv 启动一个文件时，play_current_file 先在 loadfile.c:1822-1824 建好 video_out、vo_chain、ao_chain，loadfile.c:1904 才进入 run_playloop。所以这次全量更新是在链路已经建好之后才执行，UPDATE_VO 分支会 uninit_video_out + reinit_video_chain，UPDATE_VD 分支会 uninit_video_chain + reinit_video_chain，UPDATE_AD 分支会 uninit_audio_chain + reinit_audio_chain，UPDATE_AUDIO 会 reload_audio_output，UPDATE_HWDEC 会再发 VDCTRL_REINIT，并且连着做多次 queue_seek。结果是每个 mpv 进程启动播放第一个文件时，都要把刚建好的输出链拆掉重建一次以上，还可能因为多出来的 seek 丢帧或出现音视频间隙。改动前这段逻辑在 main.c:387 同步执行，那时各链路还是空的，这些分支天然是空操作，不会有这个问题。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.76,
+      "rule": "CORRECTNESS-INIT-ORDER"
+    },
+    {
+      "file": "player/command.c",
+      "line": 7759,
+      "summary": "内置脚本等到第一个文件加载完才加载，auto_profiles/select/osc 对第一个文件失效",
+      "failure_scenario": "mp_load_builtin_scripts 全仓库只有这个回调在调用（player/scripting.c:257 是定义）。改动前它在 main.c:387 同步执行，即在 mp_load_scripts(main.c:425) 之前、任何文件被打开之前就把 @osc.lua / @ytdl_hook.lua / @stats.lua / @console.lua / @auto_profiles.lua / @select.lua 加载好。现在它只在 mp_option_run_callbacks 里执行，而该函数的第一次执行点在 playloop.c:1292（run_playloop）或 mp_idle 里，此时 play_current_file 已经打开了 demuxer、选好了轨道，并且已经在 loadfile.c:1855 发出过 MPV_EVENT_FILE_LOADED。也就是说这批内置脚本会漏掉第一个文件的 file-loaded 事件：auto_profiles 不会为第一个文件套用 profile，select 不会对第一个文件做自动选轨，osc/console 在最初一段时间也不存在。同一个回调里被删掉的还有 reinit_clipboard 和 mp_update_subtitle_exts（后者同步的全局 sub_exts 被 input/event.c:28 用来判断拖入的文件是不是字幕），这些也一并不再在启动阶段生效。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.66,
+      "rule": "CORRECTNESS-INIT-ORDER"
+    },
+    {
+      "file": "player/main.c",
+      "line": 415,
+      "summary": "IPC 初始化结果未检查，失败时后续用空指针",
+      "failure_scenario": "mp_init_ipc 的返回值直接赋给 mpctx->ipc_ctx 而没检查是否为 NULL。若创建 IPC 失败（例如 socket 路径不可用或权限不足），mpctx->ipc_ctx 为空但初始化继续，后续任何使用 ipc_ctx 的代码（命令处理、退出清理）在解引用时可能导致崩溃。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.6,
+      "rule": "初始化函数返回值必须校验，失败应走错误路径或至少保证后续使用前判空"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\mpv-player__mpv\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\mpv-player__mpv@0729afe.diff\n  caseId              mpv-player__mpv@0729afe\n  --issue             (未传)\n  --taskId            mpv-player__mpv@0729afe\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 4 / not-reached 2（no-signal=2）\nreview-pi: 覆盖补漏 请求 5（失败 0）/ 覆盖 hunk 5/7 / 新候选 1 / no-issue 4 / 预算跳过 0 / 验证拒绝 1\n✓ 完成 · 耗时 340.3s · 模型调用 30 次 · token 输入 26,339（未命中） · 输出 42,696 · 缓存命中 1,207,808（97.9%） · 工具 43 次（主会话 43 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0190\n[time] 阶段耗时 | 总墙钟 341.7s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.0s (0.3%)\n[time] 阶段 | 六阶段审计 326.0s (95.4%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 14.7s (4.3%)\n[time] 审计明细 | P1 19.2s (5.9%) | P2 2.9s (0.9%) | P3 7.0s (2.1%) | P4 146.3s (44.9%) | P5 143.7s (44.1%) | P6 6.9s (2.1%)\n[usage] 任务总计 | 模型调用 37 次（Agent 30 + 一次性 7） | token 输入 29,729（未命中） | 输出 43,845 | 缓存命中 1,210,624（97.6%） | $0.0198\n[usage] 一次性明细 | 覆盖补漏 5 次（输入 1,975 / 输出 981 / 缓存 2,432） | 独立证伪 2 次（输入 1,415 / 输出 168 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\mpv-player__mpv@0729afe\\audit\\20261201_062855_454.json",
+  "token_usage": {
+    "input_tokens": 29729,
+    "output_tokens": 43845,
+    "cache_read_input_tokens": 1210624
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 26339,
+      "output_tokens": 42696,
+      "cache_read_input_tokens": 1207808
+    },
+    "coverage_repair": {
+      "input_tokens": 3390,
+      "output_tokens": 1149,
+      "cache_read_input_tokens": 2816
+    }
+  }
+}

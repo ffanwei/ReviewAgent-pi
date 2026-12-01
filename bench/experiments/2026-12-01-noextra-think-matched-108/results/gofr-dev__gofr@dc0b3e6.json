@@ -1,0 +1,75 @@
+{
+  "instance_id": "gofr-dev__gofr@dc0b3e6",
+  "repo": "gofr-dev/gofr",
+  "base_commit": "44e3eeb2786ad4d333dc1f528fb104236693d060",
+  "head_commit": "dc0b3e630423b72cb9b2f273fdc18a5c11d12984",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 138.4,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "pkg/gofr/datasource/mongo/mongo.go",
+      "line": 172,
+      "summary": "用 mongodb+srv:// 连接串的配置升级后会静默连不上数据库",
+      "failure_scenario": "新的 getDBHost 要求 URI 的 scheme 必须正好等于 \"mongodb\"，否则返回 errIncorrectURI。改动前 config.URI 是原样交给 options.Client().ApplyURI 的，mongo driver 支持 mongodb+srv://（MongoDB Atlas 给出的默认连接串就是这种格式）。升级后这类配置会在 generateMongoURI 里直接返回错误，Connect 只打一行 Errorf 就 return，数据库不会被连接，后续业务查询全部落空且应用不会启动失败。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.78,
+      "rule": "RELIABILITY-001"
+    },
+    {
+      "file": "pkg/gofr/datasource/mongo/mongo.go",
+      "line": 156,
+      "summary": "用户名或密码里含特殊字符时会被重复转义，导致认证失败",
+      "failure_scenario": "url.UserPassword 内部已经会对 user 和 password 做一次百分号编码，这里先手写 url.QueryEscape 再传进去，等于编码了两次。例如密码是 p@ss，QueryEscape 得到 p%40ss，UserPassword 又把 % 编成 %25，最终连接串里是 p%2540ss，driver 解析回来是 p%40ss，跟真实密码不一致，认证失败。另外 QueryEscape 把空格编成 \"+\"，在 userinfo 里也解不回空格。旧代码是把用户名密码原样拼进字符串，含 @ 的密码可以正常工作，所以这是本次改动引入的回归。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CORRECTNESS-002"
+    },
+    {
+      "file": "pkg/gofr/datasource/mongo/mongo.go",
+      "line": 152,
+      "summary": "数据库名含需转义字符时，连接串里的库名会被编两次因而对不上",
+      "failure_scenario": "这里用 url.PathEscape 编码库名后直接塞进 url.URL 的 Path 字段，而 url.URL.String() 输出时会把 Path 再按 path 规则编码一次，% 会变成 %25。比如库名是 my db，先得到 /my%20db，最终连接串路径是 /my%2520db，driver 解出来的库名是 my%20db，与 c.Database = m.Database(c.config.Database) 用的原始库名不一致，涉及默认库或 authSource 解析时会连到错误的库。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.62,
+      "rule": "CORRECTNESS-003"
+    },
+    {
+      "file": "pkg/gofr/datasource/mongo/mongo.go",
+      "line": 98,
+      "summary": "只配置 URI 时，连接的 debug 日志会打印出空的主机地址",
+      "failure_scenario": "这行日志用的是 c.config.Host，而在只提供 Config.URI（文档里推荐的写法）时该字段是空的，日志会变成 \"connecting to MongoDB at  to database test\"。上一步已经拿到了解析出来的 host 变量，这里却没用，排查问题时看日志会以为没配主机。",
+      "severity": "P3",
+      "category": "可维护",
+      "confidence": 0.72,
+      "rule": "OBSERVABILITY-001"
+    }
+  ],
+  "stderr_tail": "aluation\\repo\\gofr-dev__gofr\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\diff\\gofr-dev__gofr@dc0b3e6.diff\n  caseId              gofr-dev__gofr@dc0b3e6\n  --issue             (未传)\n  --taskId            gofr-dev__gofr@dc0b3e6\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think-matched.json\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 3 / not-reached 1（no-signal=1）\nreview-pi: 覆盖补漏 请求 2（失败 0）/ 覆盖 hunk 3/4 / 新候选 0 / no-issue 3 / 预算跳过 0\n✓ 完成 · 耗时 136.9s · 模型调用 19 次 · token 输入 14,885（未命中） · 输出 16,778 · 缓存命中 370,944（96.1%） · 工具 15 次（主会话 15 + 规则 Skill 0） · Ledger 命中 3 次（未重复读取原文） · $0.0078\nreview-pi: [r1 phase6] 裁决解析失败（truncated），本轮 0 裁决；详见审计 phaseLog\n[time] 阶段耗时 | 总墙钟 137.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.8s (0.6%)\n[time] 阶段 | 六阶段审计 133.1s (96.5%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 3.9s (2.8%)\n[time] 审计明细 | P1 6.3s (4.7%) | P2 4.0s (3.0%) | P3 5.9s (4.4%) | P4 36.4s (27.4%) | P5 35.1s (26.4%) | P6 4.1s (3.1%) | R2P1 2.7s (2.0%) | R2P2 2.3s (1.7%) | R2P3 4.4s (3.3%) | R2P4 9.1s (6.9%) | R2P5 11.5s (8.6%) | R2P6 11.2s (8.4%)\n[usage] 任务总计 | 模型调用 22 次（Agent 19 + 一次性 3） | token 输入 16,033（未命中） | 输出 17,103 | 缓存命中 373,376（95.9%） | $0.0081\n[usage] 一次性明细 | 解析修复 1 次（输入 646 / 输出 553 / 缓存 0） | 覆盖补漏 2 次（输入 1,148 / 输出 325 / 缓存 2,432）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-matched-108\\.reviewpi\\tasks\\gofr-dev__gofr@dc0b3e6\\audit\\20261201_061614_526.json",
+  "token_usage": {
+    "input_tokens": 16033,
+    "output_tokens": 17103,
+    "cache_read_input_tokens": 373376
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 14885,
+      "output_tokens": 16778,
+      "cache_read_input_tokens": 370944
+    },
+    "coverage_repair": {
+      "input_tokens": 1148,
+      "output_tokens": 325,
+      "cache_read_input_tokens": 2432
+    }
+  }
+}

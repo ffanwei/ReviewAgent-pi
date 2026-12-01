@@ -10,6 +10,7 @@ import {
   ConfigError,
   CONFIG_FILE_NAME,
   intOr,
+  isPlainObject,
   numberOr,
   optionalInt,
   optionalObject,
@@ -17,6 +18,12 @@ import {
   parseRegexList,
   severityOr,
 } from "./config-schema.js";
+import {
+  REVIEW_CATEGORIES,
+  REVIEW_SEVERITIES,
+  type ReviewCategory,
+  type ReviewSeverity,
+} from "../contracts/finding.js";
 
 export interface TimeoutLimits {
   readonly skillPassMs: number;
@@ -194,6 +201,12 @@ export interface RetrievalLimits {
   readonly maxReadsPerFile: number;
   readonly maxConsecutiveEmptySearches: number;
   readonly maxReadCharsPerRun: number;
+  /**
+   * 只看 diff（消融开关，缺省 false）：true 时主检视不暴露任何 review.* 工具，
+   * 模型只能依据 prompt 里的 diff 判断。不是「工具被预算拒绝」——工具 schema
+   * 直接不进请求，避免模型把轮次浪费在被 gate 拦掉的调用上。
+   */
+  readonly diffOnly: boolean;
 }
 
 export interface MicroLimits {
@@ -212,6 +225,8 @@ export interface MicroLimits {
  * - `maxRequests` 是每个 pass 的请求硬上限，超出保持 `not-reached(budget)`；
  * - `maxChars` 是单个请求的 hunk 正文字符预算（文件头与提示词另计）；
  * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数。
+ *
+ * 关思考不再挂在这里：统一由 `limits.thinking` 按调用类别控制（ADR-0131）。
  */
 export interface CoverageRepairLimits {
   readonly enabled: boolean;
@@ -224,6 +239,118 @@ export interface CoverageLimits {
   readonly repair: CoverageRepairLimits;
 }
 
+/** 可独立控制思考的一次性调用类别（主检视 / smoke 不在内，另行锁档） */
+export const THINKING_CATEGORIES = [
+  "coverage-repair",
+  "candidate-repair",
+  "reply-repair",
+  "summary",
+  "history-verdict",
+] as const;
+
+export type ThinkingCategory = (typeof THINKING_CATEGORIES)[number];
+export type ThinkingMode = "on" | "off";
+
+/**
+ * 按调用类别控制思维链（ADR-0131）。
+ *
+ * - `categories[cat] = "off"` 时，该类别命中 `off` 映射的模型前缀会携带
+ *   供应商关思考字段；`"on"` = 不干预（模型默认行为）。
+ * - `off` 是按模型 id 前缀（/ 分段、最长匹配）的请求体映射；请求带 extras
+ *   被 400/422 拒绝时，one-shot 层会摘掉 extras 重发一次。
+ * - `coverage-repair` 同时覆盖补漏生成与补漏候选验证（两者共用同一 llm）。
+ */
+export interface ThinkingLimits {
+  readonly categories: Readonly<Record<ThinkingCategory, ThinkingMode>>;
+  readonly off: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+/**
+ * 全仓扫描（`repo-review`）缺省值（ADR-0117 后续修订）。CLI 显式旗标优先；
+ * 配置只提供「没传旗标时」的缺省，`--taskId` / `--tasks-dir` / `--out` /
+ * `--model` 不在此块（单次身份 / 环境路径 / 废弃旗标）。
+ */
+export interface RepoScanLimits {
+  readonly groupBy: "directory" | "files" | "language" | "none";
+  readonly maxFilesPerGroup: number;
+  readonly maxGroupChars: number;
+  readonly maxGroups: number;
+  readonly maxFiles: number;
+  readonly maxFileChars: number;
+  /** 每文件平均工具调用预算；单组预算 = min(maxToolCallsPerGroup, 本值 × 文件数) */
+  readonly maxToolCallsPerFile: number;
+  /** 单组工具调用硬上限 */
+  readonly maxToolCallsPerGroup: number;
+  readonly maxRounds: number;
+  readonly groupConcurrency: number;
+  readonly maxTotalTokens: number;
+  readonly groupAttempts: number;
+  /** 单组墙钟预算（毫秒；0 = 不限）：超预算后不再做组级重试，直接记 failed */
+  readonly groupTimeBudgetMs: number;
+  readonly includeTests: boolean;
+  /**
+   * git 仓库是否只枚举已跟踪文件（缺省 true）。false = 同时纳入未被 ignore 的
+   * untracked 文件（旧行为）；非 git 仓库此开关不生效，仍走文件系统遍历。
+   */
+  readonly trackedOnly: boolean;
+  /** 仓库相对 POSIX 路径白名单；空 = 不过滤 */
+  readonly includeRegex: readonly string[];
+  /** 仓库相对 POSIX 路径黑名单；命中即剔除，优先于白名单 */
+  readonly excludeRegex: readonly string[];
+  /** 历史意见失效检查（R-21）：`.aireview/history_review_tips.json` */
+  readonly historyTips: HistoryTipsLimits;
+}
+
+/**
+ * 历史意见失效检查（R-21，repo 模式专用）。
+ *
+ * - `statuses`：哪些状态的历史意见参与失效/重复判定。INVALIDATED（已上报过
+ *   失效）恒不参与，写进列表装载期报错。缺省只查 PENDING——ACCEPTED
+ *   （人工采纳，误失效代价最高）与 REJECTED（平台侧可能已不展示）需要显式
+ *   加入。空数组 = 不做任何检查（currentTips 仍发空数组）。
+ * - `semanticVerdict.enabled`：LLM 语义裁决开关。true = 确定性规则无法判定
+ *   的中间地带（锚点变更 / 配对疑问）发一次性结构化裁决；false = 中间地带
+ *   保守保留，只在 sidecar 留痕。
+ */
+export interface HistoryTipsLimits {
+  readonly statuses: readonly string[];
+  readonly semanticVerdict: {
+    readonly enabled: boolean;
+  };
+}
+
+/** 历史意见状态全集（服务端契约）；INVALIDATED 只用于排除，不可配置 */
+export const HISTORY_TIP_STATUSES = ["PENDING", "ACCEPTED", "REJECTED"] as const;
+/** 参与检查的状态缺省：只查待处理意见 */
+export const DEFAULT_HISTORY_TIP_STATUSES: readonly string[] = ["PENDING"];
+
+/**
+ * 语言缺陷清单注入（ADR-0118）：MR 与全仓扫描各自独立开关。开启后只在
+ * Phase 5（候选生成）追加对应语言的规则块；缺省关闭，避免改变既有测量面。
+ */
+export interface LanguageRulesLimits {
+  readonly mr: boolean;
+  readonly repo: boolean;
+}
+
+/**
+ * 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill 候选不走。
+ *
+ * 呈现层口径：命中的 finding 仍进 `reviews_all` / stdout 全量真源，只在中文
+ * tips / MCP 上报中隐藏。
+ *
+ * - `severities` 空 = 不过滤；
+ * - `categories` 空 = 不按类别限制（对 `severities` 命中的所有类别生效）；
+ * - 默认隐藏 P3 且落在「可维护 / 可读性 / 可测试性」的意见，保留 P3 的安全 /
+ *   可靠性 / 性能意见。
+ */
+export interface GenericReviewLimits {
+  readonly suppress: {
+    readonly severities: readonly ReviewSeverity[];
+    readonly categories: readonly ReviewCategory[];
+  };
+}
+
 export interface Limits {
   readonly loop: LoopLimits;
   readonly timeouts: TimeoutLimits;
@@ -233,13 +360,17 @@ export interface Limits {
   readonly testFiles: TestFileLimits;
   readonly mrFilter: MrFilterLimits;
   readonly findingScope: FindingScopeLimits;
+  readonly genericReview: GenericReviewLimits;
   readonly evidence: EvidenceLimits;
   readonly boundary: BoundaryLimits;
   readonly split: SplitLimits;
   readonly archive: ArchiveLimits;
   readonly micro: MicroLimits;
   readonly retrieval: RetrievalLimits;
+  readonly thinking: ThinkingLimits;
   readonly coverage: CoverageLimits;
+  readonly repoScan: RepoScanLimits;
+  readonly languageRules: LanguageRulesLimits;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -274,6 +405,12 @@ export const DEFAULT_LIMITS: Limits = {
     excludeRegex: [],
   },
   findingScope: { enabled: true, contextLines: 10 },
+  genericReview: {
+    suppress: {
+      severities: ["P2", "P3"],
+      categories: ["可维护", "可读性", "可测试性"],
+    },
+  },
   evidence: { mode: "warn", minMatchChars: 30 },
   boundary: { maxFiles: 10, maxDiffLines: 2_000, maxDiffChars: 1_000_000 },
   split: { enabled: true, maxShardChars: 120_000, maxShards: 12, contextSummaryChars: 8_000, concurrency: 1 },
@@ -283,7 +420,7 @@ export const DEFAULT_LIMITS: Limits = {
     maxTotalUncompressed: 64 * 1024 * 1024,
     maxCompressionRatio: 100,
   },
-  retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0 },
+  retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
   micro: {
     skillBashOutputChars: 256_000,
     queryEchoChars: 120,
@@ -297,13 +434,56 @@ export const DEFAULT_LIMITS: Limits = {
       enabled: false,
       maxRequests: 8,
       maxChars: 24_000,
-      maxHunksPerRequest: 6,
+      maxHunksPerRequest: 12,
     },
   },
+  thinking: {
+    categories: {
+      "coverage-repair": "off",
+      "candidate-repair": "off",
+      "reply-repair": "off",
+      summary: "off",
+      "history-verdict": "off",
+    },
+    off: {
+      deepseek: { thinking: { type: "disabled" } },
+      qwen: { chat_template_kwargs: { enable_thinking: false } },
+      glm: { thinking: { type: "disabled" } },
+    },
+  },
+  // 5 文件/组来自全仓实跑：单组超过 5 个文件后注意力下降。
+  // 80k/组 ≈ 2,270 行、120k/文件 ≈ 3,400 行（按 35.2 B/行）：
+  // 80–120k 的单文件按大文件例外单独成组，不再整文件跳过。
+  // 工具预算：min(maxToolCallsPerGroup, maxToolCallsPerFile × 文件数)；
+  // 5 文件组默认 8 × 5 = 40 次。
+  repoScan: {
+    groupBy: "directory",
+    maxFilesPerGroup: 5,
+    maxGroupChars: 80_000,
+    maxGroups: 500,
+    maxFiles: 2_000,
+    maxFileChars: 120_000,
+    maxToolCallsPerFile: 8,
+    maxToolCallsPerGroup: 40,
+    maxRounds: 1,
+    groupConcurrency: 1,
+    maxTotalTokens: 0,
+    groupAttempts: 3,
+    groupTimeBudgetMs: 600_000,
+    includeTests: false,
+    trackedOnly: true,
+    historyTips: {
+      statuses: ["PENDING"],
+      semanticVerdict: { enabled: true },
+    },
+    includeRegex: [],
+    excludeRegex: [],
+  },
+  languageRules: { mr: false, repo: false },
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "evidence", "boundary", "split", "archive", "micro", "retrieval", "coverage"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -331,12 +511,14 @@ const SEVERITY_KEYS = ["min"] as const;
 const TEST_FILES_KEYS = ["skip"] as const;
 const MR_FILTER_KEYS = ["excludeGlobs", "includeRegex", "excludeRegex"] as const;
 const FINDING_SCOPE_KEYS = ["enabled", "contextLines"] as const;
+const GENERIC_REVIEW_KEYS = ["suppress"] as const;
+const GENERIC_REVIEW_SUPPRESS_KEYS = ["severities", "categories"] as const;
 const BOUNDARY_KEYS = ["maxFiles", "maxDiffLines", "maxDiffChars"] as const;
 const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
 const SPLIT_KEYS = ["enabled", "maxShardChars", "maxShards", "contextSummaryChars", "concurrency"] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
-const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun"] as const;
+const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun", "diffOnly"] as const;
 const MICRO_KEYS = [
   "skillBashOutputChars",
   "queryEchoChars",
@@ -346,7 +528,38 @@ const MICRO_KEYS = [
   "progressDetailChars",
 ] as const;
 const COVERAGE_KEYS = ["repair"] as const;
-const COVERAGE_REPAIR_KEYS = ["enabled", "maxRequests", "maxChars", "maxHunksPerRequest"] as const;
+const COVERAGE_REPAIR_KEYS = [
+  "enabled",
+  "maxRequests",
+  "maxChars",
+  "maxHunksPerRequest",
+  // 兼容旧配置：读取时作为 limits.thinking.off 的回退，新配置不再写在这里。
+  "thinkingOff",
+] as const;
+const THINKING_KEYS = ["categories", "off"] as const;
+const REPO_SCAN_KEYS = [
+  "groupBy",
+  "maxFilesPerGroup",
+  "maxGroupChars",
+  "maxGroups",
+  "maxFiles",
+  "maxFileChars",
+  "maxToolCallsPerFile",
+  "maxToolCallsPerGroup",
+  "maxRounds",
+  "groupConcurrency",
+  "maxTotalTokens",
+  "groupAttempts",
+  "groupTimeBudgetMs",
+  "includeTests",
+  "trackedOnly",
+  "historyTips",
+  "includeRegex",
+  "excludeRegex",
+] as const;
+const HISTORY_TIPS_KEYS = ["statuses", "semanticVerdict"] as const;
+const HISTORY_TIPS_SEMANTIC_KEYS = ["enabled"] as const;
+const LANGUAGE_RULES_KEYS = ["mr", "repo"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
@@ -495,6 +708,40 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  const genericReviewObj = optionalObject(
+    limits.genericReview,
+    "limits.genericReview",
+    warnings,
+  );
+  assertKnownKeys(genericReviewObj, GENERIC_REVIEW_KEYS, "limits.genericReview", warnings);
+  const genericSuppressObj = optionalObject(
+    genericReviewObj.suppress,
+    "limits.genericReview.suppress",
+    warnings,
+  );
+  assertKnownKeys(
+    genericSuppressObj,
+    GENERIC_REVIEW_SUPPRESS_KEYS,
+    "limits.genericReview.suppress",
+    warnings,
+  );
+  const genericReview: GenericReviewLimits = {
+    suppress: {
+      severities: enumListOr(
+        genericSuppressObj.severities,
+        "limits.genericReview.suppress.severities",
+        REVIEW_SEVERITIES,
+        DEFAULT_LIMITS.genericReview.suppress.severities,
+      ),
+      categories: enumListOr(
+        genericSuppressObj.categories,
+        "limits.genericReview.suppress.categories",
+        REVIEW_CATEGORIES,
+        DEFAULT_LIMITS.genericReview.suppress.categories,
+      ),
+    },
+  };
+
   const boundaryObj = optionalObject(limits.boundary, "limits.boundary", warnings);
   assertKnownKeys(boundaryObj, BOUNDARY_KEYS, "limits.boundary", warnings);
   const maxFiles =
@@ -587,6 +834,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     maxReadsPerFile: intOr(retrievalObj.maxReadsPerFile, "limits.retrieval.maxReadsPerFile", 0, 100, DEFAULT_LIMITS.retrieval.maxReadsPerFile),
     maxConsecutiveEmptySearches: intOr(retrievalObj.maxConsecutiveEmptySearches, "limits.retrieval.maxConsecutiveEmptySearches", 0, 100, DEFAULT_LIMITS.retrieval.maxConsecutiveEmptySearches),
     maxReadCharsPerRun: intOr(retrievalObj.maxReadCharsPerRun, "limits.retrieval.maxReadCharsPerRun", 0, 100_000_000, DEFAULT_LIMITS.retrieval.maxReadCharsPerRun),
+    diffOnly: boolOr(retrievalObj.diffOnly, "limits.retrieval.diffOnly", DEFAULT_LIMITS.retrieval.diffOnly),
   };
 
   const microObj = optionalObject(limits.micro, "limits.micro", warnings);
@@ -636,5 +884,283 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     },
   };
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, evidence, boundary, split, archive, micro, retrieval, coverage };
+  // limits.thinking（ADR-0131）：类别开关 + 按模型前缀的关闭字段映射。
+  // 旧键 limits.coverage.repair.thinkingOff 作为 off 映射的回退，保证旧配置
+  // 不静默改变行为；同时给出迁移警告。
+  const thinkingObj = optionalObject(limits.thinking, "limits.thinking", warnings);
+  assertKnownKeys(thinkingObj, THINKING_KEYS, "limits.thinking", warnings);
+  const categoriesObj = optionalObject(
+    thinkingObj.categories,
+    "limits.thinking.categories",
+    warnings,
+  );
+  assertKnownKeys(categoriesObj, THINKING_CATEGORIES, "limits.thinking.categories", warnings);
+  const categories: Record<ThinkingCategory, ThinkingMode> = {
+    ...DEFAULT_LIMITS.thinking.categories,
+  };
+  for (const category of THINKING_CATEGORIES) {
+    const value = categoriesObj[category];
+    if (value === undefined) {
+      continue;
+    }
+    if (value !== "on" && value !== "off") {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: limits.thinking.categories.${category} must be "on" or "off"`,
+      );
+    }
+    categories[category] = value;
+  }
+  let thinkingOff = DEFAULT_LIMITS.thinking.off;
+  if (thinkingObj.off !== undefined) {
+    thinkingOff = extrasMapOr(thinkingObj.off, "limits.thinking.off", thinkingOff);
+  } else if (repairObj.thinkingOff !== undefined) {
+    thinkingOff = extrasMapOr(
+      repairObj.thinkingOff,
+      "limits.coverage.repair.thinkingOff",
+      thinkingOff,
+    );
+    warnings.push(
+      "limits.coverage.repair.thinkingOff 已废弃，改用 limits.thinking.off（当前按旧键生效）",
+    );
+  }
+  const thinking: ThinkingLimits = { categories, off: thinkingOff };
+
+  const repoScanObj = optionalObject(limits.repoScan, "limits.repoScan", warnings);
+  assertKnownKeys(repoScanObj, REPO_SCAN_KEYS, "limits.repoScan", warnings);
+  const repoGroupBy = repoScanObj.groupBy;
+  if (
+    repoGroupBy !== undefined &&
+    repoGroupBy !== "directory" &&
+    repoGroupBy !== "files" &&
+    repoGroupBy !== "language" &&
+    repoGroupBy !== "none"
+  ) {
+    throw new Error(
+      'limits.repoScan.groupBy must be "directory", "files", "language" or "none"',
+    );
+  }
+  const repoScan: RepoScanLimits = {
+    groupBy: repoGroupBy ?? DEFAULT_LIMITS.repoScan.groupBy,
+    maxFilesPerGroup: intOr(
+      repoScanObj.maxFilesPerGroup,
+      "limits.repoScan.maxFilesPerGroup",
+      1,
+      1_000,
+      DEFAULT_LIMITS.repoScan.maxFilesPerGroup,
+    ),
+    maxGroupChars: intOr(
+      repoScanObj.maxGroupChars,
+      "limits.repoScan.maxGroupChars",
+      1_000,
+      10_000_000,
+      DEFAULT_LIMITS.repoScan.maxGroupChars,
+    ),
+    maxGroups: intOr(
+      repoScanObj.maxGroups,
+      "limits.repoScan.maxGroups",
+      1,
+      100_000,
+      DEFAULT_LIMITS.repoScan.maxGroups,
+    ),
+    maxFiles: intOr(
+      repoScanObj.maxFiles,
+      "limits.repoScan.maxFiles",
+      1,
+      100_000,
+      DEFAULT_LIMITS.repoScan.maxFiles,
+    ),
+    maxFileChars: intOr(
+      repoScanObj.maxFileChars,
+      "limits.repoScan.maxFileChars",
+      1_000,
+      10_000_000,
+      DEFAULT_LIMITS.repoScan.maxFileChars,
+    ),
+    maxToolCallsPerFile: intOr(
+      repoScanObj.maxToolCallsPerFile,
+      "limits.repoScan.maxToolCallsPerFile",
+      1,
+      1_000,
+      DEFAULT_LIMITS.repoScan.maxToolCallsPerFile,
+    ),
+    maxToolCallsPerGroup: intOr(
+      repoScanObj.maxToolCallsPerGroup,
+      "limits.repoScan.maxToolCallsPerGroup",
+      1,
+      1_000,
+      DEFAULT_LIMITS.repoScan.maxToolCallsPerGroup,
+    ),
+    maxRounds: intOr(
+      repoScanObj.maxRounds,
+      "limits.repoScan.maxRounds",
+      1,
+      10,
+      DEFAULT_LIMITS.repoScan.maxRounds,
+    ),
+    groupConcurrency: intOr(
+      repoScanObj.groupConcurrency,
+      "limits.repoScan.groupConcurrency",
+      1,
+      5,
+      DEFAULT_LIMITS.repoScan.groupConcurrency,
+    ),
+    maxTotalTokens: intOr(
+      repoScanObj.maxTotalTokens,
+      "limits.repoScan.maxTotalTokens",
+      0,
+      1_000_000_000,
+      DEFAULT_LIMITS.repoScan.maxTotalTokens,
+    ),
+    groupAttempts: intOr(
+      repoScanObj.groupAttempts,
+      "limits.repoScan.groupAttempts",
+      1,
+      10,
+      DEFAULT_LIMITS.repoScan.groupAttempts,
+    ),
+    groupTimeBudgetMs: intOr(
+      repoScanObj.groupTimeBudgetMs,
+      "limits.repoScan.groupTimeBudgetMs",
+      0,
+      86_400_000,
+      DEFAULT_LIMITS.repoScan.groupTimeBudgetMs,
+    ),
+    includeTests: boolOr(
+      repoScanObj.includeTests,
+      "limits.repoScan.includeTests",
+      DEFAULT_LIMITS.repoScan.includeTests,
+    ),
+    trackedOnly: boolOr(
+      repoScanObj.trackedOnly,
+      "limits.repoScan.trackedOnly",
+      DEFAULT_LIMITS.repoScan.trackedOnly,
+    ),
+    historyTips: parseHistoryTips(repoScanObj.historyTips),
+    includeRegex: parseRegexList(
+      repoScanObj.includeRegex,
+      "limits.repoScan.includeRegex",
+      DEFAULT_LIMITS.repoScan.includeRegex,
+    ),
+    excludeRegex: parseRegexList(
+      repoScanObj.excludeRegex,
+      "limits.repoScan.excludeRegex",
+      DEFAULT_LIMITS.repoScan.excludeRegex,
+    ),
+  };
+
+  const languageRulesObj = optionalObject(
+    limits.languageRules,
+    "limits.languageRules",
+    warnings,
+  );
+  assertKnownKeys(languageRulesObj, LANGUAGE_RULES_KEYS, "limits.languageRules", warnings);
+  const languageRules: LanguageRulesLimits = {
+    mr: boolOr(
+      languageRulesObj.mr,
+      "limits.languageRules.mr",
+      DEFAULT_LIMITS.languageRules.mr,
+    ),
+    repo: boolOr(
+      languageRulesObj.repo,
+      "limits.languageRules.repo",
+      DEFAULT_LIMITS.languageRules.repo,
+    ),
+  };
+
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+}
+
+/** 历史意见失效检查配置：statuses 枚举校验（INVALIDATED 恒非法）+ 裁决开关 */
+function parseHistoryTips(value: unknown): HistoryTipsLimits {
+  const obj = optionalObject(value, "limits.repoScan.historyTips", []);
+  assertKnownKeys(obj, HISTORY_TIPS_KEYS, "limits.repoScan.historyTips", []);
+  // INVALIDATED 不在 HISTORY_TIP_STATUSES 枚举里：写入会在 enumListOr 处
+  // 以 ConfigError 拒绝（「must contain only PENDING, ACCEPTED, REJECTED」）——
+  // 已失效的意见恒不参与检查由枚举本身保证。
+  const statuses = enumListOr(
+    obj.statuses,
+    "limits.repoScan.historyTips.statuses",
+    HISTORY_TIP_STATUSES,
+    DEFAULT_HISTORY_TIP_STATUSES,
+  );
+  const semanticObj = optionalObject(
+    obj.semanticVerdict,
+    "limits.repoScan.historyTips.semanticVerdict",
+    [],
+  );
+  assertKnownKeys(
+    semanticObj,
+    HISTORY_TIPS_SEMANTIC_KEYS,
+    "limits.repoScan.historyTips.semanticVerdict",
+    [],
+  );
+  return {
+    statuses,
+    semanticVerdict: {
+      enabled: boolOr(
+        semanticObj.enabled,
+        "limits.repoScan.historyTips.semanticVerdict.enabled",
+        DEFAULT_LIMITS.repoScan.historyTips.semanticVerdict.enabled,
+      ),
+    },
+  };
+}
+
+/**
+ * 关思考请求体映射：`{ 模型前缀: 请求体附加字段 }`，按最长前缀匹配。
+ * 值必须是裸对象，避免把数组 / 标量混进请求体；用户配置整体替换缺省映射。
+ */
+function extrasMapOr(
+  value: unknown,
+  path: string,
+  fallback: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): Readonly<Record<string, Readonly<Record<string, unknown>>>> {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!isPlainObject(value)) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must be an object`);
+  }
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [prefix, body] of Object.entries(value)) {
+    if (prefix.trim() === "") {
+      throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} keys must be non-empty model prefixes`);
+    }
+    if (!isPlainObject(body)) {
+      throw new ConfigError(`${CONFIG_FILE_NAME}: ${path}.${prefix} must be an object`);
+    }
+    out[prefix] = body;
+  }
+  return out;
+}
+
+/** 枚举字符串数组：去空白、去重、逐项校验；undefined = 用缺省值 */
+function enumListOr<T extends string>(
+  value: unknown,
+  path: string,
+  allowed: readonly T[],
+  fallback: readonly T[],
+): readonly T[] {
+  if (value === undefined || value === null) {
+    return fallback;
+  }
+  if (!Array.isArray(value)) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must be an array`);
+  }
+  const out: T[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") {
+      throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must contain strings`);
+    }
+    const trimmed = item.trim();
+    if (!(allowed as readonly string[]).includes(trimmed)) {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: ${path} must contain only ${allowed.join(", ")}`,
+      );
+    }
+    if (!out.includes(trimmed as T)) {
+      out.push(trimmed as T);
+    }
+  }
+  return out;
 }

@@ -1,0 +1,55 @@
+{
+  "instance_id": "cline__cline@ca7f02b",
+  "repo": "cline/cline",
+  "base_commit": "8f4c6038dd70ce02caaf7ae924dc28d5be63968e",
+  "head_commit": "ca7f02b8cf8cd36d832a63e1c9ad892356c7df66",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 134.9,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 2,
+  "review_output": [
+    {
+      "file": "src/shared/proto-conversions/state/settings-conversion.ts",
+      "line": 139,
+      "summary": "proto 定义仍是 task_id，转换层却改成读写 ulid，会导致编译失败或字段静默丢失",
+      "failure_scenario": "两个 proto 消息里的字段仍叫 task_id（state.proto 的 ApiConfiguration 和 models.proto 的 ModelsApiConfiguration），生成的 TS 类型上只有 taskId，没有 ulid。本次却把双向转换都改成 config.ulid / protoConfig.ulid：读 protoConfig.ulid 会拿到不存在的属性（TypeScript 报错，扩展编译不过），写 ulid 进 ProtoApiConfiguration.create({...}) 会被类型检查拒绝，即使绕过检查也是往一个不存在的字段赋值——Webview 与扩展之间来回传 API 配置时这个值会直接丢掉。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.8,
+      "rule": "CONTRACT-001"
+    },
+    {
+      "file": "src/services/posthog/telemetry/TelemetryService.ts",
+      "line": 337,
+      "summary": "checkpoint 埋点的参数改名为 ulid，但调用方传的仍是旧的 taskId",
+      "failure_scenario": "captureCheckpointUsage 的形参改成了 ulid，事件属性也改叫 ulid，但所有调用点传进去的还是各自的 taskId（时间戳字符串，由 CheckpointTracker 持有）。结果是 checkpoint 事件里的 ulid 字段装的是一个根本不是 ULID 的值，按 ulid 与其它事件（如 TASK_CREATED、TOOL_USED）关联时会全部对不上，checkpoint 使用率这类分析会失真。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.72,
+      "rule": "TELEMETRY-002"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\cline__cline\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\cline__cline@ca7f02b.diff\n  caseId              cline__cline@ca7f02b\n  --issue             (未传)\n  --taskId            cline__cline@ca7f02b\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 2 / no-issue 1 / not-reached 85（no-signal=9 budget=76）\nreview-pi: 覆盖补漏 请求 8（失败 0）/ 覆盖 hunk 1/10 / 新候选 0 / no-issue 1 / 预算跳过 76 / 验证拒绝 7\n✓ 完成 · 耗时 127.3s · 模型调用 19 次 · token 输入 31,822（未命中） · 输出 12,959 · 缓存命中 547,840（94.5%） · 工具 47 次（主会话 47 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0096\n[time] 阶段耗时 | 总墙钟 128.8s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 1.3s (1.0%)\n[time] 阶段 | 六阶段审计 97.8s (76.0%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 29.6s (23.0%)\n[time] 审计明细 | P1 7.5s (7.7%) | P2 3.1s (3.2%) | P3 3.4s (3.5%) | P4 69.2s (71.0%) | P5 10.1s (10.4%) | P6 4.2s (4.3%)\n[usage] 任务总计 | 模型调用 34 次（Agent 19 + 一次性 15） | token 输入 44,202（未命中） | 输出 15,787 | 缓存命中 548,736（92.5%） | $0.0121\n[usage] 一次性明细 | 覆盖补漏 8 次（输入 6,219 / 输出 2,360 / 缓存 512） | 独立证伪 7 次（输入 6,161 / 输出 468 / 缓存 384）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\cline__cline@ca7f02b\\audit\\20261201_050904_795.json",
+  "token_usage": {
+    "input_tokens": 44202,
+    "output_tokens": 15787,
+    "cache_read_input_tokens": 548736
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 31822,
+      "output_tokens": 12959,
+      "cache_read_input_tokens": 547840
+    },
+    "coverage_repair": {
+      "input_tokens": 12380,
+      "output_tokens": 2828,
+      "cache_read_input_tokens": 896
+    }
+  }
+}

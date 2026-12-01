@@ -1,0 +1,75 @@
+{
+  "instance_id": "ClickHouse__ClickHouse@79224f2",
+  "repo": "ClickHouse/ClickHouse",
+  "base_commit": "cb7d649b965c4049bf97942db7125cce1154ca38",
+  "head_commit": "79224f240cf020f73a9f492ce293d046fc0b7949",
+  "status": "ok",
+  "skip_reason": null,
+  "duration_seconds": 124.7,
+  "review_output_source": "review-pi/reviews_all.json",
+  "review_pi_exit_code": 0,
+  "review_repo_mode": "none",
+  "findings_count": 4,
+  "review_output": [
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+      "line": 251,
+      "summary": "跳过部分文件后只压缩 new_batch，file_metadatas 没压缩，索引错位",
+      "failure_scenario": "拿不到处理权的文件会被置成 new_batch[i]=nullptr，随后 new_batch 被压缩成只剩成功的对象并赋回 object_infos；但同样按 i 下标填好的 file_metadatas 没有做同样的压缩。后面 next() 用同一个 index 去取 object_infos[index] 和 file_metadatas[index]，只要批里有任意一个文件被跳过，两者就指向不同的文件。Debug/CI 构建下 275 行的 getPath() 相等 chassert 会直接失败崩溃；Release 构建下更危险——某个文件会拿到另一个文件的 metadata，读取完成后会把状态写到错误的 Keeper 节点上（把没处理过的文件标记为 processed/failed，或对未持有 processing 状态的文件调用 resetProcessing），造成文件漏处理或状态串错。",
+      "severity": "P1",
+      "category": "可靠性",
+      "confidence": 0.87,
+      "rule": "CORRECTNESS-INDEX-001"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+      "line": 265,
+      "summary": "新加的 processing_lock 出了函数就释放，挡不住注释里说的并发场景",
+      "failure_scenario": "这里 try_lock 用的是函数内的局部 unique_lock，return 时就析构解锁；而真正把文件置为 Processing 的动作是调用方随后执行的 Keeper multi（ObjectStorageQueueSource.cpp:214）和 finalizeProcessing（227 行），两者都在锁外。也就是说两个并发方可以先后进入本函数、都看到 state 还是 None、都通过检查并各自发出请求，锁只护住了“读 state”这一瞬间。再加上 processing_lock 属于 FileStatus，而每张表各自持有一份 local_file_statuses，注释里说的“同一 server 上另一张表处理同一路径”根本不会用到同一把锁。结果是注释宣称的保护并未生效：重复处理仍要靠 Keeper 的节点创建失败来兜底，被兜住时整批 multi 失败、file_metadatas 被清空，这批文件会被跳过处理。",
+      "severity": "P2",
+      "category": "可靠性",
+      "confidence": 0.55,
+      "rule": "CONCURRENCY-002"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+      "line": 286,
+      "summary": "状态不可处理的日志后面又打了一条“正在被另一张表处理”的日志",
+      "failure_scenario": "284-286 行在打印了真实的不可处理原因（state 与重试次数）之后，又照抄了锁失败分支的那句“文件正在被另一张表处理”。当 state 是 Processed 或重试耗尽的 Failed 时，这句话与事实不符，排查线上问题时会被误导成多表冲突。",
+      "severity": "P3",
+      "category": "可读性",
+      "confidence": 0.72,
+      "rule": "LOG-001"
+    },
+    {
+      "file": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+      "line": 218,
+      "summary": "日志打印原始 new_batch.size() 而实际成功数用 num_successful_objects，且该变量未被使用",
+      "failure_scenario": "Hunk 2 新增了 num_successful_objects 并在成功分支自增，但除自增外没有在任何地方被读取；Hunk 3 的成功日志仍使用 new_batch.size()。当部分对象因 prepareSetProcessingRequests 返回空值被跳过（new_batch[i]=nullptr，Hunk 3 中 continue）时，日志会声称成功设置了比实际更多的文件，误导排查。同时未使用变量在开启 -Werror=unused-but-set-variable 之类的编译配置下可能触发编译告警失败。",
+      "severity": "P2",
+      "category": "可维护",
+      "confidence": 0.7,
+      "rule": "新增统计变量应被实际使用，日志数字应与真实处理数量一致"
+    }
+  ],
+  "stderr_tail": "review-pi: 本次 review 传入参数\n  --repo              D:\\Project\\bench\\aacr-bench\\evaluation\\repo\\ClickHouse__ClickHouse\n  --mr-diff           D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\diff\\ClickHouse__ClickHouse@79224f2.diff\n  caseId              ClickHouse__ClickHouse@79224f2\n  --issue             (未传)\n  --taskId            ClickHouse__ClickHouse@79224f2\n  --tasks-dir         D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\n  --model             (未传)\n  model.default       deepseek-v4.1-flash（生效值）\n  --config            C:\\Users\\Li\\.PiAgent\\benchmark-aacr-v2-noextra-think.jsonc\n  --rule-skill-zip    (未传)\n  --rule-skill        (未传)\n  --skill             (未传)\n  --include           (未传)\n  --exclude           (未传)\n  --strict-rule-skill 未启用\n  --no-progress       已启用（进度事件行静默）\nreview-pi: 未装载任何规则包（--rule-skill-zip / --rule-skill / --skill 未传或缺值；ADR-0027 后不再扫描仓库内 .review-rules/），照常检视\nreview-pi: 覆盖账本 candidate 3 / no-issue 0 / not-reached 4（no-signal=4）\nreview-pi: 覆盖补漏 请求 3（失败 0）/ 覆盖 hunk 1/5 / 新候选 1 / no-issue 0 / 预算跳过 0 / 验证拒绝 3\n✓ 完成 · 耗时 120.1s · 模型调用 18 次 · token 输入 15,388（未命中） · 输出 11,912 · 缓存命中 280,192（94.8%） · 工具 18 次（主会话 18 + 规则 Skill 0） · Ledger 命中 0 次（未重复读取原文） · $0.0063\n[time] 阶段耗时 | 总墙钟 121.2s（含总结 / 沉降 / 收尾）\n[time] 阶段 | 准备/建连（配置/规则包/MCP） 0.7s (0.6%)\n[time] 阶段 | 六阶段审计 104.4s (86.2%)\n[time] 阶段 | 报文生成+上报 0.0s (0.0%)\n[time] 阶段 | 中文 tips 组装/落盘 0.0s (0.0%)\n[time] 阶段 | 总结生成 0.0s (0.0%)\n[time] 阶段 | 固定沉降 0.0s (0.0%)\n[time] 阶段 | 其他/收尾（HTTP/落盘/事件 flush） 16.0s (13.2%)\n[time] 审计明细 | P1 8.7s (8.3%) | P2 2.3s (2.2%) | P3 12.3s (11.8%) | P4 57.9s (55.5%) | P5 18.8s (18.0%) | P6 4.4s (4.2%)\n[usage] 任务总计 | 模型调用 24 次（Agent 18 + 一次性 6） | token 输入 21,438（未命中） | 输出 13,656 | 缓存命中 280,704（92.9%） | $0.0076\n[usage] 一次性明细 | 覆盖补漏 3 次（输入 2,413 / 输出 1,475 / 缓存 512） | 独立证伪 3 次（输入 3,637 / 输出 269 / 缓存 0）\n",
+  "model": "deepseek-v4.1-flash",
+  "audit_path": "D:\\Project\\bench\\aacr-bench\\evaluation\\results\\iterF91-108\\reviewpi\\20261201-noextra-think-108\\.reviewpi\\tasks\\ClickHouse__ClickHouse@79224f2\\audit\\20261201_052703_542.json",
+  "token_usage": {
+    "input_tokens": 21438,
+    "output_tokens": 13656,
+    "cache_read_input_tokens": 280704
+  },
+  "token_usage_breakdown": {
+    "agent": {
+      "input_tokens": 15388,
+      "output_tokens": 11912,
+      "cache_read_input_tokens": 280192
+    },
+    "coverage_repair": {
+      "input_tokens": 6050,
+      "output_tokens": 1744,
+      "cache_read_input_tokens": 512
+    }
+  }
+}

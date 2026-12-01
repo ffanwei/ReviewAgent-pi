@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0111）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0131）。
 
 ## 记录纪律
 
@@ -119,6 +119,21 @@
 | [ADR-0114](0114-retrieval-budget-and-defaults.md) | 检索预算默认 3/4/40 万、`confidence.min` 0.3、`evidence.mode` warn；不做区间切片 |
 | [ADR-0115](0115-oneshot-empty-reply-retry.md) | 一次性调用空 content / `finish_reason=length` 翻倍预算重试一次，`retryOnTruncation` 可关 |
 | [ADR-0113](0113-stage-compression.md) | 阶段压缩默认 `compact`：合并 Phase 1+2、Phase 1 禁工具、`neededContext` 为空时跳过 Phase 4；`off` 可回滚 |
+| [ADR-0117](0117-full-repo-mcp-reporting.md) | 全仓检视 MCP 上报用独立四工具（start / report / currentTips / end），复用同一 server 与 `mcp.report.task` 开关；无总结、currentTips v1 恒空 |
+| [ADR-0118](0118-language-defect-checklists.md) | Phase 5 按文件语言注入中文缺陷清单（5 种 AST 语言）；MR / 全仓独立开关，缺省全关；`<rules for>` 分块 |
+| [ADR-0119](0119-report-every-file-when-skipped.md) | 跳过检视也按变更文件逐个上报空 tips（取代 ADR-0075 的「只报首个文件」口径）；全仓零意见组同口径 |
+| [ADR-0120](0120-finding-path-repair.md) | Finding 路径修复：按已知文件全集修正少量字符错误（宽松匹配 + 有界编辑距离，唯一最佳才修） |
+| [ADR-0121](0121-repo-review-large-file-solo-and-80k-120k.md) | 全仓上限改为 5 文件 / 80k 组 / 120k 文件；超过组上限的单文件单独成组（soloLarge），不再整文件跳过 |
+| [ADR-0122](0122-history-tips-invalidation.md) | 仓级检视历史意见失效上报：规则层（file-removed / 硬档 duplicate）+ LLM 语义裁决（edited/gone 锚点与配对疑问，四值 verdict）+ 随组流水线与续跑复用；reason 中文枚举；currentTips 携带清单，失败 fail-open 保守保留 |
+| [ADR-0123](0123-coverage-repair-12-hunks-per-request.md) | coverage.repair 单请求 hunk 上限 6 → 12（`maxRequests` / `maxChars` / `enabled` 不变）；32 个预算实例 B +4.0pp、token +0.5% |
+| [ADR-0124](0124-oneshot-thinking-off.md) | 一次性调用按模型前缀关闭思维链（`limits.coverage.repair.thinkingOff` + `wireExtras` + 400/422 摘除回退）；补漏/验证不再翻倍重发截断回包；补漏回包预算 8,192 → 4,096 |
+| [ADR-0125](0125-diff-only-ablation.md) | 新增 `limits.retrieval.diffOnly`（缺省 false）：true 时不暴露任何 review.* 工具，模型只看 prompt 里的 diff；108 条消融 B +1.2pp，暂不设缺省 |
+| [ADR-0126](0126-repo-review-retry-budget.md) | 全仓检视请求级重试恢复为首次 + 3 次、流重放 4 次；组重试缺省 3 次；新增组墙钟预算 10 分钟；空错误信息按临时失败处理 |
+| [ADR-0127](0127-plain-language-review-tips.md) | `tips.review` / `tips.suggestion` 统一用简单直白的中文：先讲问题与后果，短句、不堆术语；补充完整性下限（触发条件/失败路径/关键证据不省，P0/P1 需可复核的最小失败路径） |
+| [ADR-0128](0128-generic-review-suppress-p2-p3.md) | `limits.genericReview.suppress` 缺省由 P3 扩到 **P2/P3**（三类软类别），P0/P1 永不抑制；仍只影响中文 tips 与 MCP 上报 |
+| [ADR-0129](0129-repo-current-tips-per-batch.md) | 仓检视 `fullRepoFilerCurrentTips` 改为按批次上报本批新增失效（服务端按 tipsId 累积），收尾只补发未上报项 |
+| [ADR-0130](0130-smoke-streaming-and-thinking-probe.md) | `smoke` 增加流式探针（只支持非流式的网关直接失败）与 thinking-off 字段实测探针；verified 时自动回写配置（保注释） |
+| [ADR-0131](0131-thinking-categories.md) | 新增 `limits.thinking.categories` 按调用类别控制思考；五类一次性调用缺省关（补漏/验证、候选修复、回复修复、总结、历史裁决） |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 
