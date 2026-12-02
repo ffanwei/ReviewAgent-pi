@@ -5,7 +5,7 @@ import { readCodeLines } from "./code-lines.js";
 import { describeReportFailure } from "./report-failure.js";
 import { reportFilesWithoutTips } from "./report-files.js";
 import { buildShardReport } from "./report-payload.js";
-import { formatTipReview, formatTipSuggestion } from "./tip-format.js";
+import { formatTipBlocksPair } from "./tip-format.js";
 
 /**
  * 一个全仓检视批次（组）的上报编排（ADR-0117）。
@@ -54,11 +54,10 @@ export async function reportFullRepoBatch(input: {
         if (normalized !== null) {
           attempted.add(normalized);
         }
-        // 与 PR 输出面同一套 Markdown 断段（只改展示，不改语义）。
+        // 与 PR 输出面同一套四段式 Markdown（只改展示，不改语义）。
         const reviewTips = file.reviewTips.map((tip) => ({
           ...tip,
-          review: formatTipReview(tip.review),
-          suggestion: formatTipSuggestion(tip.suggestion),
+          ...formatTipBlocksPair(tip.review, tip.suggestion),
         }));
         const result = await input.lifecycle.reportFile({
           filePath: file.filePath,

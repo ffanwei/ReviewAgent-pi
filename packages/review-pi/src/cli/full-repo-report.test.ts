@@ -86,8 +86,8 @@ test("按文件上报：有意见带 8 字段 tip，无意见文件补空包", a
   const tip = lifecycle.calls[0]?.reviewTips[0];
   expect(tip).toEqual({
     code: "export const b = 2;",
-    review: "[缺陷类型] 未判空。\n\n影响评估：请求路径 NPE。",
-    suggestion: "[重构思路] 判空。\n\n代码示例：\n```if (a == null) return;```",
+    review: "#### [问题描述]\n\n未判空。\n\n#### [影响评估]\n\n请求路径 NPE。",
+    suggestion: "#### [重构思路]\n\n判空。\n\n#### [修改示例]\n\n```\nif (a == null) return;\n```",
     category: "可靠性",
     subcategory: "空指针安全",
     level: "Major",

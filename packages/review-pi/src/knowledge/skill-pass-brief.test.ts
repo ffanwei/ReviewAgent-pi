@@ -58,9 +58,10 @@ test("会话首消息：内核 skill 块（真实 pack 路径）+ 宿主平台�
   expect(prompt).toContain("多条候选必须是多个独立对象");
   expect(prompt).toContain("每个对象只出现一次 id");
   expect(prompt).toContain("RULE-CHECK@sample-rule@<file>:<line>");
-  expect(prompt).toContain('"rule" 字段填该意见违反的本 skill rules/ 里具体规则的 frontmatter id');
-  expect(prompt).toContain('如 "GEN-SQL-001"');
-  expect(prompt).toContain('只有无法对应到单条规则时才用 "sample-rule"');
+  expect(prompt).toContain('1) skill 的 rules/ 文件里该规则若有 `#### 规则ID：<数字>`');
+  expect(prompt).toContain('只填其中的数字（如 "1852"）');
+  expect(prompt).toContain('2) 否则填该规则 frontmatter 的 id（如 "GEN-SQL-001"）');
+  expect(prompt).toContain('3) 只有无法对应到单条规则时才用 "sample-rule"');
   expect(prompt).toContain("自然语言字段（title / description / tips 各字段）一律中文");
   expect(prompt).toContain("证据必填");
   // 代码 MR：保持旧的代码口径（既有 trace 逐字节不变）

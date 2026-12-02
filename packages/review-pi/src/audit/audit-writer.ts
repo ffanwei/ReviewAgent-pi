@@ -23,6 +23,7 @@ import type {
   ShardAuditRecord,
   ShardTruncationRecord,
   SkillReviewRecord,
+  TipsFormatAudit,
   TipsFilterRecord,
   ToolCallRecord,
   WireRequest,
@@ -101,6 +102,8 @@ export interface AuditFileContent {
   readonly genericReview?: GenericReviewSuppressionRecord;
   /** 候选字段归一化留痕（P1）：只在真有修复时在场 */
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
+  /** tips 四段式格式修复留痕：只在真有修复 / 未修复时在场 */
+  readonly tipsFormat?: TipsFormatAudit;
   /** 候选拦截链阶段计数（P1）：只在有拦截时在场 */
   readonly rejectionCounts?: CandidateRejectionCounts;
   /** Skill 包检视留痕：只在本次 diff 命中 skill 根时在场（缺省省键） */
@@ -199,6 +202,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.candidateNormalizations !== undefined
       ? { candidateNormalizations: args.audit.candidateNormalizations }
       : {}),
+    ...(args.audit.tipsFormat !== undefined ? { tipsFormat: args.audit.tipsFormat } : {}),
     ...(args.audit.rejectionCounts !== undefined
       ? { rejectionCounts: args.audit.rejectionCounts }
       : {}),

@@ -6,7 +6,7 @@ import {
 import { findingMergeKey } from "../run/findings-merge.js";
 import { isSeverityBelow } from "../shared/severity-filter.js";
 import { isConfidenceBelow } from "../shared/tips-filter.js";
-import { formatTipReview, formatTipSuggestion } from "./tip-format.js";
+import { formatTipBlocksPair } from "./tip-format.js";
 import { readCodeLines } from "./code-lines.js";
 import { buildShardReport, type SemanticTipEntry } from "./report-payload.js";
 import { describeReportFailure } from "./report-failure.js";
@@ -143,11 +143,10 @@ export async function reportShardFindings(input: {
       if (normalized !== null) {
         attempted.add(normalized);
       }
-      // ADR-0111：只在上报输出面补 Markdown 段落，不改候选与请求字节。
+      // 四段式 Markdown：只在上报输出面排版，不改候选与请求字节。
       const reviewTips = file.reviewTips.map((tip) => ({
         ...tip,
-        review: formatTipReview(tip.review),
-        suggestion: formatTipSuggestion(tip.suggestion),
+        ...formatTipBlocksPair(tip.review, tip.suggestion),
       }));
       const result = await input.reporter.task.reportFileResult({
         taskId: input.taskId,

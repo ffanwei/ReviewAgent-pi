@@ -31,6 +31,8 @@ import { buildLanguageRulesText } from "../knowledge/language-rules.js";
 import type { SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { runAgentReviewLoop } from "../loop/agent-review-loop.js";
 import { createCandidateRepair } from "../loop/candidate-repair.js";
+import { createTipsFormatRepair } from "../loop/tips-repair.js";
+import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
 import { TRUNCATION_MODEL_LENGTH, TRUNCATION_TOOL_BUDGET } from "../loop/constants.js";
 import { buildInitialUserMessage, buildRepoInitialUserMessage, type RepoSnapshotFile } from "../loop/messages.js";
 import {
@@ -436,6 +438,11 @@ async function executeReviewPass(
     input.modelId,
     input.runtime.limits.thinking,
   );
+  const tipsFormatRepairExtras = thinkingExtrasFor(
+    "reply-repair",
+    input.modelId,
+    input.runtime.limits.thinking,
+  );
   const outcome = await runAgentReviewLoop({
     systemPrompt,
     ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
@@ -470,6 +477,17 @@ async function executeReviewPass(
       retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
       usageScope,
       ...(candidateRepairExtras !== undefined ? { wireExtras: candidateRepairExtras } : {}),
+      ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+    }),
+    // tips 四段式格式：确定性修复后仍缺小节时，整个 run 至多一次短修复。
+    tipsFormatRepair: createTipsFormatRepair({
+      baseUrl: repairModel.baseUrl,
+      apiKey: input.apiKey,
+      modelId: input.modelId,
+      timeoutMs: input.runtime.limits.timeouts.oneShotMs,
+      retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
+      usageScope,
+      ...(tipsFormatRepairExtras !== undefined ? { wireExtras: tipsFormatRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     }),
   });
@@ -558,10 +576,12 @@ async function executeReviewPass(
   const tipsFilter = summarizeTipsFilter(findings, input.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(findings, input.tipsSeverityMin);
   const usageLedger = summarizeUsage(usageScope.ledger, { scope: usageScope.id });
+  const tipsFormat = mergeTipsFormatAudits(outcome.audit.tipsFormat, repair?.audit.tipsFormat);
   const audit: RunAudit = {
     ...outcome.audit,
     coverage: closedCoverage,
     ...(repair !== undefined ? { coverageRepair: repair.audit } : {}),
+    ...(tipsFormat !== undefined ? { tipsFormat } : {}),
     ruleSkill: input.ruleSkillAudit,
     ...(outcome.audit.skillPassLog !== undefined ? { skillPassLog: persisted.records } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),

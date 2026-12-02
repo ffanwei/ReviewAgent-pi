@@ -1,9 +1,10 @@
 import type { Finding, FindingTips } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
 import { findingMergeKey } from "../run/findings-merge.js";
+import { normalizeRuleId } from "../finding/rule-id.js";
 import { isSeverityBelow, severityRankOf } from "../shared/severity-filter.js";
 import { isConfidenceBelow } from "../shared/tips-filter.js";
-import { formatTipReview, formatTipSuggestion } from "./tip-format.js";
+import { formatTipBlocksPair } from "./tip-format.js";
 import type { ReviewTipsDocumentLike, ReviewTipLike } from "./presentation-projection.js";
 import { LEVEL_BY_SEVERITY, type SemanticTipEntry } from "./report-payload.js";
 
@@ -319,7 +320,7 @@ function tipsEntryOf(finding: Finding): SemanticTipEntry | undefined {
     category: isReviewCategory(finding.category) ? finding.category : "可维护",
     subcategory: tips.subcategory.trim() !== "" ? tips.subcategory : "未细分",
     source: isRuleSession ? "rule-reviewer" : "common-reviewer",
-    ruleId: isRuleSession && finding.rule.trim() !== "" ? finding.rule : "",
+    ruleId: isRuleSession ? normalizeRuleId(finding.rule) : "",
   };
 }
 
@@ -368,11 +369,12 @@ function toUnifiedTip(
   entry: SemanticTipEntry,
   code: string,
 ): ReviewTipLike {
+  const formatted = formatTipBlocksPair(entry.review, entry.suggestion);
   return {
     id: finding.id,
     code,
-    review: formatTipReview(entry.review),
-    suggestion: formatTipSuggestion(entry.suggestion),
+    review: formatted.review,
+    suggestion: formatted.suggestion,
     category: entry.category,
     subcategory: entry.subcategory,
     severity: TIP_SEVERITY_BY_CODE[finding.severity],

@@ -148,7 +148,7 @@ test("Phase 5 覆盖：文档证据 / tips 标记 / 严重级 / 文档示例", (
   expect(override).toContain("原文引文");
   expect(override).toContain("review.get_file");
   expect(override).toContain("[重构思路]");
-  expect(override).toContain("代码示例");
+  expect(override).toContain("[修改示例]");
   expect(override).toContain("P3 只用于措辞");
   expect(override).toContain("SKILL-REF-001");
   expect(override).toContain("可维护");

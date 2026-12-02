@@ -27,9 +27,9 @@ export type ReviewCategory = (typeof REVIEW_CATEGORIES)[number];
 
 /** 中文检视意见块（ADR-0090：候选阶段直接产出，替代片级语义生成） */
 export interface FindingTips {
-  /** 意见正文：Markdown，含「[缺陷类型]」「影响评估」 */
+  /** 意见正文：Markdown，含 `#### [问题描述]` 与 `#### [影响评估]` */
   readonly review: string;
-  /** 修改建议：Markdown，含「[重构思路]」「代码示例」 */
+  /** 修改建议：Markdown，含 `#### [重构思路]` 与 `#### [修改示例]` */
   readonly suggestion: string;
   /** 细分类型（收窄 category 的中文短语） */
   readonly subcategory: string;

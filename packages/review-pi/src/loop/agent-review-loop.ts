@@ -54,6 +54,11 @@ import {
 } from "./phases.js";
 import { createRequestProgress } from "../shared/request-progress.js";
 import type { CandidateRepairFn } from "./candidate-repair.js";
+import {
+  applyTipsFormatRepair,
+  type TipsFormatRepairFn,
+} from "./tips-repair.js";
+import { mergeTipsFormatAudits } from "./tips-sections.js";
 import { fromWireToolName } from "../tools/registry.js";
 import { buildAgentTools } from "../tools/tool-adapter.js";
 import { summarizeDetailLine } from "../tools/tool-progress.js";
@@ -126,6 +131,11 @@ export interface AgentReviewLoopInputs {
    * 裁决前发起至多一次模型修复。缺省 = 不修复（现有测试 / 直调零漂移）。
    */
   readonly candidateRepair?: CandidateRepairFn;
+  /**
+   * tips 四段式格式的一次有界短修复：确定性修复后仍缺小节时，至多调用一次。
+   * 缺省 = 只做确定性修复（内核直调 / 单测零漂移）。
+   */
+  readonly tipsFormatRepair?: TipsFormatRepairFn;
   /** 短窗口 Phase 5/6 回复修复；缺省使用真实 one-shot 调用。 */
   readonly phaseReplyRepair?: PhaseReplyRepairFn;
   /**
@@ -235,6 +245,8 @@ const MAX_SHORT_REPAIRS_PER_RUN = 2;
 /** 有界候选修复（P1 步骤 3）：整个 run 最多 2 次修复流程（每次至多 1 次解析重发），单次最多 8 条候选 */
 const MAX_REPAIR_CALLS_PER_RUN = 2;
 const MAX_REPAIR_CANDIDATES_PER_CALL = 8;
+/** tips 格式短修复：整个 run 至多一次（确定性修复不占这个额度） */
+const MAX_TIPS_FORMAT_REPAIR_CALLS_PER_RUN = 1;
 
 export async function runAgentReviewLoop(
   inputs: AgentReviewLoopInputs,
@@ -268,6 +280,8 @@ export async function runAgentReviewLoop(
   let emittedContentKeys: ReadonlySet<string> = new Set();
   let emittedRootKeys: ReadonlySet<string> = new Set();
   const candidateNormalizations: CandidateNormalizationRecord[] = [];
+  let tipsFormatAudit: RunAudit["tipsFormat"];
+  let tipsFormatRepairCalls = 0;
   const rejectionCounts: Record<RejectionStage, number> = {
     SCHEMA_INVALID: 0,
     NO_EVIDENCE: 0,
@@ -551,6 +565,7 @@ export async function runAgentReviewLoop(
     ...(inputs.includeLedgerAudit ? { ledger: inputs.toolkit.ledger.snapshot() } : {}),
     ...(inputs.skillPass !== undefined ? { skillPassLog } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
+    ...(tipsFormatAudit !== undefined ? { tipsFormat: tipsFormatAudit } : {}),
     ...(totalRejections(rejectionCounts) > 0 ? { rejectionCounts } : {}),
     ...(genericReviewSuppression !== undefined ? { genericReview: genericReviewSuppression } : {}),
     ...(inputs.evidenceGrounding !== undefined && evidenceGroundingCounts.checked > 0
@@ -779,13 +794,30 @@ export async function runAgentReviewLoop(
         ? { evidence: inputs.evidenceGrounding }
         : {}),
     });
+    // tips 四段式格式：确定性修复 → 一次有界短修复；失败保留原文并留痕。
+    // 放在候选门之后：只修最终会产出的 findings，不浪费在被拒候选上。
+    const tipsRepair = inputs.tipsFormatRepair;
+    const tipsFormat = await applyTipsFormatRepair({
+      findings: gate.findings,
+      round,
+      ...(tipsRepair !== undefined && tipsFormatRepairCalls < MAX_TIPS_FORMAT_REPAIR_CALLS_PER_RUN
+        ? {
+            repair: async (request: Parameters<TipsFormatRepairFn>[0]) => {
+              tipsFormatRepairCalls += 1;
+              return tipsRepair(request);
+            },
+          }
+        : {}),
+    });
+    tipsFormatAudit = mergeTipsFormatAudits(tipsFormatAudit, tipsFormat.audit);
+    const gateFindings = tipsFormat.findings;
     if (gate.evidenceGrounding !== undefined) {
       for (const key of ["checked", "grounded", "unverified", "unverifiable", "dropped"] as const) {
         evidenceGroundingCounts[key] += gate.evidenceGrounding[key];
       }
     }
-    findings.push(...gate.findings);
-    const suppressedFindings = gate.findings.filter((finding) =>
+    findings.push(...gateFindings);
+    const suppressedFindings = gateFindings.filter((finding) =>
       suppressedCandidateIds.has(finding.id),
     );
     for (const finding of suppressedFindings) {

@@ -91,8 +91,8 @@ _Avoid_: 通用 Coding Runtime 复用、把核内当插件树挂接点（DSH 线
 _Avoid_: 双语检视（不存在语言参数化缝）、把结构化字段的英文当作「未完成的翻译」
 
 **候选语义块（Finding.tips）**:
-候选阶段随十三字段契约直接产出的中文意见块（`review` / `suggestion` / `subcategory`）：`reviews_tips_zh.json` 的 12 键 tips 与 `mrReviewResult` 报文共用这一份语义，是**确定性投影**而非二次生成——报文组装零模型调用（ADR-0090）。归一化兜底：缺失时 `review ← description`、`suggestion ← ""`、`subcategory ← ""`，不丢候选。
-_代码面_: `contracts/finding.ts`（`FindingTips`）、`cli/report-payload.ts`（纯投影）、`cli/unified-tips.ts`。
+候选阶段随十三字段契约直接产出的中文意见块（`review` / `suggestion` / `subcategory`）：`reviews_tips_zh.json` 的 12 键 tips 与 `mrReviewResult` 报文共用这一份语义，是**确定性投影**而非二次生成——报文组装零模型调用（ADR-0090）。`review` 固定为 `#### [问题描述]` + `#### [影响评估]`，`suggestion` 固定为 `#### [重构思路]` + `#### [修改示例]`（可用代码块 / 配置 / 命令 / 文档片段；无示例写「不适用：<原因>」）。生成侧由提示词约束，代码做确定性标题重排与代码围栏修复；仍缺小节时整个 run 至多一次有界短修复，失败保留原文并记审计 `tipsFormat`。归一化兜底：缺失时 `review ← description`、`suggestion ← ""`、`subcategory ← ""`，不丢候选。规则 Skill 候选的 `rule` 优先取规则文件 `#### 规则ID：<数字>` 中的数字（如 `"1852"`），其次 frontmatter id，最后 skill 名；主会话 finding 的 `ruleId` 恒为 `null`。
+_代码面_: `contracts/finding.ts`（`FindingTips`）、`loop/tips-sections.ts`（四段式解析 / 确定性修复）、`loop/tips-repair.ts`（一次有界短修复）、`finding/rule-id.ts`、`cli/report-payload.ts`（纯投影）、`cli/unified-tips.ts`。
 _Avoid_: 语义生成（那是被退役的第二次调用）、翻译（候选本来就是中文）
 
 **策略驱动器（Review Driver）**:

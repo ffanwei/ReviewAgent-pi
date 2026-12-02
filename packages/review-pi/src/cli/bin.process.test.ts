@@ -1345,8 +1345,8 @@ test(
       const firstTip = (tips as { reviewTips: Record<string, unknown>[] }[])[0]?.reviewTips[0];
       expect(firstTip).toMatchObject({
         id: "F100",
-        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
-        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
         category: "可靠性",
         subcategory: "哨兵",
         severity: "Minor",
@@ -2668,8 +2668,8 @@ test(
       expect(tips).toHaveLength(1);
       expect(tips[0]).toMatchObject({
         code: "Sample repository for Zone B tests.", // CLI 按 --repo 抽的 README.md:1
-        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
-        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
         category: "可靠性",
         level: "Minor", // severity P2 → Minor（Q18 四档映射）
         ruleId: null, // id 无 RULE-CHECK@ 前缀 = 非规则会话产出
@@ -2752,8 +2752,8 @@ test(
       expect(tip).toMatchObject({
         id: "F100", // 单遍路径不重编号
         code: "Sample repository for Zone B tests.",
-        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
-        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
         category: "可靠性",
         subcategory: "哨兵",
         severity: "Minor", // P2 → Minor（ADR-0052 四档，与 level 同值）

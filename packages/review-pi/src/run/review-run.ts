@@ -21,6 +21,7 @@ import type {
   RunResult,
   ShardAuditRecord,
   ShardTruncationRecord,
+  TipsFormatAudit,
 } from "../contracts/run.js";
 import {
   buildRunRecord,
@@ -31,6 +32,7 @@ import {
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
+import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
 import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedger } from "../observability/usage-ledger.js";
@@ -665,6 +667,7 @@ async function aggregateShards(
   // 否则分片路径的 stderr 提示无从取数（成功 run 仍为空数组，零漂移）。
   const phaseParseFailures: PhaseRecord[] = [];
   const candidateNormalizations: CandidateNormalizationRecord[] = [];
+  let tipsFormat: TipsFormatAudit | undefined;
   const rejectionCounts: Record<RejectionStage, number> = {
     SCHEMA_INVALID: 0,
     NO_EVIDENCE: 0,
@@ -706,6 +709,7 @@ async function aggregateShards(
     }
     // 候选字段修复 / 拦截计数：片级诊断，聚合层保留（账目闭合）
     candidateNormalizations.push(...(pass.audit.candidateNormalizations ?? []));
+    tipsFormat = mergeTipsFormatAudits(tipsFormat, pass.audit.tipsFormat);
     for (const [stage, count] of Object.entries(pass.audit.rejectionCounts ?? {})) {
       rejectionCounts[stage as RejectionStage] += count;
     }
@@ -804,6 +808,7 @@ async function aggregateShards(
     ...(severityFilter !== undefined ? { severityFilter } : {}),
     ...(genericReview !== undefined ? { genericReview } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
+    ...(tipsFormat !== undefined ? { tipsFormat } : {}),
     ...(Object.values(rejectionCounts).some((count) => count > 0) ? { rejectionCounts } : {}),
     ...(evidenceGroundingMode !== undefined && evidenceGroundingCounts.checked > 0
       ? { evidenceGrounding: { mode: evidenceGroundingMode, ...evidenceGroundingCounts } }

@@ -93,6 +93,7 @@ export type OneShotPurpose =
   | "summary"
   | "candidate-repair"
   | "reply-repair"
+  | "tips-format-repair"
   | "coverage-repair"
   | "finding-verification"
   | "history-verdict";

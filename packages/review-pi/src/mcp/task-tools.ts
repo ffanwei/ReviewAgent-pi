@@ -60,9 +60,9 @@ export interface SaveReviewSummaryArgs {
 export interface AgentReviewTip {
   /** 定位到问题代码行的源码；限制单行、不允许换行符 */
   readonly code: string;
-  /** 审查意见描述（Markdown）：必须含 `[缺陷类型]` + 具体描述 + 影响评估 */
+  /** 审查意见描述（Markdown）：`#### [问题描述]` + `#### [影响评估]` */
   readonly review: string;
-  /** 改进建议（Markdown）：必须含 `[重构思路]` + 代码示例 */
+  /** 改进建议（Markdown）：`#### [重构思路]` + `#### [修改示例]` */
   readonly suggestion: string;
   /** 问题类别（服务端枚举） */
   readonly category: AgentReviewCategory;

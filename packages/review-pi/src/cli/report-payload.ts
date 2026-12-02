@@ -1,6 +1,7 @@
 import type { Finding } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
 import { findingMergeKey } from "../run/findings-merge.js";
+import { normalizeRuleId } from "../finding/rule-id.js";
 import {
   agentReviewTipFromUnknown,
   normalizeReportFilePath,
@@ -135,7 +136,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       category,
       subcategory,
       source: isRuleSession ? "rule-reviewer" : "common-reviewer",
-      ruleId: isRuleSession && finding.rule.trim() !== "" ? finding.rule : "",
+      ruleId: isRuleSession ? normalizeRuleId(finding.rule) : "",
     });
 
     // ---- mrReviewResult 报文的附加结构要求（不影响 tips 登记） ----
@@ -154,7 +155,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       skippedTips.push(`${filePath}:${String(finding.line)} (${finding.id}): 读不到源码行（code 不允许编造）`);
       continue;
     }
-    const ruleId = isRuleSession && finding.rule.trim() !== "" ? finding.rule : null;
+    const ruleId = isRuleSession ? normalizeRuleId(finding.rule) || null : null;
     const composed = {
       code,
       review,

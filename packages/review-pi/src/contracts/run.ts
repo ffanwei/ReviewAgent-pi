@@ -316,6 +316,19 @@ export interface GenericReviewSuppressionRecord {
 }
 
 /**
+ * tips 四段式格式修复留痕（问题描述 / 影响评估 / 重构思路 / 修改示例）。
+ * 只在确有确定性修复、一次模型修复或无法修复时出现；全合规时整键缺席。
+ * `unresolvedCandidates` 只记 id，不记录正文，避免把模型原文复制进审计。
+ */
+export interface TipsFormatAudit {
+  readonly checked: number;
+  readonly deterministic: number;
+  readonly oneShot: number;
+  readonly unresolved: number;
+  readonly unresolvedCandidates?: readonly string[];
+}
+
+/**
  * 候选字段归一化的逐条留痕（字段修复；只在真有修复时进审计尾键）。
  * `source` 区分本地确定性修复与有界一次性模型修复；`fields` 是被修复的
  * 字段名（不记录值，避免把模型原文复制进审计）。
@@ -433,6 +446,8 @@ export interface RunAudit {
   readonly genericReview?: GenericReviewSuppressionRecord;
   /** 候选字段归一化留痕（只在真有修复时在场；零漂移纪律） */
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
+  /** tips 四段式格式修复留痕（只在真有修复 / 未修复时在场） */
+  readonly tipsFormat?: TipsFormatAudit;
   /** Finding 路径修复留痕（ADR-0120）：只在真有修复时在场 */
   readonly pathRepairs?: readonly PathRepairRecord[];
   /** 候选拦截链阶段计数（只在有拦截时在场） */
@@ -506,6 +521,8 @@ export interface CoverageRepairAudit {
   readonly rejectedCandidates: number;
   readonly skippedByBudget: number;
   readonly usage: LlmUsage;
+  /** tips 四段式格式修复留痕（只在真有修复 / 未修复时在场） */
+  readonly tipsFormat?: TipsFormatAudit;
   /** v3 独立证伪门；只在真有补漏候选并执行验证时在场 */
   readonly verification?: CoverageRepairVerificationAudit;
 }
