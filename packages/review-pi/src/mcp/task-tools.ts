@@ -9,10 +9,14 @@
  * `report.ts`（发送）使用；`loop/` / `run/` / `contracts/` 不感知它。
  */
 
-/** 四个业务 tool 名（服务端契约；ADR-0045 决策 1） */
+/**
+ * 业务 tool 名（服务端契约；ADR-0045 决策 1）。`mrReviewSkip` 是跳过检视
+ * （diff 超界 / 无可检视文件）的终态 tool，替代 `endTask`（ADR-0132）。
+ */
 export const MCP_TASK_TOOL_NAMES = {
   startTask: "startTask",
   endTask: "endTask",
+  mrReviewSkip: "mrReviewSkip",
   saveReviewSummary: "saveReviewSummary",
   mrReviewResult: "mrReviewResult",
 } as const;

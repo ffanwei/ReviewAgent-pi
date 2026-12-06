@@ -315,6 +315,8 @@ interface RunBinOptions {
   readonly streamAttempts?: number;
   /** `mcp.report.task`（ADR-0045 业务 tool 开关；缺省 true——只在给了 mcpServerUrl 时写） */
   readonly mcpTask?: boolean;
+  /** `limits.boundary.maxDiffChars`（触发 diff 体积门；配置下限 1000） */
+  readonly boundaryMaxDiffChars?: number;
   /** 直接指定配置文件全文（覆盖默认最小配置） */
   readonly configText?: string;
   /** 配置文件落点（缺省 = 子进程 cwd 的 PiAgent.jsonc） */
@@ -357,6 +359,9 @@ function minimalConfigText(options: RunBinOptions): string {
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
       limits: {
         findingScope: { enabled: false },
+        ...(options.boundaryMaxDiffChars !== undefined
+          ? { boundary: { maxDiffChars: options.boundaryMaxDiffChars } }
+          : {}),
         ...(options.streamAttempts !== undefined
           ? { retry: { streamAttempts: options.streamAttempts } }
           : {}),
@@ -2835,13 +2840,14 @@ test(
       });
 
       expect(run.status).toBe(0);
-      // 过滤后无可检视文件：不跑检视，只保证四个业务工具齐全（ADR-0078 对齐 ADR-0075）
+      // 过滤后无可检视文件：不跑检视，只保证业务工具齐全（ADR-0078 对齐 ADR-0075）
+      // 跳过路径终态用 mrReviewSkip 替代 endTask（ADR-0132）
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
         "startTask",
         "mrReviewResult",
         "saveReviewSummary",
-        "endTask",
+        "mrReviewSkip",
       ]);
       expect(business[1]?.args).toEqual({
         taskId: CLI_TASK_ID,
@@ -2862,6 +2868,62 @@ test(
       expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(false);
       const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
       expect(outcome.skipped).toBe("no-reviewable-files");
+      expect(outcome.findings).toEqual([]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0132：diff 超 maxDiffChars 跳过检视 → startTask → mrReviewResult → saveReviewSummary → mrReviewSkip，exit 0",
+  async () => {
+    const stub = await startLoopbackStub(noFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const mrFile = writeMr(
+        [
+          "diff --git a/src/main/java/Keep.java b/src/main/java/Keep.java",
+          "--- a/src/main/java/Keep.java",
+          "+++ b/src/main/java/Keep.java",
+          "@@ -1 +1 @@",
+          "-class Keep {}",
+          `+class Keep { ${"x".repeat(2_000)} }`,
+        ].join("\n"),
+      );
+
+      const run = await runCliReview(outDir, mrFile, {
+        ...stubEnv(stub.baseUrl),
+        mcpServerUrl: mcp.url,
+        boundaryMaxDiffChars: 1_000,
+      });
+
+      expect(run.status).toBe(0);
+      // 跳过路径的终态用 mrReviewSkip 替代 endTask（ADR-0132）；其余不变。
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      expect(business.map((call) => call.name)).toEqual([
+        "startTask",
+        "mrReviewResult",
+        "saveReviewSummary",
+        "mrReviewSkip",
+      ]);
+      expect(business[1]?.args).toEqual({
+        taskId: CLI_TASK_ID,
+        filePath: "src/main/java/Keep.java",
+        reviewTips: [],
+      });
+      expect(business[2]?.args.markdownContent).toBe(
+        "# 检视总结\n\nDiff 超大，跳过检视。",
+      );
+      expect(business[3]?.args).toEqual({ taskId: CLI_TASK_ID });
+      expect(business.some((call) => call.name === "endTask")).toBe(false);
+      expect(stub.requests()).toHaveLength(0);
+
+      const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
+      expect(outcome.skipped).toBe("diff-too-large");
       expect(outcome.findings).toEqual([]);
     } finally {
       await stub.close();
@@ -3934,7 +3996,7 @@ test(
 );
 
 test(
-  "ADR-0078：--include 未命中任何变更文件 → 跳过检视：四工具齐全 + 统一四节总结 + exit 0",
+  "ADR-0078：--include 未命中任何变更文件 → 跳过检视：业务工具齐全 + 统一四节总结 + exit 0",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
     const mcp = await startMcpStub();
@@ -3969,12 +4031,13 @@ test(
       );
 
       expect(run.status).toBe(0);
+      // 跳过路径终态用 mrReviewSkip 替代 endTask（ADR-0132）。
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
         "startTask",
         "mrReviewResult",
         "saveReviewSummary",
-        "endTask",
+        "mrReviewSkip",
       ]);
       expect(business[1]?.args).toEqual({
         taskId: CLI_TASK_ID,
@@ -4050,7 +4113,7 @@ test(
         "mrReviewResult",
         "mrReviewResult",
         "saveReviewSummary",
-        "endTask",
+        "mrReviewSkip",
       ]);
       expect(business.slice(1, 3).map((call) => call.args.filePath)).toEqual([
         "src/main/java/Keep.java",

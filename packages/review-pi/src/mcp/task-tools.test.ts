@@ -28,10 +28,11 @@ function validTip(): Record<string, unknown> {
 }
 
 describe("MCP_TASK_TOOL_NAMES", () => {
-  test("四个业务 tool 名 = 服务端契约（ADR-0045 决策 1）", () => {
+  test("业务 tool 名 = 服务端契约（ADR-0045 决策 1；mrReviewSkip 见 ADR-0132）", () => {
     expect(MCP_TASK_TOOL_NAMES).toEqual({
       startTask: "startTask",
       endTask: "endTask",
+      mrReviewSkip: "mrReviewSkip",
       saveReviewSummary: "saveReviewSummary",
       mrReviewResult: "mrReviewResult",
     });

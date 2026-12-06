@@ -372,7 +372,7 @@ describe("业务 tool 面（ADR-0045）", () => {
       .filter((call) => call.name !== "report_events");
   }
 
-  test("startTask / saveReviewSummary / mrReviewResult：平铺参数直发，成功即 ok", async () => {
+  test("startTask / saveReviewSummary / mrReviewResult / mrReviewSkip：平铺参数直发，成功即 ok", async () => {
     const transport = fakeTransport();
     const reporter = await createMcpReporter({
       config: reportConfig(),
@@ -382,6 +382,7 @@ describe("业务 tool 面（ADR-0045）", () => {
     });
 
     expect(await reporter.task.startTask({ taskId: "t-1" })).toEqual({ ok: true });
+    expect(await reporter.task.mrReviewSkip({ taskId: "t-1" })).toEqual({ ok: true });
     expect(
       await reporter.task.saveReviewSummary({ taskId: "t-1", markdownContent: "# 总结" }),
     ).toEqual({
@@ -409,12 +410,14 @@ describe("业务 tool 面（ADR-0045）", () => {
     const calls = taskCallsOf(transport);
     expect(calls.map((call) => call.name)).toEqual([
       "startTask",
+      "mrReviewSkip",
       "saveReviewSummary",
       "mrReviewResult",
     ]);
     expect(calls[0]?.args).toEqual({ taskId: "t-1" });
-    expect(calls[1]?.args).toEqual({ taskId: "t-1", markdownContent: "# 总结" });
-    expect(calls[2]?.args).toMatchObject({
+    expect(calls[1]?.args).toEqual({ taskId: "t-1" });
+    expect(calls[2]?.args).toEqual({ taskId: "t-1", markdownContent: "# 总结" });
+    expect(calls[3]?.args).toMatchObject({
       taskId: "t-1",
       filePath: "src/Foo.java",
       reviewTips: [{ lineNum: "3", category: "可靠性" }],

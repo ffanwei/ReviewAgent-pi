@@ -492,6 +492,10 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       progress?.dispose();
       stageClock.auditMs = Date.now() - startedAt;
       process.stderr.write(`review-pi: ${outcome.skip.message}（跳过检视）\n`);
+      // ADR-0132：两条跳过路径（diff 超界 / 无可检视文件）的终态上报用
+      // `mrReviewSkip` 替代 `endTask`；其余工具与顺序不变。标记须在
+      // `finally → finalizeDelivery → finish()` 之前落下。
+      taskLifecycle?.markSkipped();
       const delivered = await deliverSkip({
         identity: { caseId: args.caseId, taskId: args.taskId },
         skip: outcome.skip,

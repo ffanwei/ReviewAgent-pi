@@ -83,6 +83,8 @@ export interface McpReporter {
   readonly task: {
     startTask(args: TaskIdArgs): Promise<TaskCallResult>;
     endTask(args: TaskIdArgs): Promise<TaskCallResult>;
+    /** 跳过检视的终态上报；跳过路径用它替代 `endTask`（ADR-0132） */
+    mrReviewSkip(args: TaskIdArgs): Promise<TaskCallResult>;
     saveReviewSummary(args: SaveReviewSummaryArgs): Promise<TaskCallResult>;
     reportFileResult(args: MrReviewResultArgs): Promise<TaskCallResult>;
   };
@@ -350,6 +352,8 @@ export async function createMcpReporter(options: CreateMcpReporterOptions): Prom
   const task = {
     startTask: (args: TaskIdArgs) => callTaskTool(MCP_TASK_TOOL_NAMES.startTask, args),
     endTask: (args: TaskIdArgs) => callTaskTool(MCP_TASK_TOOL_NAMES.endTask, args),
+    mrReviewSkip: (args: TaskIdArgs) =>
+      callTaskTool(MCP_TASK_TOOL_NAMES.mrReviewSkip, args),
     saveReviewSummary: (args: SaveReviewSummaryArgs) =>
       callTaskTool(MCP_TASK_TOOL_NAMES.saveReviewSummary, args),
     reportFileResult: (args: MrReviewResultArgs) =>
