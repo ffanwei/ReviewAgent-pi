@@ -205,6 +205,7 @@ function passResult(finishedAt: Date): ReviewPassResult {
     findings: [],
     presentationFindings: [],
     suppressedFindingKeys: [],
+    skillByMergeKey: new Map(),
     usage: { inputTokens: 0, outputTokens: 0 },
     rounds: 1,
     toolCalls: 0,

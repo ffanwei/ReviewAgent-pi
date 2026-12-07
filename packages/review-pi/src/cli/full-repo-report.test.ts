@@ -7,6 +7,7 @@ import type { Finding } from "../contracts/finding.js";
 import type { TaskCallResult } from "../contracts/mcp-task.js";
 import type { FullRepoLifecycle } from "../mcp/full-repo-lifecycle.js";
 import type { MrReviewResultArgs } from "../mcp/task-tools.js";
+import { findingMergeKey } from "../run/findings-merge.js";
 import { reportFullRepoBatch } from "./full-repo-report.js";
 
 const dirs: string[] = [];
@@ -96,6 +97,31 @@ test("按文件上报：有意见带 8 字段 tip，无意见文件补空包", a
   });
   expect(lifecycle.calls[1]?.reviewTips).toEqual([]);
   expect(logs.join("\n")).toContain("已上报 2 文件 / 1 条意见（补空 1）");
+});
+
+test("ADR-0133：来源表命中的全仓意见带 skillName", async () => {
+  const repoPath = tempRepo();
+  const lifecycle = fakeLifecycle();
+  const target = finding();
+
+  await reportFullRepoBatch({
+    taskId: "repo-1",
+    repoPath,
+    batch: {
+      index: 1,
+      key: "src",
+      files: ["src/a.ts"],
+      findings: [target],
+      skillByMergeKey: new Map([[findingMergeKey(target), "java-review"]]),
+    },
+    lifecycle,
+    log: () => undefined,
+  });
+
+  expect(lifecycle.calls[0]?.reviewTips[0]).toMatchObject({
+    lineNum: "2",
+    skillName: "java-review",
+  });
 });
 
 test("零意见组：每个文件各报一次空 tips（不合并成一条）", async () => {

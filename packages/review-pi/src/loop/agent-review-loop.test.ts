@@ -11,6 +11,7 @@ import { buildReviewToolkit } from "../tools/toolkit.js";
 import type { LlmMessage } from "../contracts/llm.js";
 import type { WireMessage } from "../contracts/llm.js";
 import type { RuleSkill } from "../knowledge/rule-skill.js";
+import { findingContentKey } from "../finding/finding-key.js";
 import {
   MAX_TOOL_CALLS,
   TOOL_BUDGET_EXHAUSTED_SUMMARY,
@@ -640,6 +641,9 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   });
   expect(outcome.skillTranscripts).toHaveLength(1);
   expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", SKILL_CANDIDATE.id]);
+  // ADR-0133：来源表按内容键登记 skill 显示名（zip = 压缩包文件名，路径最后一段）。
+  expect(outcome.skillByMergeKey.size).toBe(1);
+  expect(outcome.skillByMergeKey.get(findingContentKey(SKILL_CANDIDATE))).toBe("rules.zip");
   expect(outcome.toolCalls).toBe(0);
 });
 

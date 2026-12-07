@@ -338,6 +338,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           label: { readonly index: number; readonly total: number },
           findings: readonly Finding[],
           files: readonly string[],
+          skillByMergeKey: ReadonlyMap<string, string>,
         ) => {
           // 报文生成 + 逐文件上报都在这个回调里；单独计时，便于和审计拆账。
           const startedAt = Date.now();
@@ -346,6 +347,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
               label,
               findings,
               files,
+              skillByMergeKey,
               taskId: args.taskId,
               repoPath,
               reporter: activeReporter,

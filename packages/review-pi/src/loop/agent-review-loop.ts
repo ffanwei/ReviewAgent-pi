@@ -25,6 +25,7 @@ import { normalizeCandidates } from "../gate/candidate-normalize.js";
 import { mergeSkillCandidates, type SkillCandidateBatch } from "../gate/candidate-merge.js";
 import type { DiffScope } from "../gate/diff-scope.js";
 import { validateFinding } from "../finding/finding-schema.js";
+import { findingContentKey } from "../finding/finding-key.js";
 import { assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
 import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { piUsageToLlmUsage } from "../provider/usage-map.js";
@@ -231,6 +232,12 @@ export interface AgentReviewLoopOutcome {
   readonly transcript: AgentTranscriptCapture;
   /** 每轮 × 每 skill 的执行留痕（无 skill 会话时为空数组） */
   readonly skillPassLog: readonly RuleSkillPassRecord[];
+  /**
+   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
+   * 只含**存活**的 skill 候选；主会话候选与已被主候选同根因合并的 skill
+   * 候选都不在表里。无 skill 会话时为空 Map。
+   */
+  readonly skillByMergeKey: ReadonlyMap<string, string>;
   /** 每个 skill 会话的独立转录原料（写盘在 run 层） */
   readonly skillTranscripts: readonly SkillPassTranscript[];
 }
@@ -311,6 +318,12 @@ export async function runAgentReviewLoop(
   let suppressedCandidateIds: ReadonlySet<string> = new Set();
   const suppressedFindingIds = new Set<string>();
   let roundSkillBatches: readonly SkillCandidateBatch[] = [];
+  /**
+   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
+   * 在 skill 候选归并处按构造打标，不依赖模型抄写的候选 id；MCP 上报据此
+   * 给「skill 发现的问题」带上 skillName。主会话候选不入表。
+   */
+  const skillByMergeKey = new Map<string, string>();
   // 首次模型请求时刻（唯一新增内核仪器；不是逐请求/逐工具耗时）
   let firstRequestAt: Date | undefined;
   // 进度投影（ADR-0016）：只读既有留痕，缺省 sink = 空函数（零行为变化）
@@ -620,6 +633,7 @@ export async function runAgentReviewLoop(
     audit,
     transcript,
     skillPassLog,
+    skillByMergeKey,
     skillTranscripts,
   };
 
@@ -899,6 +913,14 @@ export async function runAgentReviewLoop(
       return;
     }
     const ledgerSnapshot = inputs.toolkit.ledger.snapshot();
+    // 显示名按 skill 名预建：skill 会话记录只带 name，路径在 RuleSkill 上。
+    const displayNameBySkill = new Map<string, string>();
+    for (const skill of request.skills) {
+      const display = skillDisplayNameOf(skill);
+      if (display !== "") {
+        displayNameBySkill.set(skill.name, display);
+      }
+    }
     const outcomes: Awaited<ReturnType<typeof runSkillPass>>[] = [];
     for (const skill of request.skills) {
       if (skill.degradedReason !== undefined || skill.name.length === 0) {
@@ -954,6 +976,11 @@ export async function runAgentReviewLoop(
       candidateNormalizations.push(...normalized.records);
       return { skill: outcome.record.skill, candidates: normalized.candidates };
     });
+    // 与 normalizedBatches / survivingBatches 同序：归并只保留候选，不携带
+    // skill 元数据，显示名在这里按批序对齐。
+    const batchDisplayNames = outcomes.map(
+      (outcome) => displayNameBySkill.get(outcome.record.skill) ?? outcome.record.skill,
+    );
 
     // 被呈现层抑制的主候选不占同根因键：skill 候选先合并，抑制候选追加到
     // 末尾。候选门看到 skill 在前，同根因时 skill 胜出；抑制候选若存活，只
@@ -970,6 +997,17 @@ export async function runAgentReviewLoop(
     });
     roundCandidates = [...merged.candidates, ...primarySuppressed];
     roundSkillBatches = merged.survivingBatches;
+    // 来源表（ADR-0133）：存活 skill 候选按内容键登记显示名。被主候选同根因
+    // 合并掉的 skill 候选不在 survivingBatches 里，因此不会被误标为 skill 产出。
+    merged.survivingBatches.forEach((batch, index) => {
+      const display = batchDisplayNames[index] ?? batch.skill;
+      for (const candidate of batch.candidates) {
+        const key = candidateContentKeyOf(candidate);
+        if (key !== undefined && !skillByMergeKey.has(key)) {
+          skillByMergeKey.set(key, display);
+        }
+      }
+    });
     outcomes.forEach((outcome, index) => {
       usageScope.ledger.record({
         scope: usageScope.id,
@@ -1309,6 +1347,30 @@ function readCandidateId(candidate: unknown, round: number, index: number): stri
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 规则 Skill 显示名（ADR-0133）：**传入路径的最后一层目录名**。
+ * zip 形态没有目录层，取压缩包文件名（含 `.zip`），与「路径最后一段」同口径。
+ */
+function skillDisplayNameOf(skill: { readonly source: { readonly path: string } }): string {
+  const segments = skill.source.path
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  return segments.at(-1) ?? "";
+}
+
+/** 存活 skill 候选的内容键（定位三字段在场才可入来源表）。 */
+function candidateContentKeyOf(candidate: unknown): string | undefined {
+  if (!isRecord(candidate)) {
+    return undefined;
+  }
+  const { file, line, title } = candidate;
+  if (typeof file !== "string" || typeof line !== "number" || typeof title !== "string") {
+    return undefined;
+  }
+  return findingContentKey({ file, line, title });
 }
 
 /** 两个候选对象之间值有差异的顶层键（修复留痕用；不记录值本身） */

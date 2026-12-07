@@ -33,6 +33,9 @@ export async function reportFullRepoBatch(input: {
     const outcome = buildShardReport({
       findings: batch.findings,
       codeByFinding,
+      ...(batch.skillByMergeKey !== undefined
+        ? { skillByMergeKey: batch.skillByMergeKey }
+        : {}),
     });
 
     const attempted = new Set<string>();

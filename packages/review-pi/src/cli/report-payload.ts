@@ -50,6 +50,11 @@ export interface ShardReportInput {
   readonly findings: readonly Finding[];
   /** 键 = finding id（CLI 按 `--repo` 抽的源码行；缺席 = 该条 code 无材料，跳过报文） */
   readonly codeByFinding: Readonly<Record<string, string>>;
+  /**
+   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一段）。
+   * 命中时给该条报文带上 `skillName`；主会话产出的意见不命中。
+   */
+  readonly skillByMergeKey?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -156,6 +161,8 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       continue;
     }
     const ruleId = isRuleSession ? normalizeRuleId(finding.rule) || null : null;
+    // 来源以归并处打标的表为准（ADR-0133）：不解析模型抄写的候选 id。
+    const skillName = input.skillByMergeKey?.get(findingMergeKey(finding));
     const composed = {
       code,
       review,
@@ -164,6 +171,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       subcategory,
       level: LEVEL_BY_SEVERITY[finding.severity],
       ruleId,
+      ...(skillName !== undefined ? { skillName } : {}),
       lineNum: String(finding.line),
     };
     // 终检（防实现 bug）：按构造应恒过；不过 = bug，跳过并原样留痕

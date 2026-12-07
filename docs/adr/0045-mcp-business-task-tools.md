@@ -31,6 +31,8 @@
 
 **后续修订**（2026-11-10，九）：[ADR-0068](0068-report-every-changed-file-including-filtered.md) 把「变更文件」的口径由过滤后 diff 改为**过滤前** diff：被 `limits.testFiles.skip` / lockfile / 生成物 / minified / binary 预过滤剔除的文件同样是变更文件，收尾按「全集 − 已上报」统一补报一条 `reviewTips: []`（stderr 一行 `已补报 N 个变更文件 / 0 条意见`）。顺序契约不变（补报仍早于 `saveReviewSummary`）；只有整个 diff 解析不出文件路径时才保持不调用。空包不登记 finding，总结口径（ADR-0057）不变。
 
+**后续修订**（[ADR-0133](0133-mcp-tip-skill-name.md)，2026-12-07）：`reviewTips[]` 增加**可选** `skillName`——规则 Skill 产出的意见携带该 skill 的传入路径最后一段，由候选归并处打标（不解析模型抄写的候选 id）；主会话意见不带，其余字段与顺序不变。
+
 ## Context
 
 ADR-0037 定义的 MCP 上报只有一种形态：把进度事件**批量**塞进单个 tool（`mcp.report.tool`）的 `events` 数组。接入企业检视平台还需要**业务语义**的调用——平台要的不是事件流，而是：

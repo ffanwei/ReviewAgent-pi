@@ -160,6 +160,8 @@ export interface ReviewPassResult {
   readonly presentationFindings: readonly Finding[];
   /** 被呈现层抑制的 finding 内容键：分片聚合后重新投影用 */
   readonly suppressedFindingKeys: readonly string[];
+  /** 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（路径最后一层） */
+  readonly skillByMergeKey: ReadonlyMap<string, string>;
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
@@ -657,6 +659,7 @@ async function executeReviewPass(
     findings,
     presentationFindings,
     suppressedFindingKeys,
+    skillByMergeKey: outcome.skillByMergeKey,
     usage,
     rounds: outcome.rounds,
     toolCalls: outcome.toolCalls,

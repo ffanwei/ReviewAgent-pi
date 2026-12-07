@@ -483,6 +483,9 @@ export async function runRepoSpike(
             key: outcome.key,
             files: outcome.files,
             findings: outcome.presentationFindings ?? outcome.findings ?? [],
+            ...(outcome.skillByMergeKey !== undefined && outcome.skillByMergeKey.size > 0
+              ? { skillByMergeKey: outcome.skillByMergeKey }
+              : {}),
           });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -586,7 +589,12 @@ export async function runRepoSpike(
       skipped: skippedFiles.length,
     },
     groups: groupOutcomes.map(
-      ({ findings: _findings, presentationFindings: _presentationFindings, ...rest }) => rest,
+      ({
+        findings: _findings,
+        presentationFindings: _presentationFindings,
+        skillByMergeKey: _skillByMergeKey,
+        ...rest
+      }) => rest,
     ),
     findings,
     usage,
@@ -657,6 +665,9 @@ function reviewedOutcome(
     findings: result.record.baseline.findings,
     ...(result.presentationFindings !== undefined
       ? { presentationFindings: result.presentationFindings }
+      : {}),
+    ...(result.skillByMergeKey !== undefined && result.skillByMergeKey.size > 0
+      ? { skillByMergeKey: result.skillByMergeKey }
       : {}),
     runId: result.runId,
     usage: result.record.baseline.usage,

@@ -264,7 +264,13 @@ async function runPassesSerial(
     // 报文载荷生成是一次性模型调用，续写本片已关闭的时间线（ADR-0076）。
     const reportStartedAt = now();
     await withRequestTimelineAppend(built.runDir, () =>
-      notifyShardFindings(context.onShardFindings, built.label, pass.presentationFindings, built.files),
+      notifyShardFindings(
+        context.onShardFindings,
+        built.label,
+        pass.presentationFindings,
+        built.files,
+        pass.skillByMergeKey,
+      ),
     );
     const callbackMs = Math.max(0, now() - reportStartedAt);
     const hasNext = index < descriptors.length - 1;
@@ -398,6 +404,7 @@ async function runPassesConcurrent(
                 built.label,
                 pass.presentationFindings,
                 built.files,
+                pass.skillByMergeKey,
               ),
             );
             return Math.max(0, now() - reportStartedAt);
@@ -488,12 +495,13 @@ async function notifyShardFindings(
   label: { readonly index: number; readonly total: number },
   findings: readonly Finding[],
   files: readonly string[],
+  skillByMergeKey: ReadonlyMap<string, string>,
 ): Promise<void> {
   if (hook === undefined) {
     return;
   }
   try {
-    await hook(label, findings, files);
+    await hook(label, findings, files, skillByMergeKey);
   } catch {
     // 旁路（ADR-0045 决策 3）：hook 自身负责 stderr 可见性；这里只保证不外溢
   }

@@ -581,6 +581,47 @@ function oneFindingCorpusForReport(): FakeReply[] {
 }
 
 /**
+ * 规则 Skill 产出一条带 tips 的候选（ADR-0133 进程面）：主候选为空，skill
+ * 会话产出 README.md:1 的一条意见，Phase 6 只裁定这一条。
+ */
+function skillFindingCorpusForReport(): FakeReply[] {
+  const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
+  const candidate = {
+    id: "RULE-CHECK@general-code-review@README.md:1",
+    severity: "P2",
+    category: "可靠性",
+    file: "README.md",
+    line: 1,
+    title: "哨兵 skill 意见",
+    description: "skill 会话产出的哨兵意见。",
+    evidence: ["README.md:1"],
+    rule: "sample-rule",
+    confidence: 0.5,
+    tips: {
+      review: "[缺陷类型] 哨兵 skill 意见。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
+  };
+  return [
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    // skill 会话
+    { text: JSON.stringify({ candidates: [candidate] }), usage: ZERO },
+    {
+      text: JSON.stringify({
+        verdicts: [{ id: candidate.id, pass: true, reason: "stub verdict: evidence holds" }],
+        complete: true,
+      }),
+      usage: ZERO,
+    },
+  ];
+}
+
+/**
  * 零意见语料：一轮跑完候选为空、phase-6 complete:true。零意见不生成报文、
  * 总结也用固定文案 ⇒ 之后没有任何一次性模型调用。
  */
@@ -2804,6 +2845,66 @@ test(
       expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0.3, droppedTips: 0 });
       expect(record.baseline.audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
 
+      expectNoKeyLeak([
+        { label: "stdout", text: run.stdout },
+        { label: "stderr", text: run.stderr },
+      ]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0133：规则 Skill 产出的意见在 mrReviewResult 带 skillName（传入路径最后一层）",
+  async () => {
+    const stub = await startLoopbackStub([
+      ...skillFindingCorpusForReport(),
+      { text: "summary", usage: ZERO_USAGE_REPLY },
+    ]);
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const skillDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          writeMr(goldenFixture("vul4j-1.diff")),
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--rule-skill",
+          skillDir,
+          "--strict-rule-skill",
+        ],
+        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url },
+      );
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const readme = business.find(
+        (call) => call.name === "mrReviewResult" && call.args.filePath === "README.md",
+      );
+      expect(readme).toBeDefined();
+      const tips = readme?.args.reviewTips as
+        | { readonly skillName?: string; readonly ruleId?: string }[]
+        | undefined;
+      expect(tips).toHaveLength(1);
+      // 显示名 = 传入 skill 目录 `.../general-code-review` 的最后一段
+      expect(tips?.[0]?.skillName).toBe("general-code-review");
+      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      // 主路径没有来源表的文件仍是空包，不带 skillName
+      for (const call of business.filter(
+        (item) => item.name === "mrReviewResult" && item.args.filePath !== "README.md",
+      )) {
+        expect(call.args.reviewTips).toEqual([]);
+      }
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },

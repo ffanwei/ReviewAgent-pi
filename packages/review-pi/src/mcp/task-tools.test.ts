@@ -139,4 +139,21 @@ describe("agentReviewTipFromUnknown", () => {
     expect(agentReviewTipFromUnknown({ ...validTip(), lineNum: "4.5" }).problem).toBeTruthy();
     expect(agentReviewTipFromUnknown({ ...validTip(), ruleId: 42 }).problem).toBeTruthy();
   });
+
+  test("可选 skillName（ADR-0133）：合法保留并 trim；空串 / 缺席省略；非法类型 / 换行拒", () => {
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), skillName: " general-code-review " }).tip
+        ?.skillName,
+    ).toBe("general-code-review");
+    expect(agentReviewTipFromUnknown({ ...validTip(), skillName: "" }).tip).not.toHaveProperty(
+      "skillName",
+    );
+    expect(agentReviewTipFromUnknown(validTip()).tip).not.toHaveProperty("skillName");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), skillName: 42 }).problem,
+    ).toContain("skillName must be a string");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), skillName: "a\nb" }).problem,
+    ).toContain("single line");
+  });
 });

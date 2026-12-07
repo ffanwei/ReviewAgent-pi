@@ -26,6 +26,8 @@ export async function reportShardFindings(input: {
   readonly findings: readonly Finding[];
   /** 该片 diff 触碰的文件（repo 相对路径）：没有意见的文件也要按文件上报 */
   readonly files: readonly string[];
+  /** 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名 */
+  readonly skillByMergeKey?: ReadonlyMap<string, string>;
   readonly taskId: string;
   readonly repoPath: string;
   readonly reporter: McpReporter;
@@ -103,6 +105,9 @@ export async function reportShardFindings(input: {
     const outcome = buildShardReport({
       findings: keptFindings,
       codeByFinding,
+      ...(input.skillByMergeKey !== undefined
+        ? { skillByMergeKey: input.skillByMergeKey }
+        : {}),
     });
     if (outcome.kind === "failed") {
       // 纯组装不会失败；防御分支保持覆盖率兜底语义。

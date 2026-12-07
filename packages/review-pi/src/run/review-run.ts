@@ -190,6 +190,11 @@ export type ReviewShardFindingsHook = (
   label: { readonly index: number; readonly total: number },
   findings: readonly Finding[],
   files: readonly string[],
+  /**
+   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
+   * 上报方据此给 skill 产出的意见带 `skillName`；无 skill 时为空 Map。
+   */
+  skillByMergeKey: ReadonlyMap<string, string>,
 ) => Promise<void>;
 
 export interface ReviewRunResult {
@@ -213,6 +218,11 @@ export interface ReviewRunResult {
    * 无抑制时缺席。
    */
   readonly presentationFindings?: readonly Finding[];
+  /**
+   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一段）。
+   * 键与 `findingMergeKey` 同源，跨分片重编号稳定；无 skill 时为空 Map。
+   */
+  readonly skillByMergeKey?: ReadonlyMap<string, string>;
   /**
    * 收尾摘要用的观测值（**不进审计 / RunRecord 字节**）：
    * Context Ledger 命中次数（重复读取返回 "Already loaded" 引用的次数，
@@ -588,6 +598,7 @@ async function executeSinglePass(
       ...(pass.suppressedFindingKeys.length > 0
         ? { presentationFindings: pass.presentationFindings }
         : {}),
+      skillByMergeKey: pass.skillByMergeKey,
       ledgerHitCount: pass.ledgerHitCount,
       modelCalls: pass.modelCalls,
       usageLedger: context.usageLedger,
@@ -640,6 +651,15 @@ async function aggregateShards(
   const presentationFindings = findings.filter(
     (finding) => !suppressedFindingKeySet.has(findingContentKey(finding)),
   );
+  // 来源表按内容键合片（ADR-0133）：合并后的 id 已重编号，键不受影响。
+  const skillByMergeKey = new Map<string, string>();
+  for (const entry of executed) {
+    for (const [key, display] of entry.pass.skillByMergeKey) {
+      if (!skillByMergeKey.has(key)) {
+        skillByMergeKey.set(key, display);
+      }
+    }
+  }
   // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
   const coverage = mergeCoverageLedgers(executed.map((entry) => entry.pass.coverage));
   // 覆盖缺口补漏（F-01b）：各片补漏审计求和；未启用时整键不写。
@@ -906,6 +926,7 @@ async function aggregateShards(
       transcriptPaths: executed.map((entry) => entry.pass.transcriptPath),
       reviewsPath,
       ...(suppressedFindingKeySet.size > 0 ? { presentationFindings } : {}),
+      ...(skillByMergeKey.size > 0 ? { skillByMergeKey } : {}),
       ledgerHitCount,
       modelCalls,
       usageLedger: context.usageLedger,
