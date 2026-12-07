@@ -21,6 +21,7 @@ import type {
   RunResult,
   ShardAuditRecord,
   ShardTruncationRecord,
+  TimeBudgetAudit,
   TipsFormatAudit,
 } from "../contracts/run.js";
 import {
@@ -51,6 +52,11 @@ import {
 import { findingContentKey } from "../finding/finding-key.js";
 import { mergeShardFindings } from "./findings-merge.js";
 import { mergeCoverageLedgers } from "./coverage-ledger.js";
+import {
+  buildCoverageLedger,
+  closeCoverage,
+  truncatedRangesFromShardRecords,
+} from "./coverage-ledger.js";
 import { mergeCoverageRepairAudits } from "./coverage-repair.js";
 import {
   buildRunContext,
@@ -135,6 +141,8 @@ export interface ReviewRunInput {
   readonly persistRecord?: boolean;
   /** 起始时间戳（测试确定性钩子；缺省当前时间） */
   readonly startedAt?: Date;
+  /** 时钟注入（R-31 时间预算测试；缺省 `Date.now`） */
+  readonly now?: () => number;
   /** 规则 Skill 显式 zip 路径（--rule-skill-zip；单数兼容入口） */
   readonly ruleSkillZip?: string;
   /** 规则 Skill 显式 zip 列表（--rule-skill-zip 可重复；顺序 = 执行顺序） */
@@ -260,6 +268,10 @@ export interface ReviewRunResult {
    */
   readonly coverage?: CoverageLedger;
   /**
+   * 分片时间预算留痕（R-31）：只有发生停派 / 中止时出现；与审计尾键同源。
+   */
+  readonly timeBudget?: TimeBudgetAudit;
+  /**
    * 仓库快照侧别判定（旁路观测，**不进审计 / RunRecord / stdout 字节**）：
    * `head` = `--repo` 停在 diff 改后侧；`base` = 改前侧（`get_file` 会返回
    * 改前内容）；`mixed` / `unknown` 见 `run/repo-side.ts`。CLI 在非 head 侧
@@ -342,7 +354,25 @@ export type ReviewSkip =
       readonly reason: "all-files-deleted";
       readonly message: string;
       readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "budget-exhausted";
+      readonly message: string;
+      readonly files: readonly string[];
+      readonly shards: readonly number[];
+      readonly totalShards: number;
     };
+
+/** 分片全部因时间预算未完成：入口转成 `mrReviewSkip`（数据，不是异常）。 */
+export class TimeBudgetExhaustedError extends Error {
+  readonly skip: ReviewSkip;
+
+  constructor(skip: Extract<ReviewSkip, { reason: "budget-exhausted" }>) {
+    super(skip.message);
+    this.name = "TimeBudgetExhaustedError";
+    this.skip = skip;
+  }
+}
 
 /** 一次入口调用的结果：完成检视，或预期内跳过 */
 export type ReviewRunOutcome =
@@ -565,7 +595,7 @@ async function executeReview(
     const outcome =
       shards === null
         ? await executeSinglePass(context, diff)
-        : await executeShardedPasses(context, shards);
+        : await executeShardedPasses(context, shards, input.now);
     emit({
       kind: "run",
       state: "end",
@@ -576,11 +606,30 @@ async function executeReview(
       truncated: outcome.truncated,
       findings: summarizeFindings(outcome.findings),
       ...(shards !== null
-        ? { shards: { total: shardTotal, ok: shardTotal, failed: 0 } }
+        ? {
+            shards: {
+              total: shardTotal,
+              ok: outcome.result.timeBudget?.completedShards ?? shardTotal,
+              failed: 0,
+            },
+          }
         : {}),
     });
     return outcome.result;
   } catch (error) {
+    if (error instanceof TimeBudgetExhaustedError) {
+      // 零片完成是「预期内跳过」，不是进程失败：进度终点仍记 ok，
+      // 由 runReviewOutcome 转成 mrReviewSkip。
+      emit({
+        kind: "run",
+        state: "end",
+        status: "ok",
+        durationMs: Math.max(0, Date.now() - startedAt.getTime()),
+        findings: { count: 0, bySeverity: { P0: 0, P1: 0, P2: 0, P3: 0 } },
+        ...(shards !== null ? { shards: { total: shardTotal, ok: 0, failed: 0 } } : {}),
+      });
+      throw error;
+    }
     emit({
       kind: "run",
       state: "end",
@@ -600,7 +649,14 @@ export async function runReviewOutcome(input: ReviewRunInput): Promise<ReviewRun
   if (prepared.kind === "skipped") {
     return prepared;
   }
-  return { kind: "reviewed", result: await executeReview(input, prepared) };
+  try {
+    return { kind: "reviewed", result: await executeReview(input, prepared) };
+  } catch (error) {
+    if (error instanceof TimeBudgetExhaustedError) {
+      return { kind: "skipped", skip: error.skip };
+    }
+    throw error;
+  }
 }
 
 function errorFromSkip(skip: ReviewSkip): Error {
@@ -785,21 +841,82 @@ async function executeSinglePass(
  * 分片路径（ADR-0039）：串行跑每片，片间执行上报回调，最后聚合。
  * 目录布局、片标签与 `startedAt` 递进由 `buildPass` 与这里共同保证。
  */
+interface SkippedShard {
+  readonly shard: Shard;
+  readonly reason: "not-started" | "aborted";
+}
+
+interface ShardTimeBudget {
+  readonly dispatchCutoffAt: number;
+  readonly abortAt: number;
+}
+
+function shardTimeBudgetOf(context: ReviewRunContext): ShardTimeBudget {
+  const startedAt = context.startedAt.getTime();
+  const hardAt = startedAt + context.runtime.limits.timeouts.mrHardMs;
+  const abortAt = hardAt - context.runtime.limits.timeouts.mrWrapUpMs;
+  const dispatchCutoffAt = abortAt - context.runtime.limits.split.shardEstimateMs;
+  return { dispatchCutoffAt, abortAt };
+}
+
 async function executeShardedPasses(
   context: ReviewRunContext,
   shards: readonly Shard[],
+  nowInput?: () => number,
 ): Promise<ReviewOutcome> {
   const total = shards.length;
+  const now = nowInput ?? Date.now;
+  const budget = shardTimeBudgetOf(context);
+  const skipped: SkippedShard[] = [];
+  let dispatchStoppedAt: number | undefined;
+  let abortedAt: number | undefined;
   const descriptors = shards.map((shard) => ({ kind: "shard" as const, shard, total }));
   const executed = await runPasses(context, descriptors, {
     concurrency: context.runtime.limits.split.concurrency,
+    now,
+    timeBudget: { ...budget, now },
+    onSkipped: (descriptor, reason) => {
+      if (descriptor.kind !== "shard") {
+        return;
+      }
+      if (reason === "not-started") {
+        dispatchStoppedAt ??= now();
+      } else {
+        abortedAt ??= now();
+      }
+      skipped.push({ shard: descriptor.shard, reason });
+    },
   });
-  return aggregateShards(context, executed);
+  if (executed.length === 0 && skipped.length > 0) {
+    const files = [...new Set(skipped.flatMap((entry) => entry.shard.files))];
+    throw new TimeBudgetExhaustedError({
+      reason: "budget-exhausted",
+      message:
+        `时间预算已耗尽：0/${String(total)} 片完成，` +
+        `${String(skipped.length)} 片未到达（停止派发 ${new Date(budget.dispatchCutoffAt).toISOString()}，` +
+        `中止 ${new Date(budget.abortAt).toISOString()}）。整次跳过，不输出虚假结论。`,
+      files,
+      shards: skipped.map((entry) => entry.shard.index),
+      totalShards: total,
+    });
+  }
+  return aggregateShards(context, executed, skipped, {
+    ...budget,
+    ...(dispatchStoppedAt !== undefined ? { dispatchStoppedAt } : {}),
+    ...(abortedAt !== undefined ? { abortedAt } : {}),
+  });
 }
 
 async function aggregateShards(
   context: ReviewRunContext,
   executed: readonly ExecutedPass[],
+  skipped: readonly SkippedShard[] = [],
+  timeBudget?:
+    | (ShardTimeBudget & {
+        readonly dispatchStoppedAt?: number;
+        readonly abortedAt?: number;
+      })
+    | undefined,
 ): Promise<ReviewOutcome> {
   const findings = mergeShardFindings(executed.map((entry) => entry.pass.findings));
   // 呈现层抑制（genericReview）：内容键跨片合并；reviews_all 仍用全量 findings。
@@ -819,7 +936,22 @@ async function aggregateShards(
     }
   }
   // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
-  const coverage = mergeCoverageLedgers(executed.map((entry) => entry.pass.coverage));
+  // 未到达片按本片 diff 补一份 not-reached(budget)，让覆盖分母完整。
+  const skippedCoverage = skipped.map((entry) =>
+    closeCoverage(
+      buildCoverageLedger(
+        entry.shard.diff,
+        entry.shard.truncated.length > 0
+          ? { truncated: truncatedRangesFromShardRecords(entry.shard.truncated) }
+          : {},
+      ),
+      "budget",
+    ),
+  );
+  const coverage = mergeCoverageLedgers([
+    ...executed.map((entry) => entry.pass.coverage),
+    ...skippedCoverage,
+  ]);
   // 覆盖缺口补漏（F-01b）：各片补漏审计求和；未启用时整键不写。
   const coverageRepair = mergeCoverageRepairAudits(
     executed.flatMap((entry) =>
@@ -915,6 +1047,36 @@ async function aggregateShards(
     }
   }
 
+  if (skipped.length > 0) {
+    truncated = true;
+    if (!truncationReasons.includes("SHARD_NOT_REACHED")) {
+      truncationReasons.push("SHARD_NOT_REACHED");
+    }
+  }
+  const notReachedFiles = [...new Set(skipped.flatMap((entry) => entry.shard.files))];
+  const timeBudgetAudit: TimeBudgetAudit | undefined =
+    timeBudget === undefined || skipped.length === 0
+      ? undefined
+      : {
+          dispatchCutoffAt: new Date(timeBudget.dispatchCutoffAt).toISOString(),
+          abortAt: new Date(timeBudget.abortAt).toISOString(),
+          ...(timeBudget.dispatchStoppedAt !== undefined
+            ? { dispatchStoppedAt: new Date(timeBudget.dispatchStoppedAt).toISOString() }
+            : {}),
+          ...(timeBudget.abortedAt !== undefined
+            ? { abortedAt: new Date(timeBudget.abortedAt).toISOString() }
+            : {}),
+          completedShards: executed.length,
+          totalShards: executed.length + skipped.length,
+          notReachedShards: skipped
+            .filter((entry) => entry.reason === "not-started")
+            .map((entry) => entry.shard.index),
+          abortedShards: skipped
+            .filter((entry) => entry.reason === "aborted")
+            .map((entry) => entry.shard.index),
+          notReachedFiles,
+        };
+
   const finishedAt = executed.at(-1)?.pass.finishedAt ?? new Date();
   const aggRunId = executed[0]?.pass.runId;
   if (aggRunId === undefined) {
@@ -962,6 +1124,22 @@ async function aggregateShards(
       toolCalls: pass.toolCalls,
     };
   });
+  for (const entry of skipped) {
+    shardAudits.push({
+      index: entry.shard.index,
+      files: entry.shard.files.length,
+      chars: entry.shard.chars,
+      filePaths: entry.shard.files,
+      runId: "",
+      status: entry.reason === "aborted" ? "aborted" : "not-reached",
+      complete: false,
+      truncated: true,
+      usage: ZERO_USAGE,
+      rounds: 0,
+      toolCalls: 0,
+    });
+  }
+  shardAudits.sort((left, right) => left.index - right.index);
 
   const tipsFilter = summarizeTipsFilter(findings, context.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(findings, context.tipsSeverityMin);
@@ -979,6 +1157,7 @@ async function aggregateShards(
     ruleSkill: context.ruleSkillAudit,
     shards: shardAudits,
     coverage,
+    ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
     ...(coverageRepair.enabled ? { coverageRepair } : {}),
     ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
@@ -1095,6 +1274,7 @@ async function aggregateShards(
         : {}),
       ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
       coverage,
+      ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
       timings,
     },
     runId: aggRunId,

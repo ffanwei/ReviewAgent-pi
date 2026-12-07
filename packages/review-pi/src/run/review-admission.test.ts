@@ -404,3 +404,91 @@ test("lite auto：21 文件 → 5 片，每片只跑 Phase 5/6，审计带触发
     retried: false,
   });
 });
+
+/** R-31 时间预算：小尺度超时（相对 startedAt），让第二片落在停派线之后。 */
+function timeBudgetRuntime(): ReviewRuntime {
+  const runtime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 5,
+        maxShards: 30,
+        concurrency: 1,
+        shardEstimateMs: 500_000,
+      },
+      timeouts: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
+        mrHardMs: 1_000_000,
+        mrWrapUpMs: 100_000,
+      },
+    },
+  } satisfies ReviewRuntime;
+  return runtime;
+}
+
+test("R-31 部分完成：第一片完成、第二片未派发，保留结果并记覆盖缺口", async () => {
+  const baseMs = Date.parse("2026-12-07T00:00:00.000Z");
+  let advanced = false;
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: filesDiff(6),
+      runtime: timeBudgetRuntime(),
+      startedAt: new Date(baseMs),
+      now: () => (advanced ? baseMs + 400_001 : baseMs),
+      onProgress: (event) => {
+        if (event.kind === "phase" && event.shard?.index === 1) {
+          advanced = true;
+        }
+      },
+      fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    }),
+  );
+
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(outcome.result.record.shards).toHaveLength(1);
+  expect(outcome.result.timeBudget).toMatchObject({
+    completedShards: 1,
+    totalShards: 2,
+    notReachedShards: [2],
+    abortedShards: [],
+    notReachedFiles: ["src/f5.ts"],
+  });
+  const audit = JSON.parse(readFileSync(outcome.result.auditPath, "utf8")) as {
+    shards?: { status: string }[];
+  };
+  expect(audit.shards?.map((shard) => shard.status)).toEqual([
+    "ok",
+    "not-reached",
+  ]);
+  expect(outcome.result.coverage?.counts.notReached).toBeGreaterThan(0);
+});
+
+test("R-31 零片完成：整次转 budget-exhausted 跳过，不产生虚假结论", async () => {
+  const baseMs = Date.parse("2026-12-07T00:00:00.000Z");
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: filesDiff(6),
+      runtime: timeBudgetRuntime(),
+      startedAt: new Date(baseMs),
+      now: () => baseMs + 1_000_000,
+      fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    }),
+  );
+
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("budget-exhausted");
+  if (outcome.skip.reason === "budget-exhausted") {
+    expect(outcome.skip.files).toHaveLength(6);
+    expect(outcome.skip.totalShards).toBe(2);
+  }
+});

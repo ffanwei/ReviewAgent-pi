@@ -215,7 +215,25 @@ export interface RunPassesOptions {
    * 单遍路径即使传 >1 也只会跑 1 片。非法值按 1 处理。
    */
   readonly concurrency?: number;
+  /**
+   * 时间预算（R-31）：到了 `dispatchCutoffAt` 不再派发新片；到了 `abortAt`
+   * 尽力中止在飞片。被跳过 / 中止的片通过 `onSkipped` 留痕，不进入返回值。
+   */
+  readonly timeBudget?: PassTimeBudget;
+  readonly onSkipped?: (descriptor: PassDescriptor, reason: PassSkipReason) => void;
 }
+
+export type PassSkipReason = "not-started" | "aborted";
+
+export interface PassTimeBudget {
+  /** 停止派发新片的时刻（epoch ms） */
+  readonly dispatchCutoffAt: number;
+  /** 尽力中止在飞片的时刻（epoch ms） */
+  readonly abortAt: number;
+  readonly now: () => number;
+}
+
+const ABORTED = Symbol("pass-aborted");
 
 /**
  * 执行一遍或多遍：串行、每遍结束后执行片级回调（含请求时间线续写），
@@ -238,9 +256,9 @@ export async function runPasses(
   const now = options.now ?? Date.now;
   const concurrency = passConcurrency(options.concurrency, descriptors.length);
   if (concurrency === 1) {
-    return runPassesSerial(context, descriptors, runPass, now);
+    return runPassesSerial(context, descriptors, runPass, now, options);
   }
-  return runPassesConcurrent(context, descriptors, runPass, now, concurrency);
+  return runPassesConcurrent(context, descriptors, runPass, now, concurrency, options);
 }
 
 function passConcurrency(value: number | undefined, total: number): number {
@@ -259,13 +277,31 @@ async function runPassesSerial(
   descriptors: readonly PassDescriptor[],
   runPass: (input: ReviewPassInput) => Promise<ReviewPassResult>,
   now: () => number,
+  options: RunPassesOptions,
 ): Promise<readonly ExecutedPass[]> {
   const executed: ExecutedPass[] = [];
   let startedAt = context.startedAt;
   for (const [index, descriptor] of descriptors.entries()) {
+    const budget = options.timeBudget;
+    if (budget !== undefined) {
+      const nowMs = budget.now();
+      if (nowMs >= budget.abortAt || nowMs >= budget.dispatchCutoffAt) {
+        options.onSkipped?.(descriptor, "not-started");
+        continue;
+      }
+    }
     const built = buildPass(context, descriptor, startedAt);
     const observer = observePassEmit(built.input.emit, now);
-    const pass = await runPass({ ...built.input, emit: observer.emit });
+    const passPromise = runPass({ ...built.input, emit: observer.emit });
+    const pass =
+      budget === undefined
+        ? await passPromise
+        : await awaitWithAbort(passPromise, budget.abortAt, budget.now);
+    if (pass === ABORTED) {
+      options.onSkipped?.(descriptor, "aborted");
+      startedAt = new Date(budget === undefined ? now() : budget.now());
+      continue;
+    }
     const observed = observer.finish(pass.finishedAt.getTime());
 
     // 片级上报缝（ADR-0045）：该片 findings 定型、下一片开始前（串行 await）。
@@ -298,19 +334,51 @@ async function runPassesSerial(
   return executed;
 }
 
+/**
+ * 到 abortAt 时返回 ABORTED；底层 pass 仍可能在后台收尾，调用方丢弃其结果。
+ * 先挂一个空 catch，避免超时胜出后底层 rejection 变成 unhandledRejection。
+ */
+async function awaitWithAbort<T>(
+  promise: Promise<T>,
+  abortAt: number,
+  now: () => number,
+): Promise<T | typeof ABORTED> {
+  const remaining = abortAt - now();
+  if (remaining <= 0) {
+    void promise.catch(() => {});
+    return ABORTED;
+  }
+  void promise.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof ABORTED>((resolve) => {
+    timer = setTimeout(() => resolve(ABORTED), remaining);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function runPassesConcurrent(
   context: ReviewRunContext,
   descriptors: readonly PassDescriptor[],
   runPass: (input: ReviewPassInput) => Promise<ReviewPassResult>,
   now: () => number,
   concurrency: number,
+  options: RunPassesOptions,
 ): Promise<readonly ExecutedPass[]> {
   const total = descriptors.length;
   const passes: Array<ReviewPassResult | undefined> = new Array(total);
   const timings: Array<PassTiming | undefined> = new Array(total);
+  const skipped = new Map<number, PassSkipReason>();
   const failures: Array<{ readonly index: number; readonly error: unknown }> = [];
   let nextIndex = 0;
   let failedIndex = Number.POSITIVE_INFINITY;
+  let dispatchStopped = false;
 
   // 片级回调按片序串行：完成顺序可以乱，但对外副作用（平台上报 +
   // 时间线续写）必须与串行一致。回调排队但不阻塞 worker 取下一片。
@@ -376,7 +444,7 @@ async function runPassesConcurrent(
   };
 
   const worker = async (): Promise<void> => {
-    while (failedIndex === Number.POSITIVE_INFINITY) {
+    while (!dispatchStopped && failedIndex === Number.POSITIVE_INFINITY) {
       const index = nextIndex;
       nextIndex += 1;
       if (index >= total || index >= failedIndex) {
@@ -386,14 +454,31 @@ async function runPassesConcurrent(
       if (descriptor === undefined) {
         return;
       }
+      const budget = options.timeBudget;
+      if (budget !== undefined) {
+        const nowMs = budget.now();
+        if (nowMs >= budget.abortAt || nowMs >= budget.dispatchCutoffAt) {
+          dispatchStopped = true;
+          return;
+        }
+      }
       const built = buildPass(context, descriptor, context.startedAt);
       const observer = observePassEmit(built.input.emit, now);
       try {
         // 时间线 sink 是 AsyncLocalStorage 作用域内的单值：并发遍各写各的
         // `request-timeline.jsonl`，不会互相覆盖。
-        const pass = await runWithRequestTimelineScope(() =>
+        const passPromise = runWithRequestTimelineScope(() =>
           runPass({ ...built.input, emit: observer.emit }),
         );
+        const pass =
+          budget === undefined
+            ? await passPromise
+            : await awaitWithAbort(passPromise, budget.abortAt, budget.now);
+        if (pass === ABORTED) {
+          skipped.set(index, "aborted");
+          dispatchStopped = true;
+          return;
+        }
         const observed = observer.finish(pass.finishedAt.getTime());
         passes[index] = pass;
         timings[index] = {
@@ -441,14 +526,32 @@ async function runPassesConcurrent(
   if (callbackError !== undefined) {
     throw callbackError;
   }
-  return descriptors.map((descriptor, index) => {
+  if (options.timeBudget !== undefined) {
+    for (let index = 0; index < total; index += 1) {
+      if (passes[index] === undefined && !skipped.has(index)) {
+        skipped.set(index, "not-started");
+      }
+    }
+    for (const [index, reason] of skipped) {
+      const descriptor = descriptors[index];
+      if (descriptor !== undefined) {
+        options.onSkipped?.(descriptor, reason);
+      }
+    }
+  }
+  const executed: ExecutedPass[] = [];
+  for (let index = 0; index < total; index += 1) {
     const pass = passes[index];
     const timing = timings[index];
     if (pass === undefined || timing === undefined) {
-      throw new Error(`pass ${String(index + 1)} 未产出结果`);
+      continue;
     }
-    return { descriptor, pass, timing };
-  });
+    const descriptor = descriptors[index];
+    if (descriptor !== undefined) {
+      executed.push({ descriptor, pass, timing });
+    }
+  }
+  return executed;
 }
 
 /**

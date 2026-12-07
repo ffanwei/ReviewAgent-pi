@@ -5,7 +5,7 @@ import { calculateCost } from "@earendil-works/pi-ai";
 import type { Finding } from "../contracts/finding.js";
 import type { McpReportStats } from "../contracts/mcp-report.js";
 import type { TaskCallResult } from "../contracts/mcp-task.js";
-import type { ModelFallbackRecord, PhaseRecord } from "../contracts/run.js";
+import type { ModelFallbackRecord, PhaseRecord, TimeBudgetAudit } from "../contracts/run.js";
 import { runDirPath } from "../run/run-record.js";
 import { SESSION_INDEX_VERSION, writeSessionIndex } from "../export/session-index.js";
 import {
@@ -649,10 +649,17 @@ async function publishSummary(
   }
 
   // 模型替换留痕（ADR-0080）：只在真发生降级时追加一行；固定模板总结不追加。
-  const summaryMarkdown =
+  // 分片时间预算（R-31）：有未到达片时，总结固定补一段覆盖说明。
+  const coverageSection = timeBudgetCoverageMarkdown(input.run.timeBudget);
+  const summaryMarkdown = [
+    summaryReport.markdown,
+    coverageSection,
     input.modelFallback === undefined
-      ? summaryReport.markdown
-      : `${summaryReport.markdown}\n\n${modelFallbackMarkdownLine(input.modelFallback)}`;
+      ? undefined
+      : modelFallbackMarkdownLine(input.modelFallback),
+  ]
+    .filter((part): part is string => part !== undefined && part.length > 0)
+    .join("\n\n");
   // 第一段沉降由 facade 拥有（ADR-0086）：正常路径先等，跳过路径不经过这里。
   const outcome = await task.saveSummary(
     { markdownContent: summaryMarkdown },
@@ -761,6 +768,31 @@ function modelFallbackMarkdownLine(record: ModelFallbackRecord): string {
     `> 模型降级说明：请求模型 \`${record.requested}\` 不可用（model not found），` +
     `本次检视实际使用 \`${record.used}\`。`
   );
+}
+
+/**
+ * 时间预算的总结覆盖段（R-31）：只在有未到达片时出现。
+ * 不得把部分完成写成「未发现缺陷」；这里只陈述完成 / 未到达事实。
+ */
+function timeBudgetCoverageMarkdown(budget: TimeBudgetAudit | undefined): string | undefined {
+  if (budget === undefined || budget.notReachedFiles.length === 0) {
+    return undefined;
+  }
+  const aborted =
+    budget.abortedShards.length > 0
+      ? `其中 ${String(budget.abortedShards.length)} 片在飞中止`
+      : "无在飞中止片";
+  return [
+    "### 覆盖",
+    "",
+    `- 完成分片：${String(budget.completedShards)}/${String(budget.totalShards)}；` +
+      `未到达 ${String(budget.notReachedShards.length)} 片（${aborted}）。`,
+    `- 未到达文件 ${String(budget.notReachedFiles.length)} 个：` +
+      `${budget.notReachedFiles.slice(0, 12).join(", ")}${
+        budget.notReachedFiles.length > 12 ? " …" : ""
+      }`,
+    "- 未到达文件按空意见上报；本次结果不代表这些文件没有缺陷。",
+  ].join("\n");
 }
 
 /** 执行目录副本的失败留痕：cwd 可能只读，写/清失败只警告不改退出码 */

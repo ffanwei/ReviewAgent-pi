@@ -204,6 +204,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.explorationCoverage !== undefined
       ? { explorationCoverage: args.audit.explorationCoverage }
       : {}),
+    ...(args.audit.timeBudget !== undefined ? { timeBudget: args.audit.timeBudget } : {}),
     ...(args.audit.shardTruncation !== undefined
       ? { shardTruncation: args.audit.shardTruncation }
       : {}),

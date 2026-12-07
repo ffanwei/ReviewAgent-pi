@@ -240,7 +240,7 @@ export interface ShardAuditRecord {
   readonly filePaths: readonly string[];
   /** 该片首次模型请求时刻派生的 runId */
   readonly runId: string;
-  readonly status: "ok" | "failed";
+  readonly status: "ok" | "failed" | "not-reached" | "aborted";
   /** 六阶段循环是否完整走完 */
   readonly complete: boolean;
   readonly truncated: boolean;
@@ -512,6 +512,23 @@ export interface ExplorationCoverageAudit {
   readonly retried: boolean;
 }
 
+/** 分片时间预算留痕（R-31）。 */
+export interface TimeBudgetAudit {
+  /** 停止派发新片的时刻（ISO-8601） */
+  readonly dispatchCutoffAt: string;
+  /** 尽力中止在飞片的时刻（ISO-8601） */
+  readonly abortAt: string;
+  /** 实际首次因预算停止派发的时刻（未发生省键） */
+  readonly dispatchStoppedAt?: string;
+  /** 实际发生中止的时刻（未发生省键） */
+  readonly abortedAt?: string;
+  readonly completedShards: number;
+  readonly totalShards: number;
+  readonly notReachedShards: readonly number[];
+  readonly abortedShards: readonly number[];
+  readonly notReachedFiles: readonly string[];
+}
+
 export interface RunAudit {
   readonly requests: readonly WireRequest[];
   readonly toolCallLog: readonly ToolCallRecord[];
@@ -524,6 +541,8 @@ export interface RunAudit {
   readonly explorationPlan?: ExplorationPlanAudit;
   /** lite Phase 5 逐文件覆盖：只在 lite 出现 */
   readonly explorationCoverage?: ExplorationCoverageAudit;
+  /** 分片时间预算：只有发生停派 / 中止时出现 */
+  readonly timeBudget?: TimeBudgetAudit;
   readonly rejections: readonly CandidateRejection[];
   readonly cacheBreaks: readonly CacheBreakRecord[];
   readonly truncated: boolean;

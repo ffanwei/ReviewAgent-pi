@@ -525,12 +525,18 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
                 changedFiles:
                   outcome.skip.reason === "no-reviewable-files"
                     ? (diffScale?.files ?? changedFiles.length)
-                    : (outcome.skip.metrics?.files ?? diffScale?.files ?? changedFiles.length),
+                    : "metrics" in outcome.skip
+                      ? (outcome.skip.metrics?.files ?? diffScale?.files ?? changedFiles.length)
+                      : (diffScale?.files ?? changedFiles.length),
                 changedHunks: diffScale?.hunks ?? null,
                 changedLines:
                   outcome.skip.reason === "no-reviewable-files"
                     ? (diffScale?.changedLines ?? null)
-                    : (outcome.skip.metrics?.changedLines ?? diffScale?.changedLines ?? null),
+                    : "metrics" in outcome.skip
+                      ? (outcome.skip.metrics?.changedLines ??
+                        diffScale?.changedLines ??
+                        null)
+                      : (diffScale?.changedLines ?? null),
                 modelCalls: 0,
                 inputTokens: 0,
               },
