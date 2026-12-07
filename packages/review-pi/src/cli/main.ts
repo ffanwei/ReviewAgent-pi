@@ -518,12 +518,19 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         ...(changedFiles.length > 0 ? { files: changedFiles } : {}),
         // ADR-0100：无文件可检视的总结与零意见同模板——变更规模取过滤前
         // diff（变更文件全集口径），预算 / 资源为 0。
-        ...(outcome.skip.reason === "no-reviewable-files"
+        // 大 diff 跳过门（文件数 / 变更行 / 片数 / 纯删除）取过滤后的指标。
+        ...(outcome.skip.reason !== "diff-too-large"
           ? {
               metrics: {
-                changedFiles: diffScale?.files ?? changedFiles.length,
+                changedFiles:
+                  outcome.skip.reason === "no-reviewable-files"
+                    ? (diffScale?.files ?? changedFiles.length)
+                    : (outcome.skip.metrics?.files ?? diffScale?.files ?? changedFiles.length),
                 changedHunks: diffScale?.hunks ?? null,
-                changedLines: diffScale?.changedLines ?? null,
+                changedLines:
+                  outcome.skip.reason === "no-reviewable-files"
+                    ? (diffScale?.changedLines ?? null)
+                    : (outcome.skip.metrics?.changedLines ?? diffScale?.changedLines ?? null),
                 modelCalls: 0,
                 inputTokens: 0,
               },

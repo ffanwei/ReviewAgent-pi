@@ -42,7 +42,7 @@ import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { guardMrBoundary, type MrBoundaryDecision } from "./mr-boundary-guard.js";
-import { measureDiffChangeMetrics } from "../diff/metrics.js";
+import { measureDiffChangeMetrics, type DiffChangeMetrics } from "../diff/metrics.js";
 import { diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
 import {
   detectRepoSnapshotSide,
@@ -60,6 +60,7 @@ import {
 } from "./pass-runner.js";
 import {
   planShards,
+  TooManyShardsError,
   type Shard,
   type ShardPlan,
 } from "./shard-planner.js";
@@ -304,7 +305,7 @@ interface ReviewOutcome {
   readonly findings: readonly Finding[];
 }
 
-/** 预期内的跳过结果（ADR-0075 / ADR-0078）：数据，不是异常 */
+/** 预期内的跳过结果（ADR-0075 / ADR-0078 / 大 diff 方案 §4）：数据，不是异常 */
 export type ReviewSkip =
   | {
       readonly reason: "diff-too-large";
@@ -317,6 +318,30 @@ export type ReviewSkip =
       readonly message: string;
       readonly droppedFiles: number;
       readonly droppedChars: number;
+    }
+  | {
+      readonly reason: "too-many-files";
+      readonly message: string;
+      readonly maxFiles: number;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "too-many-changed-lines";
+      readonly message: string;
+      readonly maxChangedLines: number;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "too-many-shards";
+      readonly message: string;
+      readonly shards: number;
+      readonly maxShards: number;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "all-files-deleted";
+      readonly message: string;
+      readonly metrics: DiffChangeMetrics | null;
     };
 
 /** 一次入口调用的结果：完成检视，或预期内跳过 */
@@ -382,10 +407,75 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     };
   }
   const diff = filtered.diff;
+  // 大 diff 跳过门（方案 §4）：纯删除 → 文件数 → 变更行数 → 片数。
+  // 指标用过滤后的 diff；整文件删除计入 files、不计入 dispatchFiles。
+  const changeMetrics = measureDiffChangeMetrics(diff);
+  if (changeMetrics !== null) {
+    if (changeMetrics.dispatchFiles === 0) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "all-files-deleted",
+          message:
+            `全部 ${String(changeMetrics.files)} 个变更文件均为整文件删除，` +
+            `没有可检视内容（整次跳过，不派发）。`,
+          metrics: changeMetrics,
+        },
+      };
+    }
+    const { maxFiles, maxChangedLines } = runtime.limits.mrSkip;
+    if (maxFiles !== null && changeMetrics.files > maxFiles) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "too-many-files",
+          message:
+            `过滤后有 ${String(changeMetrics.files)} 个变更文件，` +
+            `超过上限 ${String(maxFiles)}（整次跳过，不派发）。`,
+          maxFiles,
+          metrics: changeMetrics,
+        },
+      };
+    }
+    if (
+      maxChangedLines !== null &&
+      changeMetrics.changedLines !== null &&
+      changeMetrics.changedLines > maxChangedLines
+    ) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "too-many-changed-lines",
+          message:
+            `变更行数 ${String(changeMetrics.changedLines)} 超过上限 ` +
+            `${String(maxChangedLines)}（整次跳过，不派发）。`,
+          maxChangedLines,
+          metrics: changeMetrics,
+        },
+      };
+    }
+  }
   // F-02：分片优先于体积门。`split.enabled=true` 且 diff 需要分片时，
-  // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 由 planShards 显式抛错
+  // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 按整次跳过处理
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
-  const shards = planReviewShards(diff, runtime.limits.split);
+  let shards: readonly Shard[] | null;
+  try {
+    shards = planReviewShards(diff, runtime.limits.split, changeMetrics);
+  } catch (error) {
+    if (error instanceof TooManyShardsError) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "too-many-shards",
+          message: error.message,
+          shards: error.shards,
+          maxShards: error.maxShards,
+          metrics: changeMetrics,
+        },
+      };
+    }
+    throw error;
+  }
   if (shards === null) {
     const maxChars = runtime.limits.boundary.maxDiffChars;
     const tooLarge = diffTooLargeError(diff, maxChars);
@@ -494,9 +584,13 @@ export async function runReviewOutcome(input: ReviewRunInput): Promise<ReviewRun
 }
 
 function errorFromSkip(skip: ReviewSkip): Error {
-  return skip.reason === "diff-too-large"
-    ? new MrDiffTooLargeError(skip.diffLength, skip.maxChars)
-    : new NoReviewableFilesError(skip.droppedFiles, skip.droppedChars);
+  if (skip.reason === "diff-too-large") {
+    return new MrDiffTooLargeError(skip.diffLength, skip.maxChars);
+  }
+  if (skip.reason === "no-reviewable-files") {
+    return new NoReviewableFilesError(skip.droppedFiles, skip.droppedChars);
+  }
+  return new Error(skip.message);
 }
 
 /**
@@ -521,15 +615,19 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
 }
 
 /** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更） */
-function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | null {
+function planReviewShards(
+  diff: string,
+  split: SplitLimits,
+  metrics?: DiffChangeMetrics | null,
+): readonly Shard[] | null {
   if (!split.enabled) {
     return null;
   }
   // 触发条件双维度：字符超限，或可派发文件数超过每片上限。
   // 行数不可度量不影响文件维度；整文件删除已由 metrics 从 dispatchFiles 排除。
-  const metrics = measureDiffChangeMetrics(diff);
+  const changeMetrics = metrics === undefined ? measureDiffChangeMetrics(diff) : metrics;
   const tooManyFiles =
-    metrics !== null && metrics.dispatchFiles > split.maxFilesPerShard;
+    changeMetrics !== null && changeMetrics.dispatchFiles > split.maxFilesPerShard;
   if (diff.length <= split.maxShardChars && !tooManyFiles) {
     return null;
   }

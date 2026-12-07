@@ -150,7 +150,7 @@ test("F-02：split 开启时超 maxDiffChars 仍进入分片，不再整条跳�
   expect(outcome.result.record.shards?.length).toBeGreaterThanOrEqual(2);
 });
 
-test("F-02：片数超 maxShards 显式失败，且在模型请求之前", async () => {
+test("F-02：片数超 maxShards 返回 skipped 数据，且在模型请求之前", async () => {
   const runtime: ReviewRuntime = {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
@@ -159,9 +159,16 @@ test("F-02：片数超 maxShards 显式失败，且在模型请求之前", async
       split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: true, maxShardChars: 200, maxShards: 2, contextSummaryChars: 1_000, concurrency: 1 },
     },
   };
-  await expect(
-    runReviewOutcome(baseInput({ diff: largeDiff(3), runtime })),
-  ).rejects.toThrow(/超过上限.*maxShards/);
+  const outcome = await runReviewOutcome(baseInput({ diff: largeDiff(3), runtime }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-shards");
+  if (outcome.skip.reason === "too-many-shards") {
+    expect(outcome.skip.shards).toBe(3);
+    expect(outcome.skip.maxShards).toBe(2);
+  }
 });
 
 test("F-02：文件数超过 maxFilesPerShard 也触发分片（字符未超）", async () => {
@@ -192,6 +199,110 @@ test("F-02：文件数超过 maxFilesPerShard 也触发分片（字符未超）"
   }
   expect(outcome.result.record.shards).toHaveLength(2);
   expect(outcome.result.record.shards?.map((shard) => shard.files)).toEqual([5, 1]);
+});
+
+/** 构造 N 个文件、每文件 linesPerFile 行新增的 diff */
+function filesDiff(fileCount: number, linesPerFile = 1): string {
+  const blocks: string[] = [];
+  for (let file = 0; file < fileCount; file += 1) {
+    const added = Array.from(
+      { length: linesPerFile },
+      (_, index) => `+const value${String(index)} = ${String(index)};`,
+    );
+    blocks.push(
+      [
+        `diff --git a/src/f${String(file)}.ts b/src/f${String(file)}.ts`,
+        `--- a/src/f${String(file)}.ts`,
+        `+++ b/src/f${String(file)}.ts`,
+        `@@ -0,0 +1,${String(linesPerFile)} @@`,
+        ...added,
+      ].join("\n"),
+    );
+  }
+  return blocks.join("\n");
+}
+
+/** 构造纯删除 diff */
+function deletedFilesDiff(fileCount: number): string {
+  const blocks: string[] = [];
+  for (let file = 0; file < fileCount; file += 1) {
+    blocks.push(
+      [
+        `diff --git a/src/d${String(file)}.ts b/src/d${String(file)}.ts`,
+        "deleted file mode 100644",
+        `--- a/src/d${String(file)}.ts`,
+        "+++ /dev/null",
+        "@@ -1,1 +0,0 @@",
+        "-const gone = 1;",
+      ].join("\n"),
+    );
+  }
+  return blocks.join("\n");
+}
+
+test("大 diff 跳过门：51 文件 → too-many-files，不调模型", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(51) }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-files");
+  if (outcome.skip.reason === "too-many-files") {
+    expect(outcome.skip.maxFiles).toBe(50);
+    expect(outcome.skip.metrics?.files).toBe(51);
+  }
+});
+
+test("大 diff 跳过门：6500 变更行 → too-many-changed-lines，不调模型", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(10, 650) }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-changed-lines");
+  if (outcome.skip.reason === "too-many-changed-lines") {
+    expect(outcome.skip.maxChangedLines).toBe(6_000);
+    expect(outcome.skip.metrics?.changedLines).toBe(6_500);
+  }
+});
+
+test("纯删除：all-files-deleted，dispatchFiles = 0", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: deletedFilesDiff(3) }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("all-files-deleted");
+  if (outcome.skip.reason === "all-files-deleted") {
+    expect(outcome.skip.metrics).toMatchObject({ files: 3, dispatchFiles: 0 });
+  }
+});
+
+test("片数超硬上限：too-many-shards，不调模型", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 1,
+        maxShards: 30,
+        maxShardsWarn: 12,
+      },
+    },
+  };
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(31), runtime }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-shards");
+  if (outcome.skip.reason === "too-many-shards") {
+    expect(outcome.skip.shards).toBe(31);
+    expect(outcome.skip.maxShards).toBe(30);
+  }
 });
 
 test("旧入口 runReview：跳过仍抛原错误（兼容契约）", async () => {

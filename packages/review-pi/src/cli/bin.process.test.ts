@@ -4165,6 +4165,59 @@ test(
 );
 
 test(
+  "大 diff 跳过门：51 文件 → 逐文件空 tips + 固定总结 + mrReviewSkip，exit 0",
+  async () => {
+    const stub = await startLoopbackStub(noFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const blocks = Array.from({ length: 51 }, (_, index) => {
+        const path = `src/F${String(index).padStart(2, "0")}.java`;
+        return [
+          `diff --git a/${path} b/${path}`,
+          `--- a/${path}`,
+          `+++ b/${path}`,
+          "@@ -1 +1 @@",
+          "-class C {}",
+          "+class C { int v = 1; }",
+        ].join("\n");
+      });
+      const mrFile = writeMr(blocks.join("\n"));
+
+      const run = await runCliReview(outDir, mrFile, {
+        ...stubEnv(stub.baseUrl),
+        mcpServerUrl: mcp.url,
+      });
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const names = business.map((call) => call.name);
+      expect(names[0]).toBe("startTask");
+      expect(names.at(-2)).toBe("saveReviewSummary");
+      expect(names.at(-1)).toBe("mrReviewSkip");
+      expect(names.filter((name) => name === "mrReviewResult")).toHaveLength(51);
+      expect(business[1]?.args).toEqual({
+        taskId: CLI_TASK_ID,
+        filePath: "src/F00.java",
+        reviewTips: [],
+      });
+      expect(business.at(-2)?.args.markdownContent).toContain("超过上限 50");
+      expect(business.at(-2)?.args.markdownContent).toContain("未检视任何文件");
+      expect(business.some((call) => call.name === "endTask")).toBe(false);
+      expect(stub.requests()).toHaveLength(0);
+
+      const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
+      expect(outcome.skipped).toBe("too-many-files");
+      expect(outcome.findings).toEqual([]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  240_000,
+);
+
+test(
   "ADR-0078：--include 未命中任何变更文件 → 跳过检视：业务工具齐全 + 统一四节总结 + exit 0",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());

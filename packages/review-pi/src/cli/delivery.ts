@@ -211,6 +211,15 @@ export interface SkipDeliveryOutcome {
   readonly stdoutDocument: string;
 }
 
+/** 跳过总结：把具体原因 / 实测值放在固定四节结构之前 */
+function withSkipMessage(markdown: string, message: string): string {
+  const heading = "# 检视总结";
+  if (!markdown.startsWith(heading)) {
+    return `${message}\n\n${markdown}`;
+  }
+  return `${heading}\n\n${message}\n\n${markdown.slice(heading.length).replace(/^\n+/, "")}`;
+}
+
 /**
  * 跳过交付（ADR-0075 / ADR-0078 / ADR-0081 / ADR-0100 / ADR-0119）：超大 diff
  * 用固定文案；无可检视文件与正常零意见共用四节结构化模板。跳过检视时仍按
@@ -240,7 +249,12 @@ export async function deliverSkip(input: SkipDeliveryInput): Promise<SkipDeliver
     const markdownContent =
       input.skip.reason === "diff-too-large"
         ? DIFF_TOO_LARGE_SUMMARY_MARKDOWN
-        : renderZeroFindingSummary(input.metrics, "no-reviewable-files");
+        : input.skip.reason === "no-reviewable-files"
+          ? renderZeroFindingSummary(input.metrics, "no-reviewable-files")
+          : withSkipMessage(
+              renderZeroFindingSummary(input.metrics, "skipped-by-limit"),
+              input.skip.message,
+            );
     const outcome = await task.saveSummary(
       { markdownContent },
       { settleBefore: false },

@@ -55,6 +55,22 @@ export interface ShardPlan {
   readonly chars: number;
 }
 
+/** 片数超过硬上限：调用方按「整次跳过」处理，不退回单遍 */
+export class TooManyShardsError extends Error {
+  readonly shards: number;
+  readonly maxShards: number;
+
+  constructor(shards: number, maxShards: number) {
+    super(
+      `这份 MR 需要 ${String(shards)} 片，超过上限 limits.split.maxShards=` +
+        `${String(maxShards)}；请把 MR 拆成更小的批次分别检视，或调大该上限（成本会同步上升）。`,
+    );
+    this.name = "TooManyShardsError";
+    this.shards = shards;
+    this.maxShards = maxShards;
+  }
+}
+
 const SUMMARY_HEADER = "Other files changed in this MR (not shown in this shard):";
 
 /**
@@ -133,10 +149,7 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
   }
 
   if (shardUnits.length > limits.maxShards) {
-    throw new Error(
-      `这份 MR 需要 ${String(shardUnits.length)} 片，超过上限 limits.split.maxShards=` +
-        `${String(limits.maxShards)}；请把 MR 拆成更小的批次分别检视，或调大该上限（成本会同步上升）。`,
-    );
+    throw new TooManyShardsError(shardUnits.length, limits.maxShards);
   }
 
   const shardOf = new Map<number, number>();
