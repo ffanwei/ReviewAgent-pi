@@ -130,6 +130,8 @@
       "probeModelMs": 120000,            // smoke 模型 / 流式 / thinking 探针单次请求超时。
       "reviewTurnMs": 180000,            // 主检视回合 / 规则 Skill 会话单次请求的建立超时（流开始前的等待）。
       "oneShotMs": 300000,               // 片级报文 / 收尾总结单次请求超时。
+      "mrHardMs": 7200000,               // MR 整体硬截止（2 小时）。
+      "mrWrapUpMs": 600000               // 收尾预留（10 分钟）。
     },
     // LLM 调用重试（ADR-0051）：次数一律是「总尝试次数（含首次）」。
     // 主检视回合 / 规则 Skill 会话走 pi-ai 的流请求重试；总结 / smoke 走本仓统一重试。只有请求建立阶段可重试——流已开始后断开会显式报错，不做整回合重放。
@@ -257,19 +259,67 @@
       "maxDiffLines": 2000,              // 变更行数上限。
       "maxDiffChars": 1000000            // 过滤后 diff 字符数上限（超限直接报错；约 1.6 万–2.9 万变更行）。
     },
+    // 大 MR 整次跳过门：过滤后 files > maxFiles 或 changedLines > maxChangedLines
+    // 任一超限即整次跳过（exit 0、逐文件空 tips、mrReviewSkip）。null = 关闭该维度。
+    // files 含整文件删除；changedLines = added + removed，不含 context / 文件头 / hunk 头。
+    "mrSkip": {
+      "maxFiles": 50,
+      "maxChangedLines": 6000
+    },
     // 大 MR 分片（ADR-0039）：过滤后的 diff 超过一片预算时，按 diff --git 文件块切开
     // 分别检视（绝不切 hunk），最后把各片 findings 合并去重。
     // 单个文件本身超过 maxShardChars 时，只保留文件头 + 前缀若干个完整 hunk（尾部
     // 整 hunk 丢弃并留痕，ADR-0070），不再报错。
     // 注意：maxShardChars 应小于 maxDiffChars，否则体积门先报错、分片永不触发。
-    // 片尺寸按 128K 上下文定（ADR-0071）：单片 12 万字符 ≈ 3.1 万 tokens diff，
-    // 叠加工具往返 + 输出的固定增长 ≈ 4.5 万，峰值 ≈ 8 万（实测口径见 ADR-0071）。
+    // maxFilesPerShard 与每文件工具保底模型对齐：5 文件时 lite 总预算 48、floor 2、cap 6。
+    // 片数 > maxShardsWarn 只告警；> maxShards 在发请求前整次跳过。
     "split": {
       "enabled": true,                   // 是否启用自动分片；false = 超预算仍单遍跑（旧行为，窗口风险自负）。
       "maxShardChars": 120000,           // 单片字符目标（约 1900–3500 变更行；峰值上下文约 8 万 tokens）。
-      "maxShards": 12,                   // 片数上限（成本护栏）；1000000/120000 最坏 9 片，12 片留余量。
+      "maxFilesPerShard": 5,             // 每片最多去重文件数。
+      "maxShards": 30,                   // 片数硬上限；超过整次跳过。
+      "maxShardsWarn": 12,               // 片数告警线；超过只告警，仍继续检视。
       "contextSummaryChars": 8000,       // 每片附带的「其他文件变更摘要」字符上限（不是证据源）。
-      "concurrency": 1                   // 同一次 review 内并行片数（1 = 串行旧行为；1–8）。
+      "concurrency": 2,                  // 同一次 review 内并行片数（1–8）。
+      "shardEstimateMs": 1500000         // 单波分片耗时预估（毫秒）；用于推算停止派发时间。
+    },
+    // lite 模式：跳过 Phase 1–4，只跑 Phase 5/6，固定 1 轮。
+    // auto = dispatchFiles > minFiles 或 changedLines > minChangedLines 时触发；
+    // on = 所有 MR 走 lite；off = 从不。minChangedLines = 0 表示不按行数触发。
+    "lite": {
+      "mode": "auto",
+      "minFiles": 20,
+      "minChangedLines": 0,
+      "maxRounds": 1
+    },
+    // 探索计划：full 用 Phase 3 结构化 neededContext；lite 从 diff 生成确定性计划。
+    // maxPlanItems 是每片计划条目上限。
+    "exploration": {
+      "planMode": "phase3",
+      "maxPlanItems": 6,
+      "litePlanMode": "deterministic"
+    },
+    // 每文件工具预算：total = clamp(base + perFile × files, minCalls, maxCalls)；
+    // floor = min(perFileFloor, floor(total × 0.25 / files))；Phase 6 预留 phase6ReserveRatio。
+    // mode 作用于 lite 分片，modeFull 作用于 full 分片 / 单遍，modeRepo 作用于 repo 组。
+    // 上线顺序 off → shadow → enforce；full 缺省 shadow 先观察。
+    // disabledTools 只接受已实现的 review 工具名。
+    "toolBudget": {
+      "perFileFloor": 2,
+      "perFileCap": 6,
+      "perFileCapFull": 10,
+      "phase6ReserveRatio": 0.2,
+      "externalFileCap": 2,
+      "maxHopDepth": 1,
+      "mode": "enforce",
+      "modeFull": "shadow",
+      "modeRepo": "enforce",
+      "attemptMultiplier": 2,
+      "lite": { "base": 10, "perFile": 8, "minCalls": 20, "maxCalls": 48 },
+      "repo": { "base": 8, "perFile": 8, "minCalls": 16, "maxCalls": 40 },
+      "fullShard": { "base": 24, "perFile": 8, "minCalls": 32, "maxCalls": 64 },
+      "singlePass": { "maxCalls": 100 },
+      "disabledTools": ["review.search_rule", "review.search_history"]
     },
     // 规则包 zip 解压前的审计上限。
     "archive": {

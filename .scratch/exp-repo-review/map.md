@@ -102,6 +102,34 @@
 | R-20 | 通用检视建议类抑制与 git 仓 trackedOnly | 用户反馈建议类意见过多；untracked 临时文件可能被检视 | P1 | DONE | 默认压 P3 + 可维护/可读性/可测试性；规则 Skill 候选豁免；git 仓默认只枚举已跟踪文件；`config init` 可生成 | 2026-11-28 完成：commit `ff33194`；全包 127 files / 1388 passed / 1 skipped；`test:replay` 6/6 | [票](issues/R-20-generic-suggestion-suppression/ticket.md) · [讨论](issues/R-20-generic-suggestion-suppression/discussion.md) |
 | R-21 | 历史意见失效上报（repo 模式） | `fullRepoFilerCurrentTips` v1 恒空数组；平台历史意见无失效闭环 | P0 | DONE | 判定矩阵（规则 + LLM 语义裁决）+ 中文 reason 枚举 + 随组流水线 + sidecar 持久化 + 续跑复用；`config init` 生成两新键；验收见票 | 2026-11-28 完成：commit `7be10d2` / ADR-0122；全包 130 files / 1435 passed / 1 skipped；`test:replay` 6/6；真实模型两跑 + MCP stub 端到端通过（归档 `bench/experiments/2026-11-28-r21-hist-verify/`：重复/已修复×2/文件已删除全命中，裁决 3 次调用 3.1k token）；真实平台 server 联调待平台侧 | [票](issues/R-21-history-tips-invalidation/ticket.md) · [讨论](issues/R-21-history-tips-invalidation/discussion.md) |
 
+## 大 diff / 分片 / lite / 工具预算（2026-12-07 方案）
+
+> 方案：[`docs/design/大diff跳过与分片-lite-工具预算-最终方案.md`](../../docs/design/大diff跳过与分片-lite-工具预算-最终方案.md)（已随 `31d6272` 提交）
+> 方案 §13 只给了 9 步文字顺序；下表把它拆成可验收任务。顺序按依赖重排了两处：
+> ① 分片（文件数上限）先于跳过门——`too-many-shards` 需要先有片数；
+> ② 删除识别并入指标层——`dispatchFiles` 同时驱动 lite 触发与分片装箱，不能留到最后。
+
+| ID | 任务 | 对应问题 | 优先级 | 状态 | 验收（摘要） | 证据 / 备注 | 讨论 |
+|---|---|---|---|---|---|---|---|
+| R-22 | 配置面与校验 | 新参数只存在于方案文档，`config init` 不生成 | P0 | DONE | `mrSkip` / `split` 新键 / `timeouts` / `lite` / `exploration` / `toolBudget` 可解析、可初始化、可 show；跨字段校验（`maxShardsWarn ≤ maxShards`、`mrHardMs > mrWrapUpMs + shardEstimateMs`）报错；默认值同方案 §2 | 2026-12-07 完成：`config-limits.ts` 类型/默认值/解析/跨字段校验；模板与 `PiAgent.example.jsonc` 同源；`config init/show` 进程用例；全包 137 files / 1542 passed / 1 skipped，typecheck + build 通过 | [票](issues/R-22-config-surface/ticket.md) · — |
+| R-23 | 变更指标与删除识别 | 跳过门 / lite / 分片都需要 `files` / `dispatchFiles` / `changedLines` | P0 | TODO | 指标含 files、dispatchFiles、addedLines、removedLines、changedLines；整文件删除可判定，计入 `files`、不计入 `dispatchFiles`；context / 文件头 / hunk 头不计；不可度量返回 null | 依赖 R-22；复用 `measureDiffBoundary` | — |
+| R-24 | 按文件数分片与片数护栏 | `planShards` 目前只有字符上限 | P0 | TODO | `maxFilesPerShard=5` 参与装箱；50 文件 → 10 片；同文件多块不拆；>12 告警、>30 预检报错；`split.enabled=false` 老路径逐字节不变 | 依赖 R-23（按 dispatchFiles 装箱） | — |
+| R-25 | 跳过门与跳过上报 | 大 diff 现在只标注 `domainWarning`，不跳过 | P0 | TODO | 过滤后空 / >50 文件 / >6000 变更行 / >30 片 / 纯删除 → 跳过；exit 0；逐文件空 tips；终态 `mrReviewSkip`；审计记录原因与指标 | 依赖 R-23、R-24；纯删除优先于体积门 | — |
+| R-26 | lite 阶段档 | 文件多时跑满六阶段成本高、易超时 | P0 | TODO | `dispatchFiles > 20`（或 `mode=on`）触发；只跑 Phase 5/6；固定 1 轮；`phaseLog` 只有 5/6；审计 `lite` / `skippedPhases`；续轮回到 Phase 5 | 依赖 R-25（判定口径） | — |
+| R-27 | 工具预算引擎 | 片级总量无每文件保底，后置文件饥饿 | P0 | TODO | total/floor/cap/phase6/sharedPool 公式；shardFile/externalFile/shared/callChain 分类准入；拒绝不扣 executed；attemptCap；`shadow` 只审计；单测覆盖方案 §12.6 | 依赖 R-22；纯函数，可与 R-24/R-25 并行 | — |
+| R-28 | 工具预算接入与告知 | 引擎未接 PR/repo，模型不知道预算 | P0 | TODO | PR 单遍/分片 + repo 组按 profile 派生 total；`externalFileCap` / `maxHopDepth`；Phase 5/6 起始静态预算行、拒绝时动态剩余；审计 `toolBudget` | 依赖 R-27、R-24 | — |
+| R-29 | full 结构化探索计划 | Phase 3 `neededContext` 是自由文本，Phase 4 无法约束 | P1 | TODO | `neededContext` 结构化校验（file/symbol/direction/hop/reason/priority）；Phase 4 计划外拒绝记 `denied.plan`；`mustReserve` 优先；`skippedPlanItems` 留痕 | 依赖 R-28（共用 sharedPool） | — |
+| R-30 | lite 确定性计划与 coverage | lite 无计划，无法确认逐文件覆盖 | P1 | TODO | 从 diff 生成 hunk + 1-hop 计划（≤6 条、按文件轮转）；不额外发请求；Phase 5 输出 `{candidates, explorationCoverage}`；缺失重试一次；审计 `explorationPlan` / `explorationCoverage` | 依赖 R-26、R-28 | — |
+| R-31 | 时间预算与部分完成 | 分片可能撞生产 2 小时超时 | P1 | TODO | 注入时钟：85 分钟停派、110 分钟尽力中止；`not-reached` 文件空 tips；部分完成（无 failed）exit 0 + `endTask`；零完成且全预算截断 → `mrReviewSkip`；failed 保持 exit 1；总结有覆盖段 | 依赖 R-24、R-25 | — |
+| R-32 | ADR / 契约 / 回放 | 方案改动需固化并回归 | P1 | TODO | ADR；设计契约与流程图更新；回放 trace 重录后 `test:replay` 6/6；`config init` 模板双向校验；全包测试与真实 MCP stub e2e | 依赖 R-22–R-31 | — |
+
+**实施批次**
+
+1. **A 准入（R-22–R-25）**：配置 → 指标/删除 → 文件数分片 → 跳过门。零模型即可验收（fake-fetch / 纯函数）。
+2. **B 省成本（R-26–R-28）**：lite 阶段档 → 预算引擎 → 预算接入。先 `shadow` 观测，再切 `enforce`。
+3. **C 上下文（R-29–R-30）**：full 结构化计划 → lite 确定性计划 + coverage；Prompt 与 JSON schema 改动集中在这一批。
+4. **D 收口（R-31–R-32）**：时间预算 → ADR / 契约 / 回放重录 / 真实 e2e。
+
 ## 当前焦点
 
 - [x] **R-SPK**：全仓检视 spike 已完成；验证了分组、合成 diff、Skill 透传与 PR 零修改。
@@ -126,6 +154,7 @@
 - [x] **R-19 回放 trace 维护**：完成；六条 trace 重录，长路径技能缓存根归一化；`test:replay` 6/6。
 - [x] **R-20 建议类抑制 / trackedOnly**：完成；通用检视缺省压建议类候选，规则 Skill 候选豁免；git 仓缺省只枚举已跟踪文件。
 - [x] **R-21 历史意见失效上报**：完成；规则 + LLM 语义裁决 + 随组流水线 + 续跑复用，currentTips 携带中文 reason 清单；ADR-0122。
+- [ ] **R-22–R-32 大 diff / 分片 / lite / 工具预算**：R-22 配置面已完成；下一步 R-23 指标与删除识别。按 A→B→C→D 四批推进。
 - [ ] **R-06b 召回**：暂缓（2026-11-25 决定，本轮不测；后续可能做，建议先合成注入再真实修复回滚）。
 - [ ] **R-06c 冻结评测集**：方案已记录（定义、冻结项、答案来源、三层设计）；2026-11-26 决定先不做。
 - [ ] **R-07 增量扫描**：暂缓（2026-11-25 决定，本轮不做；后续可能做）。
@@ -188,3 +217,4 @@
 - 2026-12-01：五类一次性调用关思考缺省（ADR-0131）跑 108 条并归档 `bench/experiments/2026-12-01-noextra-think-108/`——108/108 ok，3 轮判官平均 **P 36.6 / R 23.1 / B 28.3**；对照 `2026-11-30-thinkingoff-108` 为 40.3/26.7/32.1（B −3.8pp，逐实例 22 升/30 降/56 平）。**该差距不能归因于 thinking**：逐任务日志显示 candidate-repair / reply-repair 各 0 次调用、summary 未调用（MCP off）、history-verdict 只属全仓、coverage-repair 对照臂已关；两臂请求在 thinking 维度完全一致。差异来自同批配置（findingScope off、maxOutputTokens 32768、contextWindow 1M、oneShotMs 300s）与 ADR-0127 通俗化提示词（finding failure_scenario 均长 428→283，判官命中率同向下降）。计费 token 6.26M（+11.1%，缓存命中率 95.2%→93.2%）。结论：108 MR benchmark 无法度量四类关思考的收益/风险；若要归因 −3.8pp，需补同配置对照臂，并单独复核 ADR-0127 通俗化对判官命中率的影响。
 - 2026-12-01：补同配置对照臂 `bench/experiments/2026-12-01-noextra-think-matched-108/`——与 11-30 关思考臂逐键同配置（findingScope on / maxOutputTokens·contextWindow 自动 / oneShotMs 600s）+ 五类 thinking off，同一新构建。3 轮判官平均 **P 41.3 / R 25.0 / B 31.2**（prior 40.3/26.7/32.1，B −0.9pp，CI ±2.8pp，逐实例 18 升/25 降/65 平）。与上午混配置臂（36.6/23.1/28.3）差 +2.9pp，但两臂 wire 等价、finding 文本长度相同（failure_scenario 中位 264 vs 266，prior 401）。**修正前一结论：−3.8pp 不能归因于通俗化提示词，也不能归因于那 5 个配置键（门控/预算/超时/tips 均已实测等价），主因是 108 条单 rep 的生成采样噪声（约 3pp）**；通俗化代价 ≤1pp。后续判 <2pp 效应需多次生成重复，不是多次判官。五类 thinking 仍为不可测量的空操作。
 - 2026-12-01：108 条实验总览定稿，写入 `bench/experiments/README.md` 顶部合并表（9 臂：构建/主变量/P·R·B/生成/命中/误报率/计费 token/vs OCR/每命中/说明）。关键数：matched 41.3/25.0/31.2（5.18M，每命中 33.3k，vs prior B −0.9pp）；noextra 36.6/23.1/28.3（6.26M）；diff-only 44.1/26.8/**33.3**（5.49M，误报率最低 55.9%，本组性价比最高）；关思考 40.3/26.6/32.0（5.64M）；repair-off 42.6/23.8/30.6（4.89M，修正后口径）；OCR 31.6/37.0/34.1（32.89M，每命中 152.3k，3.9× 成本）。结论：五类 think off 在 108 上是空操作；通俗化代价 ≤1pp（CI ±2.8）；单 rep 生成噪声 ~3pp；成本收益只有 coverage-repair 的 −33.3% 可测。
+- 2026-12-07：登记大 diff / 分片 / lite / 工具预算实施清单 R-22–R-32（方案文档已提交）。顺序相对方案 §13 重排：文件数分片前移到跳过门之前（`too-many-shards` 依赖片数），删除识别并入指标层（`dispatchFiles` 驱动 lite 与装箱）；分 A 准入 / B 省成本 / C 上下文 / D 收口四批。

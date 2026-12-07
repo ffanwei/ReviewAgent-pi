@@ -125,6 +125,9 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(text).toContain('"callChainHops": 2');
   expect(text).toContain('"trackedOnly": true');
   expect(text).toContain('"genericReview"');
+  expect(text).toContain('"mrSkip"');
+  expect(text).toContain('"maxFilesPerShard": 5');
+  expect(text).toContain('"toolBudget"');
 
   // 写出来就能读回去：初始态 apiKey 为空 = missing，show 不炸
   const show = await runCli(["config", "show", "--config", filePath, "--json"]);
@@ -138,6 +141,24 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.secret).toEqual({ "reviewer.apiKey": "missing" });
   expect(snapshot.values["model.default"]).toBe("deepseek-v4-flash");
   expect(snapshot.values["limits.repoScan.trackedOnly"]).toBe(true);
+  expect(snapshot.values["limits.mrSkip.maxFiles"]).toBe(50);
+  expect(snapshot.values["limits.split.maxFilesPerShard"]).toBe(5);
+  expect(snapshot.values["limits.split.maxShards"]).toBe(30);
+  expect(snapshot.values["limits.lite.mode"]).toBe("auto");
+  expect(snapshot.values["limits.exploration.maxPlanItems"]).toBe(6);
+  expect(snapshot.values["limits.timeouts.mrHardMs"]).toBe(7_200_000);
+  expect(snapshot.values["limits.toolBudget.perFileFloor"]).toBe(2);
+  expect(snapshot.values["limits.toolBudget.perFileCap"]).toBe(6);
+  expect(snapshot.values["limits.toolBudget.perFileCapFull"]).toBe(10);
+  expect(snapshot.values["limits.toolBudget.mode"]).toBe("enforce");
+  expect(snapshot.values["limits.toolBudget.modeFull"]).toBe("shadow");
+  expect(snapshot.values["limits.toolBudget.modeRepo"]).toBe("enforce");
+  expect(snapshot.values["limits.toolBudget.lite"]).toMatchObject({
+    base: 10,
+    perFile: 8,
+    minCalls: 20,
+    maxCalls: 48,
+  });
   expect(snapshot.values["limits.genericReview.suppress"]).toEqual({
     severities: ["P2", "P3"],
     categories: ["可维护", "可读性", "可测试性"],

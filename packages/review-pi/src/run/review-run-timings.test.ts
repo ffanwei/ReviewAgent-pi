@@ -118,6 +118,7 @@ test("分片：每片 phase 起止有序、片间不重叠、审计窗口与片�
   const runtime = splitRuntime({
     enabled: true,
     maxShardChars: Math.max(BLOCK_A.length, BLOCK_B.length) + 1,
+    concurrency: 1,
   });
 
   const outcome = await runReviewOutcome(

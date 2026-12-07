@@ -2476,7 +2476,7 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
+          limits: { split: { maxShardChars: 10_000, concurrency: 1 }, findingScope: { enabled: false } },
         },
         null,
         2,
@@ -3493,7 +3493,7 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
+          limits: { split: { maxShardChars: 10_000, concurrency: 1 }, findingScope: { enabled: false } },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
             report: { server: "stub", tool: "report_events" },

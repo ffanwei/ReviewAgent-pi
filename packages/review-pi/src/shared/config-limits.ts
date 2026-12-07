@@ -34,6 +34,10 @@ export interface TimeoutLimits {
   readonly probeModelMs: number;
   readonly reviewTurnMs: number;
   readonly oneShotMs: number;
+  /** MR 整体硬截止（毫秒） */
+  readonly mrHardMs: number;
+  /** 收尾预留（毫秒） */
+  readonly mrWrapUpMs: number;
 }
 
 /**
@@ -170,8 +174,12 @@ export interface SplitLimits {
   readonly enabled: boolean;
   /** 单片字符目标（不是硬失败线；单块超过它时按整 hunk 截取，ADR-0070） */
   readonly maxShardChars: number;
-  /** 片数上限（成本护栏）：需要更多片直接报错，由使用方拆 MR */
+  /** 每片最多去重文件数；5 与每文件工具保底模型对齐 */
+  readonly maxFilesPerShard: number;
+  /** 片数上限（成本护栏）：超过直接整次跳过 */
   readonly maxShards: number;
+  /** 片数告警线：超过只告警，仍继续检视 */
+  readonly maxShardsWarn: number;
   /** 每片附带的「其他文件变更摘要」字符上限 */
   readonly contextSummaryChars: number;
   /**
@@ -179,6 +187,99 @@ export interface SplitLimits {
    * 仅在多片路径生效，单遍路径恒为 1。上限 8，避免把进程级并发放大成请求风暴。
    */
   readonly concurrency: number;
+  /** 单波分片的耗时预估（毫秒），用于推算停止派发时间 */
+  readonly shardEstimateMs: number;
+}
+
+/** 大 MR 整次跳过门（大 diff / lite / 工具预算方案 §4） */
+export interface MrSkipLimits {
+  /** files > 本值即跳过；null = 关闭文件数门 */
+  readonly maxFiles: number | null;
+  /** changedLines > 本值即跳过；null = 关闭变更行门 */
+  readonly maxChangedLines: number | null;
+}
+
+/** lite 模式（方案 §6）：off = 从不；auto = 按文件数 / 行数触发；on = 所有 MR */
+export type LiteMode = "off" | "auto" | "on";
+
+export interface LiteLimits {
+  readonly mode: LiteMode;
+  /** dispatchFiles > minFiles 时触发（auto 模式） */
+  readonly minFiles: number;
+  /** changedLines > minChangedLines 时触发；0 = 不按行数触发 */
+  readonly minChangedLines: number;
+  /** lite 固定 1 轮；当前只接受 1 */
+  readonly maxRounds: number;
+}
+
+export type ExplorationPlanMode = "phase3" | "off";
+export type LitePlanMode = "deterministic" | "oneshot" | "off";
+
+/** 探索计划（方案 §7 / §8.6） */
+export interface ExplorationLimits {
+  /** full 模式的计划来源：phase3 = Phase 3 结构化输出；off = 只做预算约束 */
+  readonly planMode: ExplorationPlanMode;
+  /** 每片最多计划条目 */
+  readonly maxPlanItems: number;
+  /** lite 模式计划来源：确定性 diff 计划 / 额外一次小请求 / 关闭 */
+  readonly litePlanMode: LitePlanMode;
+}
+
+export type ToolBudgetMode = "off" | "shadow" | "enforce";
+
+/** 工具预算 profile：total = clamp(base + perFile × files, minCalls, maxCalls) */
+export interface ToolBudgetProfileLimits {
+  readonly base: number;
+  readonly perFile: number;
+  readonly minCalls: number;
+  readonly maxCalls: number;
+}
+
+export interface ToolBudgetSinglePassLimits {
+  readonly maxCalls: number;
+}
+
+/** review 工具名（disabledTools 只接受这些值） */
+export const REVIEW_TOOL_NAMES = [
+  "review.get_diff",
+  "review.get_symbol",
+  "review.get_file",
+  "review.find_references",
+  "review.get_call_chain",
+  "review.search_code",
+  "review.search_rule",
+  "review.search_history",
+] as const;
+export type ReviewToolName = (typeof REVIEW_TOOL_NAMES)[number];
+
+/** 每文件工具保底 / 上限 / 分池（方案 §8） */
+export interface ToolBudgetLimits {
+  /** 每文件至少多少次文件级读取；0 = 关闭保底 */
+  readonly perFileFloor: number;
+  /** lite / repo 单文件上限 */
+  readonly perFileCap: number;
+  /** full 分片 / 单遍单文件上限 */
+  readonly perFileCapFull: number;
+  /** Phase 6 预留比例（0–0.5） */
+  readonly phase6ReserveRatio: number;
+  /** 片外 1-hop 文件读取上限 */
+  readonly externalFileCap: number;
+  /** 允许的最大探索半径；1 = 只做 1-hop */
+  readonly maxHopDepth: 1 | 2;
+  /** lite 分片的拦截模式 */
+  readonly mode: ToolBudgetMode;
+  /** full 分片 / 单遍的拦截模式（建议先 shadow） */
+  readonly modeFull: ToolBudgetMode;
+  /** repo 组的拦截模式 */
+  readonly modeRepo: ToolBudgetMode;
+  /** 尝试上限 = total × attemptMultiplier */
+  readonly attemptMultiplier: number;
+  readonly lite: ToolBudgetProfileLimits;
+  readonly repo: ToolBudgetProfileLimits;
+  readonly fullShard: ToolBudgetProfileLimits;
+  readonly singlePass: ToolBudgetSinglePassLimits;
+  /** 不允许调用的工具名 */
+  readonly disabledTools: readonly ReviewToolName[];
 }
 
 export interface ArchiveLimits {
@@ -363,7 +464,11 @@ export interface Limits {
   readonly genericReview: GenericReviewLimits;
   readonly evidence: EvidenceLimits;
   readonly boundary: BoundaryLimits;
+  readonly mrSkip: MrSkipLimits;
   readonly split: SplitLimits;
+  readonly lite: LiteLimits;
+  readonly exploration: ExplorationLimits;
+  readonly toolBudget: ToolBudgetLimits;
   readonly archive: ArchiveLimits;
   readonly micro: MicroLimits;
   readonly retrieval: RetrievalLimits;
@@ -384,6 +489,8 @@ export const DEFAULT_LIMITS: Limits = {
     probeModelMs: 120_000,
     reviewTurnMs: 180_000,
     oneShotMs: 300_000,
+    mrHardMs: 7_200_000,
+    mrWrapUpMs: 600_000,
   },
   retry: {
     maxAttempts: 3,
@@ -413,7 +520,36 @@ export const DEFAULT_LIMITS: Limits = {
   },
   evidence: { mode: "warn", minMatchChars: 30 },
   boundary: { maxFiles: 10, maxDiffLines: 2_000, maxDiffChars: 1_000_000 },
-  split: { enabled: true, maxShardChars: 120_000, maxShards: 12, contextSummaryChars: 8_000, concurrency: 1 },
+  mrSkip: { maxFiles: 50, maxChangedLines: 6_000 },
+  split: {
+    enabled: true,
+    maxShardChars: 120_000,
+    maxFilesPerShard: 5,
+    maxShards: 30,
+    maxShardsWarn: 12,
+    contextSummaryChars: 8_000,
+    concurrency: 2,
+    shardEstimateMs: 1_500_000,
+  },
+  lite: { mode: "auto", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
+  exploration: { planMode: "phase3", maxPlanItems: 6, litePlanMode: "deterministic" },
+  toolBudget: {
+    perFileFloor: 2,
+    perFileCap: 6,
+    perFileCapFull: 10,
+    phase6ReserveRatio: 0.2,
+    externalFileCap: 2,
+    maxHopDepth: 1,
+    mode: "enforce",
+    modeFull: "shadow",
+    modeRepo: "enforce",
+    attemptMultiplier: 2,
+    lite: { base: 10, perFile: 8, minCalls: 20, maxCalls: 48 },
+    repo: { base: 8, perFile: 8, minCalls: 16, maxCalls: 40 },
+    fullShard: { base: 24, perFile: 8, minCalls: 32, maxCalls: 64 },
+    singlePass: { maxCalls: 100 },
+    disabledTools: ["review.search_rule", "review.search_history"],
+  },
   archive: {
     maxArchiveBytes: 8 * 1024 * 1024,
     maxEntries: 2_000,
@@ -483,7 +619,7 @@ export const DEFAULT_LIMITS: Limits = {
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -494,6 +630,8 @@ const TIMEOUT_KEYS = [
   "probeModelMs",
   "reviewTurnMs",
   "oneShotMs",
+  "mrHardMs",
+  "mrWrapUpMs",
 ] as const;
 const RETRY_KEYS = [
   "maxAttempts",
@@ -516,7 +654,29 @@ const GENERIC_REVIEW_SUPPRESS_KEYS = ["severities", "categories"] as const;
 const BOUNDARY_KEYS = ["maxFiles", "maxDiffLines", "maxDiffChars"] as const;
 const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
-const SPLIT_KEYS = ["enabled", "maxShardChars", "maxShards", "contextSummaryChars", "concurrency"] as const;
+const SPLIT_KEYS = ["enabled", "maxShardChars", "maxFilesPerShard", "maxShards", "maxShardsWarn", "contextSummaryChars", "concurrency", "shardEstimateMs"] as const;
+const MR_SKIP_KEYS = ["maxFiles", "maxChangedLines"] as const;
+const LITE_KEYS = ["mode", "minFiles", "minChangedLines", "maxRounds"] as const;
+const EXPLORATION_KEYS = ["planMode", "maxPlanItems", "litePlanMode"] as const;
+const TOOL_BUDGET_KEYS = [
+  "perFileFloor",
+  "perFileCap",
+  "perFileCapFull",
+  "phase6ReserveRatio",
+  "externalFileCap",
+  "maxHopDepth",
+  "mode",
+  "modeFull",
+  "modeRepo",
+  "attemptMultiplier",
+  "lite",
+  "repo",
+  "fullShard",
+  "singlePass",
+  "disabledTools",
+] as const;
+const TOOL_BUDGET_PROFILE_KEYS = ["base", "perFile", "minCalls", "maxCalls"] as const;
+const TOOL_BUDGET_SINGLE_PASS_KEYS = ["maxCalls"] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
 const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun", "diffOnly"] as const;
 const MICRO_KEYS = [
@@ -600,6 +760,8 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     probeModelMs: intOr(timeoutsObj.probeModelMs, "limits.timeouts.probeModelMs", 10_000, 600_000, DEFAULT_LIMITS.timeouts.probeModelMs),
     reviewTurnMs: intOr(timeoutsObj.reviewTurnMs, "limits.timeouts.reviewTurnMs", 1_000, 3_600_000, DEFAULT_LIMITS.timeouts.reviewTurnMs),
     oneShotMs: intOr(timeoutsObj.oneShotMs, "limits.timeouts.oneShotMs", 1_000, 3_600_000, DEFAULT_LIMITS.timeouts.oneShotMs),
+    mrHardMs: intOr(timeoutsObj.mrHardMs, "limits.timeouts.mrHardMs", 1_000, 86_400_000, DEFAULT_LIMITS.timeouts.mrHardMs),
+    mrWrapUpMs: intOr(timeoutsObj.mrWrapUpMs, "limits.timeouts.mrWrapUpMs", 1_000, 3_600_000, DEFAULT_LIMITS.timeouts.mrWrapUpMs),
   };
 
   const retryObj = optionalObject(limits.retry, "limits.retry", warnings);
@@ -791,8 +953,37 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  const mrSkipObj = optionalObject(limits.mrSkip, "limits.mrSkip", warnings);
+  assertKnownKeys(mrSkipObj, MR_SKIP_KEYS, "limits.mrSkip", warnings);
+  const mrSkip: MrSkipLimits = {
+    maxFiles:
+      mrSkipObj.maxFiles === null
+        ? null
+        : (optionalInt(mrSkipObj.maxFiles, "limits.mrSkip.maxFiles", {
+            min: 1,
+            max: 100_000,
+            nullable: true,
+          }) ?? DEFAULT_LIMITS.mrSkip.maxFiles),
+    maxChangedLines:
+      mrSkipObj.maxChangedLines === null
+        ? null
+        : (optionalInt(mrSkipObj.maxChangedLines, "limits.mrSkip.maxChangedLines", {
+            min: 1,
+            max: 1_000_000,
+            nullable: true,
+          }) ?? DEFAULT_LIMITS.mrSkip.maxChangedLines),
+  };
+
   const splitObj = optionalObject(limits.split, "limits.split", warnings);
   assertKnownKeys(splitObj, SPLIT_KEYS, "limits.split", warnings);
+  const maxShards = intOr(
+    splitObj.maxShards,
+    "limits.split.maxShards",
+    1,
+    64,
+    DEFAULT_LIMITS.split.maxShards,
+  );
+  const maxShardsWarnFallback = Math.min(DEFAULT_LIMITS.split.maxShardsWarn, maxShards);
   const split: SplitLimits = {
     enabled: boolOr(splitObj.enabled, "limits.split.enabled", DEFAULT_LIMITS.split.enabled),
     maxShardChars: intOr(
@@ -802,7 +993,21 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       100_000_000,
       DEFAULT_LIMITS.split.maxShardChars,
     ),
-    maxShards: intOr(splitObj.maxShards, "limits.split.maxShards", 1, 64, DEFAULT_LIMITS.split.maxShards),
+    maxFilesPerShard: intOr(
+      splitObj.maxFilesPerShard,
+      "limits.split.maxFilesPerShard",
+      1,
+      1_000,
+      DEFAULT_LIMITS.split.maxFilesPerShard,
+    ),
+    maxShards,
+    maxShardsWarn: intOr(
+      splitObj.maxShardsWarn,
+      "limits.split.maxShardsWarn",
+      1,
+      maxShards,
+      maxShardsWarnFallback,
+    ),
     contextSummaryChars: intOr(
       splitObj.contextSummaryChars,
       "limits.split.contextSummaryChars",
@@ -817,7 +1022,70 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       8,
       DEFAULT_LIMITS.split.concurrency,
     ),
+    shardEstimateMs: intOr(
+      splitObj.shardEstimateMs,
+      "limits.split.shardEstimateMs",
+      1_000,
+      3_600_000,
+      DEFAULT_LIMITS.split.shardEstimateMs,
+    ),
   };
+
+  const liteObj = optionalObject(limits.lite, "limits.lite", warnings);
+  assertKnownKeys(liteObj, LITE_KEYS, "limits.lite", warnings);
+  const liteMode = liteObj.mode;
+  if (liteMode !== undefined && liteMode !== "off" && liteMode !== "auto" && liteMode !== "on") {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: limits.lite.mode must be "off", "auto" or "on"`);
+  }
+  if (liteObj.maxRounds !== undefined && liteObj.maxRounds !== 1) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: limits.lite.maxRounds must be 1 (fixed for lite)`);
+  }
+  const lite: LiteLimits = {
+    mode: (liteMode as LiteMode | undefined) ?? DEFAULT_LIMITS.lite.mode,
+    minFiles: intOr(liteObj.minFiles, "limits.lite.minFiles", 1, 100_000, DEFAULT_LIMITS.lite.minFiles),
+    minChangedLines: intOr(
+      liteObj.minChangedLines,
+      "limits.lite.minChangedLines",
+      0,
+      1_000_000,
+      DEFAULT_LIMITS.lite.minChangedLines,
+    ),
+    maxRounds: 1,
+  };
+
+  const explorationObj = optionalObject(limits.exploration, "limits.exploration", warnings);
+  assertKnownKeys(explorationObj, EXPLORATION_KEYS, "limits.exploration", warnings);
+  const planMode = explorationObj.planMode;
+  if (planMode !== undefined && planMode !== "phase3" && planMode !== "off") {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: limits.exploration.planMode must be "phase3" or "off"`);
+  }
+  const litePlanMode = explorationObj.litePlanMode;
+  if (
+    litePlanMode !== undefined &&
+    litePlanMode !== "deterministic" &&
+    litePlanMode !== "oneshot" &&
+    litePlanMode !== "off"
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.exploration.litePlanMode must be "deterministic", "oneshot" or "off"`,
+    );
+  }
+  const exploration: ExplorationLimits = {
+    planMode: (planMode as ExplorationPlanMode | undefined) ?? DEFAULT_LIMITS.exploration.planMode,
+    maxPlanItems: intOr(
+      explorationObj.maxPlanItems,
+      "limits.exploration.maxPlanItems",
+      1,
+      50,
+      DEFAULT_LIMITS.exploration.maxPlanItems,
+    ),
+    litePlanMode:
+      (litePlanMode as LitePlanMode | undefined) ?? DEFAULT_LIMITS.exploration.litePlanMode,
+  };
+
+  const toolBudgetObj = optionalObject(limits.toolBudget, "limits.toolBudget", warnings);
+  assertKnownKeys(toolBudgetObj, TOOL_BUDGET_KEYS, "limits.toolBudget", warnings);
+  const toolBudget = parseToolBudget(toolBudgetObj, warnings);
 
   const archiveObj = optionalObject(limits.archive, "limits.archive", warnings);
   assertKnownKeys(archiveObj, ARCHIVE_KEYS, "limits.archive", warnings);
@@ -1067,7 +1335,191 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+  if (
+    timeouts.mrHardMs <=
+    timeouts.mrWrapUpMs + split.shardEstimateMs
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.timeouts.mrHardMs（${String(timeouts.mrHardMs)}）` +
+        `必须大于 limits.timeouts.mrWrapUpMs + limits.split.shardEstimateMs` +
+        `（${String(timeouts.mrWrapUpMs)} + ${String(split.shardEstimateMs)} = ` +
+        `${String(timeouts.mrWrapUpMs + split.shardEstimateMs)}）`,
+    );
+  }
+
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+}
+
+/** 工具预算块（方案 §8）：profile 公式 + 分池比例 + 模式 + 禁用工具 */
+function parseToolBudget(
+  obj: Record<string, unknown>,
+  warnings: string[],
+): ToolBudgetLimits {
+  const maxHopDepth = obj.maxHopDepth;
+  if (maxHopDepth !== undefined && maxHopDepth !== 1 && maxHopDepth !== 2) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: limits.toolBudget.maxHopDepth must be 1 or 2`);
+  }
+  return {
+    perFileFloor: intOr(
+      obj.perFileFloor,
+      "limits.toolBudget.perFileFloor",
+      0,
+      100,
+      DEFAULT_LIMITS.toolBudget.perFileFloor,
+    ),
+    perFileCap: intOr(
+      obj.perFileCap,
+      "limits.toolBudget.perFileCap",
+      1,
+      1_000,
+      DEFAULT_LIMITS.toolBudget.perFileCap,
+    ),
+    perFileCapFull: intOr(
+      obj.perFileCapFull,
+      "limits.toolBudget.perFileCapFull",
+      1,
+      1_000,
+      DEFAULT_LIMITS.toolBudget.perFileCapFull,
+    ),
+    phase6ReserveRatio: numberOr(
+      obj.phase6ReserveRatio,
+      "limits.toolBudget.phase6ReserveRatio",
+      0,
+      0.5,
+      DEFAULT_LIMITS.toolBudget.phase6ReserveRatio,
+    ),
+    externalFileCap: intOr(
+      obj.externalFileCap,
+      "limits.toolBudget.externalFileCap",
+      0,
+      100,
+      DEFAULT_LIMITS.toolBudget.externalFileCap,
+    ),
+    maxHopDepth: (maxHopDepth as 1 | 2 | undefined) ?? DEFAULT_LIMITS.toolBudget.maxHopDepth,
+    mode: toolBudgetModeOr(
+      obj.mode,
+      "limits.toolBudget.mode",
+      DEFAULT_LIMITS.toolBudget.mode,
+    ),
+    modeFull: toolBudgetModeOr(
+      obj.modeFull,
+      "limits.toolBudget.modeFull",
+      DEFAULT_LIMITS.toolBudget.modeFull,
+    ),
+    modeRepo: toolBudgetModeOr(
+      obj.modeRepo,
+      "limits.toolBudget.modeRepo",
+      DEFAULT_LIMITS.toolBudget.modeRepo,
+    ),
+    attemptMultiplier: intOr(
+      obj.attemptMultiplier,
+      "limits.toolBudget.attemptMultiplier",
+      1,
+      100,
+      DEFAULT_LIMITS.toolBudget.attemptMultiplier,
+    ),
+    lite: parseToolBudgetProfile(
+      obj.lite,
+      "limits.toolBudget.lite",
+      DEFAULT_LIMITS.toolBudget.lite,
+      warnings,
+    ),
+    repo: parseToolBudgetProfile(
+      obj.repo,
+      "limits.toolBudget.repo",
+      DEFAULT_LIMITS.toolBudget.repo,
+      warnings,
+    ),
+    fullShard: parseToolBudgetProfile(
+      obj.fullShard,
+      "limits.toolBudget.fullShard",
+      DEFAULT_LIMITS.toolBudget.fullShard,
+      warnings,
+    ),
+    singlePass: parseSinglePassBudget(obj.singlePass, warnings),
+    disabledTools: parseDisabledTools(obj.disabledTools, warnings),
+  };
+}
+
+function toolBudgetModeOr(
+  value: unknown,
+  path: string,
+  fallback: ToolBudgetMode,
+): ToolBudgetMode {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (value === "off" || value === "shadow" || value === "enforce") {
+    return value;
+  }
+  throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must be "off", "shadow" or "enforce"`);
+}
+
+function parseToolBudgetProfile(
+  value: unknown,
+  path: string,
+  fallback: ToolBudgetProfileLimits,
+  warnings: string[],
+): ToolBudgetProfileLimits {
+  const obj = optionalObject(value, path, warnings);
+  assertKnownKeys(obj, TOOL_BUDGET_PROFILE_KEYS, path, warnings);
+  const base = intOr(obj.base, `${path}.base`, 0, 10_000, fallback.base);
+  const perFile = intOr(obj.perFile, `${path}.perFile`, 0, 10_000, fallback.perFile);
+  const minCalls = intOr(obj.minCalls, `${path}.minCalls`, 0, 100_000, fallback.minCalls);
+  const maxCalls = intOr(obj.maxCalls, `${path}.maxCalls`, 0, 100_000, fallback.maxCalls);
+  if (minCalls > maxCalls) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: ${path}.minCalls (${String(minCalls)}) must be <= ${path}.maxCalls (${String(maxCalls)})`,
+    );
+  }
+  return { base, perFile, minCalls, maxCalls };
+}
+
+function parseSinglePassBudget(
+  value: unknown,
+  warnings: string[],
+): ToolBudgetSinglePassLimits {
+  const path = "limits.toolBudget.singlePass";
+  const obj = optionalObject(value, path, warnings);
+  assertKnownKeys(obj, TOOL_BUDGET_SINGLE_PASS_KEYS, path, warnings);
+  return {
+    maxCalls: intOr(
+      obj.maxCalls,
+      `${path}.maxCalls`,
+      1,
+      100_000,
+      DEFAULT_LIMITS.toolBudget.singlePass.maxCalls,
+    ),
+  };
+}
+
+function parseDisabledTools(
+  value: unknown,
+  warnings: string[],
+): readonly ReviewToolName[] {
+  void warnings;
+  if (value === undefined || value === null) {
+    return DEFAULT_LIMITS.toolBudget.disabledTools;
+  }
+  if (!Array.isArray(value)) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.toolBudget.disabledTools must be an array of tool names`,
+    );
+  }
+  const tools: ReviewToolName[] = [];
+  const known = REVIEW_TOOL_NAMES as readonly string[];
+  value.forEach((entry, index) => {
+    if (typeof entry !== "string" || !known.includes(entry)) {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: limits.toolBudget.disabledTools[${String(index)}] must be one of ` +
+          `${REVIEW_TOOL_NAMES.join(", ")} (got ${JSON.stringify(entry)})`,
+      );
+    }
+    if (!tools.includes(entry as ReviewToolName)) {
+      tools.push(entry as ReviewToolName);
+    }
+  });
+  return tools;
 }
 
 /** 历史意见失效检查配置：statuses 枚举校验（INVALIDATED 恒非法）+ 裁决开关 */

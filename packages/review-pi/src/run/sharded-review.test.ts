@@ -288,6 +288,7 @@ test("分片执行：每片输入只含本片 diff + 其他文件摘要，review
     enabled: true,
     maxShardChars: Math.max(BLOCK_A.length, BLOCK_B.length) + 1,
     maxShards: 4,
+    concurrency: 1,
   });
   // 第 1 片：Phase 3 内一次 review.get_diff（+1 请求）
   const shardOne: FakeReply[] = [
@@ -464,6 +465,7 @@ test("第二片失败：退出抛错、不写聚合产物，已完成的片产�
     enabled: true,
     maxShardChars: Math.max(BLOCK_A.length, BLOCK_B.length) + 1,
     maxShards: 4,
+    concurrency: 1,
   });
   // 只够第 1 片（6 请求），第 2 片第一个请求就耗尽脚本 → 抛错
   const script = fakeFetch(sixPhaseNoTool());
@@ -537,6 +539,7 @@ test("分片路径：每片一次、label 带片号、串行 await（上一片�
     enabled: true,
     maxShardChars: Math.max(BLOCK_A.length, BLOCK_B.length) + 1,
     maxShards: 4,
+    concurrency: 1,
   });
   // 第 1 片产 1 条候选（文件 A），第 2 片产 1 条候选（文件 B）
   const script = fakeFetch([

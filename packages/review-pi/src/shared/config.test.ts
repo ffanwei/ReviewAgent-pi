@@ -828,14 +828,17 @@ describe("loadConfig：limits.evidence（F-04 证据接地）", () => {
 });
 
 describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
-  test("缺省值：enabled=true / 120000 / 12 / 8000 / concurrency=1（ADR-0071）", () => {
+  test("缺省值：enabled=true / 120000 / 5 文件 / 30 片 / 12 告警 / 8000 / concurrency=2", () => {
     const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
     expect(config.limits.split).toEqual({
       enabled: true,
       maxShardChars: 120_000,
-      maxShards: 12,
+      maxFilesPerShard: 5,
+      maxShards: 30,
+      maxShardsWarn: 12,
       contextSummaryChars: 8_000,
-      concurrency: 1,
+      concurrency: 2,
+      shardEstimateMs: 1_500_000,
     });
     expect(warnings.join("\n")).not.toContain("limits.split");
   });
@@ -844,16 +847,19 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     const { config } = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxShards":1,"contextSummaryChars":1000,"concurrency":3}}`,
+          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxFilesPerShard":3,"maxShards":4,"maxShardsWarn":3,"contextSummaryChars":1000,"concurrency":3,"shardEstimateMs":600000}}`,
         ),
       ),
     });
     expect(config.limits.split).toEqual({
       enabled: false,
       maxShardChars: 10_000,
-      maxShards: 1,
+      maxFilesPerShard: 3,
+      maxShards: 4,
+      maxShardsWarn: 3,
       contextSummaryChars: 1_000,
       concurrency: 3,
+      shardEstimateMs: 600_000,
     });
     expect(config.overridden).toContain("limits.split.enabled");
     expect(config.overridden).toContain("limits.split.maxShards");
@@ -866,13 +872,24 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     ).toThrow(/limits\.split\.enabled must be true or false/);
   });
 
-  test("数值越界 fail fast（maxShardChars < 10000 / maxShards > 64 / contextSummaryChars < 1000 / concurrency 不在 1–8）", () => {
+  test("数值越界 fail fast（maxShardChars < 10000 / maxShards > 64 / maxShardsWarn > maxShards / maxFilesPerShard / shardEstimateMs / contextSummaryChars / concurrency）", () => {
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShardChars":9999}}`)) }),
     ).toThrow(/limits\.split\.maxShardChars/);
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShards":65}}`)) }),
     ).toThrow(/limits\.split\.maxShards/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShards":10,"maxShardsWarn":11}}`)),
+      }),
+    ).toThrow(/limits\.split\.maxShardsWarn/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxFilesPerShard":0}}`)) }),
+    ).toThrow(/limits\.split\.maxFilesPerShard/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"shardEstimateMs":999}}`)) }),
+    ).toThrow(/limits\.split\.shardEstimateMs/);
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"split":{"contextSummaryChars":999}}`)),
@@ -889,6 +906,126 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     });
     expect(config.limits.split).toEqual(DEFAULT_LIMITS.split);
     expect(warnings.some((line) => line.includes("limits.split.maxShard"))).toBe(true);
+  });
+});
+
+describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
+  test("缺省值：mrSkip / lite / exploration / toolBudget 与方案一致", () => {
+    const { config } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
+    expect(config.limits.mrSkip).toEqual({ maxFiles: 50, maxChangedLines: 6_000 });
+    expect(config.limits.lite).toEqual({
+      mode: "auto",
+      minFiles: 20,
+      minChangedLines: 0,
+      maxRounds: 1,
+    });
+    expect(config.limits.exploration).toEqual({
+      planMode: "phase3",
+      maxPlanItems: 6,
+      litePlanMode: "deterministic",
+    });
+    expect(config.limits.toolBudget).toEqual(DEFAULT_LIMITS.toolBudget);
+    expect(config.limits.timeouts.mrHardMs).toBe(7_200_000);
+    expect(config.limits.timeouts.mrWrapUpMs).toBe(600_000);
+  });
+
+  test("mrSkip 可关闭单个维度；lite / exploration / toolBudget 可覆盖", () => {
+    const { config, warnings } = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{` +
+            `"mrSkip":{"maxFiles":null,"maxChangedLines":1000},` +
+            `"lite":{"mode":"on","minFiles":5,"minChangedLines":100,"maxRounds":1},` +
+            `"exploration":{"planMode":"off","maxPlanItems":3,"litePlanMode":"oneshot"},` +
+            `"toolBudget":{"perFileFloor":1,"perFileCap":4,"perFileCapFull":8,"phase6ReserveRatio":0.1,"externalFileCap":1,"maxHopDepth":2,"mode":"shadow","modeFull":"enforce","modeRepo":"off","attemptMultiplier":3,"lite":{"base":1,"perFile":2,"minCalls":3,"maxCalls":9},"repo":{"base":2,"perFile":3,"minCalls":4,"maxCalls":10},"fullShard":{"base":3,"perFile":4,"minCalls":5,"maxCalls":11},"singlePass":{"maxCalls":88},"disabledTools":["review.get_diff"]}}`,
+        ),
+      ),
+    });
+    expect(config.limits.mrSkip).toEqual({ maxFiles: null, maxChangedLines: 1_000 });
+    expect(config.limits.lite).toEqual({
+      mode: "on",
+      minFiles: 5,
+      minChangedLines: 100,
+      maxRounds: 1,
+    });
+    expect(config.limits.exploration).toEqual({
+      planMode: "off",
+      maxPlanItems: 3,
+      litePlanMode: "oneshot",
+    });
+    expect(config.limits.toolBudget).toMatchObject({
+      perFileFloor: 1,
+      perFileCap: 4,
+      perFileCapFull: 8,
+      phase6ReserveRatio: 0.1,
+      externalFileCap: 1,
+      maxHopDepth: 2,
+      mode: "shadow",
+      modeFull: "enforce",
+      modeRepo: "off",
+      attemptMultiplier: 3,
+      lite: { base: 1, perFile: 2, minCalls: 3, maxCalls: 9 },
+      repo: { base: 2, perFile: 3, minCalls: 4, maxCalls: 10 },
+      fullShard: { base: 3, perFile: 4, minCalls: 5, maxCalls: 11 },
+      singlePass: { maxCalls: 88 },
+      disabledTools: ["review.get_diff"],
+    });
+    expect(warnings.filter((line) => line.includes("limits."))).toEqual([]);
+  });
+
+  test("非法枚举 / 越界 / 跨字段 fail fast", () => {
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"lite":{"mode":"sometimes"}}`)) }),
+    ).toThrow(/limits\.lite\.mode/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"lite":{"maxRounds":2}}`)) }),
+    ).toThrow(/limits\.lite\.maxRounds/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"exploration":{"planMode":"always"}}`)),
+      }),
+    ).toThrow(/limits\.exploration\.planMode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"exploration":{"litePlanMode":"auto"}}`)),
+      }),
+    ).toThrow(/limits\.exploration\.litePlanMode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"maxHopDepth":3}}`)),
+      }),
+    ).toThrow(/limits\.toolBudget\.maxHopDepth/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"mode":"block"}}`)),
+      }),
+    ).toThrow(/limits\.toolBudget\.mode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"phase6ReserveRatio":0.6}}`)),
+      }),
+    ).toThrow(/limits\.toolBudget\.phase6ReserveRatio/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"toolBudget":{"lite":{"minCalls":10,"maxCalls":9}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.toolBudget\.lite\.minCalls/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"toolBudget":{"disabledTools":["review.delete_file"]}}`),
+        ),
+      }),
+    ).toThrow(/limits\.toolBudget\.disabledTools/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"timeouts":{"mrHardMs":2000000,"mrWrapUpMs":600000},"split":{"shardEstimateMs":1500000}}`),
+        ),
+      }),
+    ).toThrow(/mrHardMs/);
   });
 });
 
