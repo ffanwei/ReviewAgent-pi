@@ -277,6 +277,17 @@ describe("loadConfig：失败策略", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxToolCallsPerFile":0}}`)),
       }),
     ).toThrow(/maxToolCallsPerFile/);
+
+    // groupConcurrency：1–16；16 是合法上界，17 拒绝。
+    const maxConcurrency = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"groupConcurrency":16}}`)),
+    }).config;
+    expect(maxConcurrency.limits.repoScan.groupConcurrency).toBe(16);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"groupConcurrency":17}}`)),
+      }),
+    ).toThrow(/repoScan\.groupConcurrency/);
   });
 
   test("limits.languageRules：mr / repo 独立开关，缺省全关", () => {

@@ -892,7 +892,7 @@ function parseRepoSpikeCommand(
     flags.values.get("--group-concurrency"),
     "--group-concurrency",
     1,
-    5,
+    16,
   );
   if (!groupConcurrency.ok) {
     return groupConcurrency;

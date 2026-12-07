@@ -1001,7 +1001,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       repoScanObj.groupConcurrency,
       "limits.repoScan.groupConcurrency",
       1,
-      5,
+      16,
       DEFAULT_LIMITS.repoScan.groupConcurrency,
     ),
     maxTotalTokens: intOr(

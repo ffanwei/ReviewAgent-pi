@@ -195,6 +195,34 @@ test("repo-review：--allow-config-change 与 --resume 组合", () => {
   });
 });
 
+test("repo-review：--group-concurrency 上限 16", () => {
+  expect(
+    parseCliArgs([
+      "repo-review",
+      "--repo",
+      "r",
+      "--taskId",
+      "t",
+      "--group-concurrency",
+      "16",
+    ]),
+  ).toMatchObject({ ok: true, args: { groupConcurrency: 16 } });
+  expect(
+    parseCliArgs([
+      "repo-review",
+      "--repo",
+      "r",
+      "--taskId",
+      "t",
+      "--group-concurrency",
+      "17",
+    ]),
+  ).toEqual({
+    ok: false,
+    message: 'invalid --group-concurrency "17": expected 1..16',
+  });
+});
+
 test("repo-review：--tasks-dir / --taskId / --out 覆盖", () => {
   expect(
     parseCliArgs([
