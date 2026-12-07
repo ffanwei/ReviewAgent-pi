@@ -197,8 +197,23 @@ export async function runRepoSpike(
     if (job === undefined) {
       throw new Error(`repo-review: cannot resume: ${jobPath(outDir)} not found`);
     }
-    validateJob(job, hashes);
-    job = { ...job, maxTotalTokens, status: "running", updatedAt: now().toISOString() };
+    const validation = validateJob(job, hashes, {
+      allowConfigChange: options.allowConfigChange === true,
+    });
+    if (validation.configChanged) {
+      progress(
+        "[repo-review] resume: config/model/rule skills changed; continuing with the new config (done groups keep recorded results)",
+      );
+    }
+    // 放行配置变化后把基线改写成本次配置：否则下一次续跑会再次报同一差异。
+    job = {
+      ...job,
+      configHash: hashes.configHash,
+      maxTotalTokens,
+      status: "running",
+      updatedAt: now().toISOString(),
+      ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
+    };
   } else {
     job = createJob({
       outDir,

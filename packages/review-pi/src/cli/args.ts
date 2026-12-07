@@ -104,15 +104,15 @@ const REPEATABLE_REPO_SPIKE_FLAGS: readonly string[] = [
 ];
 
 /** repo-spike 的无值布尔旗标 */
-const REPO_SPIKE_BOOLEAN_FLAGS = new Set(["--dry-run", "--strict-rule-skill", "--include-tests", "--no-progress", "--resume"]);
+const REPO_SPIKE_BOOLEAN_FLAGS = new Set(["--dry-run", "--strict-rule-skill", "--include-tests", "--no-progress", "--resume", "--allow-config-change"]);
 
 /** 用法文案（stderr 错误路径的同款文案，单一来源） */
 export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <diff-file> | --mr-json <files-json>) --taskId <id> [--issue <text>] [--tasks-dir <dir>] [--model <id>（已废弃，忽略）] [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--include <regex>]... [--exclude <regex>]... [--strict-rule-skill] [--no-progress]
        review-pi smoke [--model <id>] [--config <path>]
        review-pi config <init|show> [--config <path>] [--force] [--from-env <file>] [--json]
        review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]
-       review-pi repo-review --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
-       review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
+       review-pi repo-review --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
+       review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
        review-pi version [--json]
        review-pi --version
   （smoke = 网关冒烟自检，双探针：网关健康 + 模型可达，输出人话诊断）
@@ -287,6 +287,12 @@ export interface RepoSpikeCliArgs {
    */
   readonly groupTimeBudgetMs?: number;
   readonly resume: boolean;
+  /**
+   * `--allow-config-change`：`--resume` 时放行配置变化（模型 / 规则 Skill /
+   * 运行参数），已完成组保留旧结果，剩余组按新配置跑；快照与分组计划仍必须
+   * 一致（ADR-0135）。缺席 = 保持严格校验。
+   */
+  readonly allowConfigChange?: boolean;
   /** `--include-tests` 出现才为 true；缺席 = 用配置 `limits.repoScan.includeTests` */
   readonly includeTests?: boolean;
   readonly dryRun: boolean;
@@ -965,6 +971,7 @@ function parseRepoSpikeCommand(
         ? { groupTimeBudgetMs: groupTimeBudgetMinutes.value * 60_000 }
         : {}),
       resume: stripped.resume,
+      ...(stripped.allowConfigChange ? { allowConfigChange: true } : {}),
       ...(stripped.includeTests ? { includeTests: true } : {}),
       dryRun: stripped.dryRun,
       ...(pathPrefix !== undefined && pathPrefix.trim().length > 0
@@ -995,6 +1002,7 @@ function stripRepoSpikeBooleanFlags(rest: readonly string[]): {
   readonly strict: boolean;
   readonly includeTests: boolean;
   readonly resume: boolean;
+  readonly allowConfigChange: boolean;
   readonly progress?: boolean;
 } | { readonly ok: false; readonly message: string } {
   const counts = new Map<string, number>();
@@ -1018,6 +1026,7 @@ function stripRepoSpikeBooleanFlags(rest: readonly string[]): {
     strict: counts.has("--strict-rule-skill"),
     includeTests: counts.has("--include-tests"),
     resume: counts.has("--resume"),
+    allowConfigChange: counts.has("--allow-config-change"),
     ...(counts.has("--no-progress") ? { progress: false } : {}),
   };
 }

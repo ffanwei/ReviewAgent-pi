@@ -42,6 +42,11 @@ export interface RepoSpikeOptions {
   readonly dryRun: boolean;
   /** 从 `<out>/job.json` 续跑：校验快照 / 配置 / 计划 hash 后跳过已完成组 */
   readonly resume?: boolean;
+  /**
+   * 续跑时放行配置变化（模型 / 规则 Skill / 运行参数，ADR-0135）：已完成组
+   * 保留旧结果，剩余组按本次配置跑；快照与分组计划仍必须一致。
+   */
+  readonly allowConfigChange?: boolean;
   /** 总 token 预算（含缓存）；0 / 缺省 = 不限；达到后停止派发新组 */
   readonly maxTotalTokens?: number;
   /** 单组最多尝试次数（仅临时错误重试；缺省 3） */

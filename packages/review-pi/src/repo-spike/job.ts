@@ -203,22 +203,41 @@ export async function loadJob(outDir: string): Promise<RepoJobManifest | undefin
   }
 }
 
-export function validateJob(job: RepoJobManifest, expected: ExpectedJobHashes): void {
+export interface ValidateJobOptions {
+  /**
+   * `--allow-config-change`（ADR-0135）：configHash 不一致时放行——已完成组
+   * 保留旧结果，剩余组按本次配置跑；快照与分组计划仍必须一致。
+   */
+  readonly allowConfigChange?: boolean;
+}
+
+export interface JobValidationResult {
+  /** true = 记录里的 configHash 与本次配置不同，且已按 allowConfigChange 放行 */
+  readonly configChanged: boolean;
+}
+
+export function validateJob(
+  job: RepoJobManifest,
+  expected: ExpectedJobHashes,
+  options: ValidateJobOptions = {},
+): JobValidationResult {
   const mismatches: string[] = [];
   if (job.snapshotHash !== expected.snapshotHash) {
     mismatches.push("snapshot");
   }
-  if (job.configHash !== expected.configHash) {
-    mismatches.push("config/model/rule skills");
-  }
   if (job.planHash !== expected.planHash) {
     mismatches.push("plan/grouping");
+  }
+  const configChanged = job.configHash !== expected.configHash;
+  if (configChanged && options.allowConfigChange !== true) {
+    mismatches.push("config/model/rule skills");
   }
   if (mismatches.length > 0) {
     throw new Error(
       `repo-review: cannot resume: ${mismatches.join(", ")} changed since the job was recorded; start a new --out directory or remove ${jobPath(job.outDir)}`,
     );
   }
+  return { configChanged };
 }
 
 /** 原子写 job.json：临时文件 + rename；Windows 上 rename 覆盖失败时先删再 rename。 */

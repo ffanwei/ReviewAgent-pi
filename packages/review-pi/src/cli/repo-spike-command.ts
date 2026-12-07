@@ -107,6 +107,7 @@ export async function runRepoSpikeCommand(
     groupAttempts: settings.groupAttempts,
     groupTimeBudgetMs: settings.groupTimeBudgetMs,
     resume: args.resume,
+    allowConfigChange: args.allowConfigChange === true,
     includeTests: settings.includeTests,
     trackedOnly: settings.trackedOnly,
     dryRun: args.dryRun,

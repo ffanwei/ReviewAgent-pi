@@ -178,6 +178,23 @@ test("repo-review：--resume / 总预算 / 组尝试次数 / 组墙钟预算", (
   });
 });
 
+test("repo-review：--allow-config-change 与 --resume 组合", () => {
+  const parsed = parseCliArgs([
+    "repo-review",
+    "--repo",
+    "r",
+    "--taskId",
+    "t",
+    "--resume",
+    "--allow-config-change",
+  ]);
+  expect(parsed).toMatchObject({
+    ok: true,
+    command: "repo-review",
+    args: { resume: true, allowConfigChange: true },
+  });
+});
+
 test("repo-review：--tasks-dir / --taskId / --out 覆盖", () => {
   expect(
     parseCliArgs([

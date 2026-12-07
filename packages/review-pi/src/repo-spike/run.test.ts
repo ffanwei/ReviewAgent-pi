@@ -360,6 +360,64 @@ test("resume：done 组不重新请求，job 完成", async () => {
   expect(second.requests).toHaveLength(0);
 });
 
+test("resume：allowConfigChange 放行模型 / 配置变化，done 组保留旧结果", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+  write(root, "src/b.ts", "export const b = 2;\n");
+
+  const first = fakeFetch([
+    ...sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
+    ...sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
+  ]);
+  const depsA = {
+    apiKey: "test-key",
+    baseUrl: "http://a.invalid",
+    modelId: "model-a",
+    fetch: first.fetch,
+    now: () => new Date("2026-11-24T00:00:00.000Z"),
+  };
+  expect(await runRepoSpike(options(root, out), depsA)).toBe(0);
+  const before = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    configHash: string;
+  };
+
+  const depsB = {
+    apiKey: "test-key",
+    baseUrl: "http://b.invalid",
+    modelId: "model-b",
+    now: () => new Date("2026-11-24T01:00:00.000Z"),
+  };
+  // 没有开关 = 仍按旧口径拒绝
+  await expect(
+    runRepoSpike(options(root, out, { resume: true }), {
+      ...depsB,
+      fetch: fakeFetch([]).fetch,
+    }),
+  ).rejects.toThrow(/config\/model\/rule skills/);
+
+  const second = fakeFetch([]);
+  const code = await runRepoSpike(
+    options(root, out, { resume: true, allowConfigChange: true }),
+    { ...depsB, fetch: second.fetch },
+  );
+  expect(code).toBe(0);
+  expect(second.requests).toHaveLength(0);
+  const after = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    configHash: string;
+  };
+  expect(after.configHash).not.toBe(before.configHash);
+
+  // 基线已改写成本次配置：后续不带开关也能续跑
+  const third = fakeFetch([]);
+  const again = await runRepoSpike(options(root, out, { resume: true }), {
+    ...depsB,
+    fetch: third.fetch,
+  });
+  expect(again).toBe(0);
+  expect(third.requests).toHaveLength(0);
+});
+
 test("预算：达到 maxTotalTokens 后停止派发，剩余组 not-reached；resume 可继续", async () => {
   const root = tempDir("repo-spike-run-root-");
   const out = tempDir("repo-spike-run-out-");

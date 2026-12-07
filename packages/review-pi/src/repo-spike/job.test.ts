@@ -70,6 +70,46 @@ test("job：写入 / 读取 / hash 校验；快照内容变化被拒绝", async 
   ).toThrow(/cannot resume: snapshot/);
 });
 
+test("job：allowConfigChange 只放行 configHash，快照 / 计划仍拒绝（ADR-0135）", () => {
+  const out = tempDir();
+  const groups = [group([{ path: "a.ts", content: "a" }])];
+  const hashes = {
+    snapshotHash: fingerprintGroups(groups),
+    planHash: fingerprintPlan(groups),
+    configHash: "sha256:config",
+  };
+  const job = createJob({
+    outDir: out,
+    repoPath: "/repo",
+    now: new Date("2026-11-25T00:00:00.000Z"),
+    maxTotalTokens: 0,
+    hashes,
+    groups,
+  });
+
+  expect(validateJob(job, hashes)).toEqual({ configChanged: false });
+  expect(
+    validateJob(job, { ...hashes, configHash: "sha256:changed" }, { allowConfigChange: true }),
+  ).toEqual({ configChanged: true });
+  expect(() =>
+    validateJob(job, { ...hashes, configHash: "sha256:changed" }),
+  ).toThrow(/config\/model\/rule skills/);
+  expect(() =>
+    validateJob(
+      job,
+      { ...hashes, configHash: "sha256:changed", snapshotHash: "sha256:snapshot" },
+      { allowConfigChange: true },
+    ),
+  ).toThrow(/cannot resume: snapshot/);
+  expect(() =>
+    validateJob(
+      job,
+      { ...hashes, configHash: "sha256:changed", planHash: "sha256:plan" },
+      { allowConfigChange: true },
+    ),
+  ).toThrow(/plan\/grouping/);
+});
+
 test("job：plan 指纹忽略内容，snapshot 指纹覆盖内容", () => {
   const one = [group([{ path: "a.ts", content: "a" }])];
   const two = [group([{ path: "a.ts", content: "b" }])];
