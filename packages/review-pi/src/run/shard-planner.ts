@@ -20,6 +20,8 @@ import { splitDiffIntoFileBlocks } from "./mr-input.js";
 export interface ShardLimits {
   /** 单片字符目标；单块超过它时按整 hunk 截取（不报错） */
   readonly maxShardChars: number;
+  /** 每片最多去重文件数；不传 = 不限制（兼容旧调用） */
+  readonly maxFilesPerShard?: number;
   /** 片数上限（成本护栏） */
   readonly maxShards: number;
   /** 「其他文件变更摘要」的字符上限 */
@@ -80,54 +82,100 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
   });
   const packing = prepared.map((entry) => entry.block);
 
-  // 片 = 连续块区间 [start, end)
-  const ranges: Array<{ start: number; end: number }> = [];
-  let start = 0;
-  let chars = 0;
-  let inShard = 0;
-  for (let index = 0; index < packing.length; index += 1) {
-    const block = packing[index] as DiffFileBlock;
-    const withSeparator = inShard === 0 ? block.chars : chars + 1 + block.chars;
-    if (inShard > 0 && withSeparator > limits.maxShardChars) {
-      ranges.push({ start, end: index });
-      start = index;
-      chars = block.chars;
-      inShard = 1;
+  // 装箱单位 = 文件：同一路径的多个 diff 块先并成一个单元，避免被字符边界拆到两片。
+  // 顺序 = diff 首次出现顺序；前置块（path = ""）单独成单元，不占文件数。
+  const units: PackUnit[] = [];
+  const unitByPath = new Map<string, number>();
+  for (let index = 0; index < prepared.length; index += 1) {
+    const block = prepared[index]?.block;
+    if (block === undefined) {
       continue;
     }
-    chars = withSeparator;
-    inShard += 1;
+    if (block.path === "") {
+      units.push({ path: "", blockIndexes: [index], chars: block.chars });
+      continue;
+    }
+    const existing = unitByPath.get(block.path);
+    if (existing === undefined) {
+      unitByPath.set(block.path, units.length);
+      units.push({ path: block.path, blockIndexes: [index], chars: block.chars });
+    } else {
+      const unit = units[existing] as PackUnit;
+      unit.blockIndexes.push(index);
+      unit.chars += 1 + block.chars;
+    }
   }
-  ranges.push({ start, end: packing.length });
 
-  if (ranges.length > limits.maxShards) {
+  const maxFiles = limits.maxFilesPerShard ?? Number.POSITIVE_INFINITY;
+  const shardUnits: number[][] = [];
+  let current: number[] = [];
+  let currentChars = 0;
+  let currentFiles = 0;
+  for (let unitIndex = 0; unitIndex < units.length; unitIndex += 1) {
+    const unit = units[unitIndex] as PackUnit;
+    const filesInUnit = unit.path === "" ? 0 : 1;
+    if (current.length > 0) {
+      const nextChars = currentChars + 1 + unit.chars;
+      const nextFiles = currentFiles + filesInUnit;
+      if (nextChars > limits.maxShardChars || nextFiles > maxFiles) {
+        shardUnits.push(current);
+        current = [];
+        currentChars = 0;
+        currentFiles = 0;
+      }
+    }
+    current.push(unitIndex);
+    currentChars = current.length === 1 ? unit.chars : currentChars + 1 + unit.chars;
+    currentFiles += filesInUnit;
+  }
+  if (current.length > 0) {
+    shardUnits.push(current);
+  }
+
+  if (shardUnits.length > limits.maxShards) {
     throw new Error(
-      `这份 MR 需要 ${String(ranges.length)} 片，超过上限 limits.split.maxShards=` +
+      `这份 MR 需要 ${String(shardUnits.length)} 片，超过上限 limits.split.maxShards=` +
         `${String(limits.maxShards)}；请把 MR 拆成更小的批次分别检视，或调大该上限（成本会同步上升）。`,
     );
   }
 
   const shardOf = new Map<number, number>();
-  ranges.forEach((range, shardIndex) => {
-    for (let index = range.start; index < range.end; index += 1) {
-      shardOf.set(index, shardIndex);
+  shardUnits.forEach((unitIndexes, shardIndex) => {
+    for (const unitIndex of unitIndexes) {
+      for (const blockIndex of (units[unitIndex] as PackUnit).blockIndexes) {
+        shardOf.set(blockIndex, shardIndex);
+      }
     }
   });
 
-  const shards = ranges.map((range, shardIndex): Shard => {
-    const slice = packing.slice(range.start, range.end);
-    const shardDiff = slice.map((block) => block.text).join("\n");
+  const shards = shardUnits.map((unitIndexes, shardIndex): Shard => {
+    const blockIndexes = unitIndexes.flatMap(
+      (unitIndex) => (units[unitIndex] as PackUnit).blockIndexes,
+    );
+    const entries = blockIndexes
+      .map((index) => prepared[index])
+      .filter((entry): entry is PreparedBlock => entry !== undefined);
+    const blocksInShard = entries.map((entry) => entry.block);
+    const shardDiff = blocksInShard.map((block) => block.text).join("\n");
     const truncated: ShardTruncationRecord[] = [];
-    for (let index = range.start; index < range.end; index += 1) {
-      const record = prepared[index]?.truncation;
-      if (record !== undefined) {
-        truncated.push(record);
+    for (const entry of entries) {
+      if (entry.truncation !== undefined) {
+        truncated.push(entry.truncation);
       }
+    }
+    const files: string[] = [];
+    const seen = new Set<string>();
+    for (const block of blocksInShard) {
+      if (block.path === "" || seen.has(block.path)) {
+        continue;
+      }
+      seen.add(block.path);
+      files.push(block.path);
     }
     return {
       index: shardIndex + 1,
       diff: shardDiff,
-      files: slice.map((block) => block.path).filter((path) => path !== ""),
+      files,
       chars: shardDiff.length,
       otherFilesSummary: buildOtherFilesSummary(packing, shardOf, shardIndex, limits.contextSummaryChars),
       truncated,
@@ -140,6 +188,13 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
 interface PreparedBlock {
   readonly block: DiffFileBlock;
   readonly truncation?: ShardTruncationRecord;
+}
+
+/** 装箱单位：同一路径的全部 diff 块；`path = ""` 是前置块，不占文件数 */
+interface PackUnit {
+  readonly path: string;
+  blockIndexes: number[];
+  chars: number;
 }
 
 /**
@@ -333,6 +388,14 @@ function countHunks(text: string): number {
 function assertLimits(limits: ShardLimits): void {
   if (!Number.isInteger(limits.maxShardChars) || limits.maxShardChars <= 0) {
     throw new Error(`limits.split.maxShardChars 必须是正整数，当前 ${String(limits.maxShardChars)}。`);
+  }
+  if (
+    limits.maxFilesPerShard !== undefined &&
+    (!Number.isInteger(limits.maxFilesPerShard) || limits.maxFilesPerShard <= 0)
+  ) {
+    throw new Error(
+      `limits.split.maxFilesPerShard 必须是正整数，当前 ${String(limits.maxFilesPerShard)}。`,
+    );
   }
   if (!Number.isInteger(limits.maxShards) || limits.maxShards <= 0) {
     throw new Error(`limits.split.maxShards 必须是正整数，当前 ${String(limits.maxShards)}。`);

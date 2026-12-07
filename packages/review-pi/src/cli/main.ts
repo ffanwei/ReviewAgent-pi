@@ -435,6 +435,12 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           `review-pi: 分片检视 ${String(event.shards.total)} 片` +
             `（单片上限 ${String(config.limits.split.maxShardChars)} 字符）\n`,
         );
+        if (event.shards.total > config.limits.split.maxShardsWarn) {
+          process.stderr.write(
+            `review-pi: 分片数超过告警线 ${String(config.limits.split.maxShardsWarn)}；` +
+              `继续检视，片数硬上限 ${String(config.limits.split.maxShards)}\n`,
+          );
+        }
       }
       progress?.onEvent(event);
       activeReporter?.sink(event);

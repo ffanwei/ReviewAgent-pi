@@ -164,6 +164,36 @@ test("F-02：片数超 maxShards 显式失败，且在模型请求之前", async
   ).rejects.toThrow(/超过上限.*maxShards/);
 });
 
+test("F-02：文件数超过 maxFilesPerShard 也触发分片（字符未超）", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 5,
+        maxShards: 10,
+        concurrency: 1,
+      },
+    },
+  };
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: largeDiff(6),
+      runtime,
+      fetch: fakeFetch([...sixPhaseNoToolCorpus(), ...sixPhaseNoToolCorpus()]).fetch,
+    }),
+  );
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(outcome.result.record.shards).toHaveLength(2);
+  expect(outcome.result.record.shards?.map((shard) => shard.files)).toEqual([5, 1]);
+});
+
 test("旧入口 runReview：跳过仍抛原错误（兼容契约）", async () => {
   const noFiles = await runReview(baseInput({ diff: FILTERED_DIFF })).catch(
     (error: unknown) => error,

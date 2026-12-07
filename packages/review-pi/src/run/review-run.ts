@@ -42,6 +42,7 @@ import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { guardMrBoundary, type MrBoundaryDecision } from "./mr-boundary-guard.js";
+import { measureDiffChangeMetrics } from "../diff/metrics.js";
 import { diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
 import {
   detectRepoSnapshotSide,
@@ -521,11 +522,20 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
 
 /** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更） */
 function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | null {
-  if (!split.enabled || diff.length <= split.maxShardChars) {
+  if (!split.enabled) {
+    return null;
+  }
+  // 触发条件双维度：字符超限，或可派发文件数超过每片上限。
+  // 行数不可度量不影响文件维度；整文件删除已由 metrics 从 dispatchFiles 排除。
+  const metrics = measureDiffChangeMetrics(diff);
+  const tooManyFiles =
+    metrics !== null && metrics.dispatchFiles > split.maxFilesPerShard;
+  if (diff.length <= split.maxShardChars && !tooManyFiles) {
     return null;
   }
   const plan: ShardPlan = planShards(diff, {
     maxShardChars: split.maxShardChars,
+    maxFilesPerShard: split.maxFilesPerShard,
     maxShards: split.maxShards,
     contextSummaryChars: split.contextSummaryChars,
   });

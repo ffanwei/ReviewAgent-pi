@@ -326,6 +326,8 @@ function runtimeWithoutScope(): ReviewRuntime {
       ...DEFAULT_REVIEW_RUNTIME.limits,
       // 六阶段手写脚本：显式钉 off（默认已切 compact，ADR-0113）。
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+      // 护栏用例只关心边界度量；关分片，避免 11 文件按新规则切片。
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
       findingScope: { enabled: false, contextLines: 10 },
       // 护栏用例只关心边界度量；哨兵候选是 P3，显式关掉通用建议类抑制。
       genericReview: { suppress: { severities: [], categories: [] } },
