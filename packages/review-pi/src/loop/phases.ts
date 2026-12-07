@@ -20,13 +20,17 @@ export const PHASE_INSTRUCTIONS: readonly string[] = [
 只回一个 JSON 对象：{"riskClass": "Low" | "Medium" | "High", "reason": "<中文理由>"}`,
 
   `Phase 3 of 6 - Context Decision.
-判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。
-若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入 neededContext。
-只回一个 JSON 对象：{"neededContext": ["<条目>", ...], "reason": "<中文理由>"}`,
+判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。本阶段只制定计划，不要调用工具。
+把计划写成结构化条目：file 是可选的仓库相对路径，symbol 是可选的简单符号名，direction 取 file|definition|references|callers|callees|search，hop 固定为 1，priority 取 must|should。
+若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入计划；片内 diff 已经提供的 hunk 不重复计划整文件读取。
+只回一个 JSON 对象：{"neededContext":[{"file":"src/Foo.java","symbol":"findUser","direction":"callers","hop":1,"reason":"确认调用方是否传 null","priority":"must"}],"reason":"<中文理由>"}
+最多 6 条；file 与 symbol 至少有一个。若现有上下文已经足够，neededContext 返回空数组。`,
 
   `Phase 4 of 6 - Context Retrieval.
-检索你在上一阶段决定需要的上下文。若工具可用，可以回复工具调用来检索；否则说明当前配置下无法检索更多上下文。
-只回一个 JSON 对象：{"notes": "<现在有哪些上下文可用，或为何无法检索（中文）>"}`,
+严格只执行上一阶段 neededContext 中的查询：计划外工具调用会被拒绝，不会执行。
+优先完成 priority=must 的条目；工具预算不足时先放弃 should。
+若工具可用，直接回复工具调用；计划为空或没有可用工具时，只回 JSON。
+只回一个 JSON 对象：{"notes":"<已获取的上下文，或为何无法检索（中文）>"}`,
 
   `Phase 5 of 6 - Deep Reasoning.
 对变更做深度推理并产出候选意见。只提出你能用具体证据支撑的候选（No Evidence, No Finding）。
@@ -128,10 +132,11 @@ const COMPACT_UNDERSTANDING = `Phase 1 of 6 - Change Understanding.
 只回一个 JSON 对象：{"summary": "<一段中文变更摘要>", "riskClass": "Low" | "Medium" | "High", "reason": "<中文分级理由>"}`;
 
 const COMPACT_CONTEXT_DECISION = `Phase 3 of 6 - Context Decision.
-判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。
-若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入 neededContext。
-若当前会话里的 diff 与已有上下文已经足够评审，neededContext 返回空数组。
-只回一个 JSON 对象：{"neededContext": ["<条目>", ...], "reason": "<中文理由>"}`;
+判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。本阶段只制定计划，不要调用工具。
+把计划写成结构化条目：file 是可选的仓库相对路径，symbol 是可选的简单符号名，direction 取 file|definition|references|callers|callees|search，hop 固定为 1，priority 取 must|should。
+若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入计划；片内 diff 已经提供的 hunk 不重复计划整文件读取。
+只回一个 JSON 对象：{"neededContext":[{"file":"src/Foo.java","symbol":"findUser","direction":"callers","hop":1,"reason":"确认调用方是否传 null","priority":"must"}],"reason":"<中文理由>"}
+最多 6 条；file 与 symbol 至少有一个。若当前会话里的 diff 与已有上下文已经足够评审，neededContext 返回空数组。`;
 
 export function buildStageInstruction(
   index: number,

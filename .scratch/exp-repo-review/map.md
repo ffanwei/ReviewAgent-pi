@@ -118,7 +118,7 @@
 | R-26 | lite 阶段档 | 文件多时跑满六阶段成本高、易超时 | P0 | DONE | `dispatchFiles > 20`（或 `mode=on`）触发；只跑 Phase 5/6；固定 1 轮；`phaseLog` 只有 5/6；审计 `lite` / `skippedPhases`；续轮回到 Phase 5 | 2026-12-07 完成：起始 phase/maxRounds、lite 系统提示与 Phase 5 前缀、audit.lite；单遍 2 请求、auto 21 文件 5 片均有测试；语言规则仍注入；全包 138 files / 1561 passed / 1 skipped | [票](issues/R-26-lite-profile/ticket.md) · — |
 | R-27 | 工具预算引擎 | 片级总量无每文件保底，后置文件饥饿 | P0 | DONE | total/floor/cap/phase6/sharedPool 公式；shardFile/externalFile/shared/callChain 分类准入；拒绝不扣 executed；attemptCap；`shadow` 只审计；单测覆盖方案 §12.6 | 2026-12-07 完成：`loop/tool-budget.ts` 纯函数 + 17 单测；公式 / 保底 / 外部文件 / phase6 / hop / disabled / shadow / attempts / snapshot 全覆盖；typecheck 通过 | [票](issues/R-27-tool-budget-engine/ticket.md) · — |
 | R-28 | 工具预算接入与告知 | 引擎未接 PR/repo，模型不知道预算 | P0 | DONE | PR 单遍/分片 + repo 组按 profile 派生 total；`externalFileCap` / `maxHopDepth`；Phase 5/6 起始静态预算行、拒绝时动态剩余；审计 `toolBudget` | 2026-12-07 完成：`selectToolBudgetProfile` + review-pass 构造/注入 + loop 准入/回写；Phase 5/6 静态预算与拒绝动态剩余；审计 `toolBudget`；全包 140 files / 1584 passed / 1 skipped，typecheck + build 通过。`get_call_chain` 暂无 `hops` 参数，按 1-hop 记账 | [票](issues/R-28-tool-budget-wiring/ticket.md) · — |
-| R-29 | full 结构化探索计划 | Phase 3 `neededContext` 是自由文本，Phase 4 无法约束 | P1 | TODO | `neededContext` 结构化校验（file/symbol/direction/hop/reason/priority）；Phase 4 计划外拒绝记 `denied.plan`；`mustReserve` 优先；`skippedPlanItems` 留痕 | 依赖 R-28（共用 sharedPool） | — |
+| R-29 | full 结构化探索计划 | Phase 3 `neededContext` 是自由文本，Phase 4 无法约束 | P1 | DONE | `neededContext` 结构化校验（file/symbol/direction/hop/reason/priority）；Phase 4 计划外拒绝记 `denied.plan`；`mustReserve` 优先；`skippedPlanItems` 留痕 | 2026-12-07 完成：Phase 3/4 指令与解析、计划匹配与门禁、Phase 4 收口审计；计划内/外与未调用两用例；全包 140 files / 1586 passed / 1 skipped，typecheck + build 通过 | [票](issues/R-29-structured-exploration-plan/ticket.md) · — |
 | R-30 | lite 确定性计划与 coverage | lite 无计划，无法确认逐文件覆盖 | P1 | TODO | 从 diff 生成 hunk + 1-hop 计划（≤6 条、按文件轮转）；不额外发请求；Phase 5 输出 `{candidates, explorationCoverage}`；缺失重试一次；审计 `explorationPlan` / `explorationCoverage` | 依赖 R-26、R-28 | — |
 | R-31 | 时间预算与部分完成 | 分片可能撞生产 2 小时超时 | P1 | TODO | 注入时钟：85 分钟停派、110 分钟尽力中止；`not-reached` 文件空 tips；部分完成（无 failed）exit 0 + `endTask`；零完成且全预算截断 → `mrReviewSkip`；failed 保持 exit 1；总结有覆盖段 | 依赖 R-24、R-25 | — |
 | R-32 | ADR / 契约 / 回放 | 方案改动需固化并回归 | P1 | TODO | ADR；设计契约与流程图更新；回放 trace 重录后 `test:replay` 6/6；`config init` 模板双向校验；全包测试与真实 MCP stub e2e | 依赖 R-22–R-31 | — |
@@ -154,7 +154,7 @@
 - [x] **R-19 回放 trace 维护**：完成；六条 trace 重录，长路径技能缓存根归一化；`test:replay` 6/6。
 - [x] **R-20 建议类抑制 / trackedOnly**：完成；通用检视缺省压建议类候选，规则 Skill 候选豁免；git 仓缺省只枚举已跟踪文件。
 - [x] **R-21 历史意见失效上报**：完成；规则 + LLM 语义裁决 + 随组流水线 + 续跑复用，currentTips 携带中文 reason 清单；ADR-0122。
-- [ ] **R-22–R-32 大 diff / 分片 / lite / 工具预算**：批次 A（R-22–R-25）与 B（R-26–R-28）已完成；下一步 R-29 full 结构化探索计划。按 C→D 推进。
+- [ ] **R-22–R-32 大 diff / 分片 / lite / 工具预算**：批次 A（R-22–R-25）、B（R-26–R-28）与 R-29 已完成；下一步 R-30 lite 确定性计划与 coverage。按 C→D 推进。
 - [ ] **R-06b 召回**：暂缓（2026-11-25 决定，本轮不测；后续可能做，建议先合成注入再真实修复回滚）。
 - [ ] **R-06c 冻结评测集**：方案已记录（定义、冻结项、答案来源、三层设计）；2026-11-26 决定先不做。
 - [ ] **R-07 增量扫描**：暂缓（2026-11-25 决定，本轮不做；后续可能做）。
@@ -222,3 +222,4 @@
 - 2026-12-07：R-26 完成——lite 阶段档，触发后只跑 Phase 5/6、固定 1 轮，系统提示与 Phase 5 消息带 lite 说明，审计 `lite`；全包 138 files / 1561 passed / 1 skipped。
 - 2026-12-07：R-27 完成——`loop/tool-budget.ts` 纯预算引擎：total/floor/reserve/phase6/sharedPool/perFileCap 公式、四类调用准入、shadow/enforce、attemptCap 与审计投影；17 单测通过，`typecheck` 通过。
 - 2026-12-07：R-28 完成——预算接入 PR 单遍/分片与 repo 组：lite/fullShard/singlePass/repo 四档选择，`get_file` 片内/片外分类，Phase 5/6 静态预算与拒绝动态剩余，审计 `toolBudget`；全包 140 files / 1584 passed / 1 skipped，typecheck + build 通过。`get_call_chain` 暂无 `hops` 参数，按 1-hop 记账。
+- 2026-12-07：R-29 完成——Phase 3 结构化 `neededContext`（file/symbol/direction/hop/reason/priority），Phase 4 计划门与计划外拒绝，Phase 4 收口审计 `explorationPlan`（planned/executed/unplanned/mustReserve/mustSkipped/denied.plan/items）；全包 140 files / 1586 passed / 1 skipped，typecheck + build 通过。

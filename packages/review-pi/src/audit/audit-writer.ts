@@ -198,6 +198,9 @@ export function buildAuditFileContent(args: {
     ...(args.audit.shards !== undefined ? { shards: args.audit.shards } : {}),
     ...(args.audit.lite !== undefined ? { lite: args.audit.lite } : {}),
     ...(args.audit.toolBudget !== undefined ? { toolBudget: args.audit.toolBudget } : {}),
+    ...(args.audit.explorationPlan !== undefined
+      ? { explorationPlan: args.audit.explorationPlan }
+      : {}),
     ...(args.audit.shardTruncation !== undefined
       ? { shardTruncation: args.audit.shardTruncation }
       : {}),

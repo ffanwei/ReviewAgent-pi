@@ -9,6 +9,9 @@ import type {
   CandidateNormalizationRecord,
   CandidateRejection,
   CandidateRejectionCounts,
+  ExplorationDirection,
+  ExplorationPlanAudit,
+  ExplorationPlanItemAudit,
   GenericReviewSuppressionRecord,
   PhaseParseFailure,
   PhaseRecord,
@@ -98,6 +101,16 @@ import {
 // 规则 Skill（ADR-0014）：Phase 5 文本回合收尾后、Phase 6 指令注入前，顺序跑
 // 各 skill 的独立检视会话（`knowledge/skill-pass.ts`）。skill 回合不进
 // `phaseLog`（两者并列），候选在候选门之前跨 skill 去重，Phase 6 一次裁定。
+
+/** Phase 3 结构化计划条目（落审计前不带状态）。 */
+interface ExplorationPlanItem {
+  readonly file?: string;
+  readonly symbol?: string;
+  readonly direction: ExplorationDirection;
+  readonly hop: number;
+  readonly reason: string;
+  readonly priority: "must" | "should";
+}
 
 /** 短窗口阶段回复修复注入缝（测试确定性；缺省走 completeOneShot）。 */
 export type PhaseReplyRepairFn = (input: {
@@ -355,6 +368,13 @@ export async function runAgentReviewLoop(
   const compactStages = runtime.limits.loop.stageCompression === "compact";
   // Phase 3 的 neededContext：null = 未解析/不可用 → fail-open，不跳过 Phase 4。
   let phase3NeededContext: readonly string[] | null = null;
+  // 结构化探索计划（R-29）：null = 本阶段没有有效计划 → Phase 4 不设计划门。
+  let phase3Plan: readonly ExplorationPlanItem[] | null = null;
+  let planDeniedCalls = 0;
+  const planExecutions = new Map<number, number>();
+  const planBudgetDenied = new Set<number>();
+  const planDisabledDenied = new Set<number>();
+  let explorationPlanAudit: ExplorationPlanAudit | undefined;
   let phase1RiskClass: string | undefined;
   // DISP 微限（ADR-0025）：进度行只在开进度时有意义；缺省值与历史行为一致
   const progressLimits = {
@@ -442,6 +462,24 @@ export async function runAgentReviewLoop(
 
   const agentTools = buildAgentTools(inputs.toolkit, {
     beforeExecute: (call) => {
+      if (
+        phaseIndex === 3 &&
+        phase3Plan !== null &&
+        runtime.limits.exploration.planMode === "phase3"
+      ) {
+        const planIndex = matchExplorationPlanItem(call, phase3Plan);
+        if (planIndex === undefined) {
+          planDeniedCalls += 1;
+          const text =
+            "Tool call is not in the Phase 3 exploration plan. Use a planned query or proceed with current evidence.";
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: text,
+          });
+          return { kind: "skip", text };
+        }
+      }
       if (inputs.toolBudget !== undefined) {
         const skippedByRetrieval = retrievalSkip(call);
         if (skippedByRetrieval !== undefined) {
@@ -457,6 +495,16 @@ export async function runAgentReviewLoop(
         if (!decision.allowed) {
           phaseSkippedToolCalls += 1;
           appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+          if (phaseIndex === 3 && phase3Plan !== null) {
+            const planIndex = matchExplorationPlanItem(call, phase3Plan);
+            if (planIndex !== undefined) {
+              if (decision.reason === "disabled") {
+                planDisabledDenied.add(planIndex);
+              } else {
+                planBudgetDenied.add(planIndex);
+              }
+            }
+          }
           const text = budgetDeniedText(decision.reason ?? "total", inputs.toolBudget.snapshot());
           toolCallLog.push({
             name: call.name,
@@ -505,6 +553,12 @@ export async function runAgentReviewLoop(
       return { kind: "run" };
     },
     onResult: (call, result) => {
+      if (phaseIndex === 3 && phase3Plan !== null) {
+        const planIndex = matchExplorationPlanItem(call, phase3Plan);
+        if (planIndex !== undefined) {
+          planExecutions.set(planIndex, (planExecutions.get(planIndex) ?? 0) + 1);
+        }
+      }
       if (inputs.toolBudget !== undefined) {
         inputs.toolBudget.record(toBudgetCall(call, phaseIndex + 1, inputs.toolBudget));
       }
@@ -631,6 +685,9 @@ export async function runAgentReviewLoop(
       : {}),
     ...(inputs.toolBudget !== undefined
       ? { toolBudget: inputs.toolBudget.snapshot() }
+      : {}),
+    ...(explorationPlanAudit !== undefined
+      ? { explorationPlan: explorationPlanAudit }
       : {}),
     rejections,
     cacheBreaks: classifyCacheBreaks(requests),
@@ -830,6 +887,11 @@ export async function runAgentReviewLoop(
       await runRoundSkillPasses(seedMessages);
     }
 
+    // Phase 4 收尾：把计划条目的执行 / 跳过结果固化进审计（R-29）。
+    if (phaseIndex === 3) {
+      finalizeExplorationPlan();
+    }
+
     if (phaseIndex < PHASE_COUNT - 1) {
       let next = phaseIndex + 1;
       if (compactStages && phaseIndex === 0) {
@@ -846,6 +908,7 @@ export async function runAgentReviewLoop(
         phase3NeededContext.length === 0
       ) {
         recordSkippedPhase(3, "阶段压缩：Phase 3 无额外上下文需求，跳过 Phase 4");
+        finalizeExplorationPlan();
         next = 4;
       }
       phaseIndex = next;
@@ -923,6 +986,11 @@ export async function runAgentReviewLoop(
     phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
     resetPhaseCounters();
     phase3NeededContext = null;
+    phase3Plan = null;
+    planDeniedCalls = 0;
+    planExecutions.clear();
+    planBudgetDenied.clear();
+    planDisabledDenied.clear();
     phase1RiskClass = undefined;
     roundCandidates = [];
     phase5SweepState = "idle";
@@ -1158,38 +1226,58 @@ export async function runAgentReviewLoop(
   }
 
   /**
-   * 阶段压缩的附带解析（ADR-0113）：
-   * - Phase 1：取出合并回复里的 riskClass（只写审计 note，v1 不驱动预算）；
-   * - Phase 3：取出 neededContext；缺失/非法 = null（fail-open，不跳过 Phase 4）。
+   * 阶段附带解析：
+   * - Phase 1（compact）：取合并回复里的 riskClass（只写审计 note）；
+   * - Phase 3：结构化 neededContext；缺失/非法 = fail-open（不启用计划门）。
    */
-  function parseCompactSupport(replyText: string): void {
-    if (!compactStages) {
-      return;
-    }
+  function parsePhaseSupport(replyText: string): string | undefined {
     if (phaseIndex === 0) {
+      if (!compactStages) {
+        return undefined;
+      }
       const parsed = extractJsonObject(replyText);
       if (isRecord(parsed) && typeof parsed.riskClass === "string") {
         phase1RiskClass = parsed.riskClass;
       }
-      return;
+      return undefined;
     }
-    if (phaseIndex === 2) {
-      const parsed = extractJsonObject(replyText);
-      if (!isRecord(parsed) || !Array.isArray(parsed.neededContext)) {
-        phase3NeededContext = null;
-        return;
+    if (phaseIndex !== 2) {
+      return undefined;
+    }
+    const parsed = extractJsonObject(replyText);
+    if (!isRecord(parsed) || !Array.isArray(parsed.neededContext)) {
+      phase3Plan = null;
+      phase3NeededContext = null;
+      return undefined;
+    }
+    const maxItems = runtime.limits.exploration.maxPlanItems;
+    const items: ExplorationPlanItem[] = [];
+    let invalid = 0;
+    for (const entry of parsed.neededContext.slice(0, maxItems)) {
+      const item = parseExplorationPlanItem(entry);
+      if (item === undefined) {
+        invalid += 1;
+      } else {
+        items.push(item);
       }
-      phase3NeededContext = parsed.neededContext.filter(
-        (item): item is string => typeof item === "string" && item.trim().length > 0,
-      );
     }
+    if (items.length === 0 && parsed.neededContext.length > 0) {
+      phase3Plan = null;
+      phase3NeededContext = null;
+      return "探索计划格式无效：neededContext 条目必须是结构化对象；Phase 4 不启用计划门";
+    }
+    phase3Plan = items;
+    phase3NeededContext = items.map((item) =>
+      [item.file, item.symbol, item.direction].filter((part) => part !== undefined).join(":"),
+    );
+    return invalid > 0 ? `探索计划忽略 ${String(invalid)} 条非法条目` : undefined;
   }
 
   function parsePhaseReply(replyText: string): {
     readonly note?: string;
     readonly parseFailure?: PhaseParseFailure;
   } {
-    parseCompactSupport(replyText);
+    const supportNote = parsePhaseSupport(replyText);
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
@@ -1217,7 +1305,41 @@ export async function runAgentReviewLoop(
           : {}),
       };
     }
+    if (phaseIndex === 2) {
+      return supportNote !== undefined ? { note: supportNote } : {};
+    }
     return {};
+  }
+
+  /** Phase 4 收口：计划条目 → executed / skipped（budget > disabled > not-called）。 */
+  function finalizeExplorationPlan(): void {
+    if (phase3Plan === null) {
+      return;
+    }
+    const items: ExplorationPlanItemAudit[] = phase3Plan.map((item, index) => {
+      const executions = planExecutions.get(index) ?? 0;
+      if (executions > 0) {
+        return { ...item, status: "executed" as const, executions };
+      }
+      const skipReason = planDisabledDenied.has(index)
+        ? ("disabled" as const)
+        : planBudgetDenied.has(index)
+          ? ("budget" as const)
+          : ("not-called" as const);
+      return { ...item, status: "skipped" as const, executions: 0, skipReason };
+    });
+    explorationPlanAudit = {
+      source: "phase3",
+      planned: items.length,
+      executed: items.filter((item) => item.status === "executed").length,
+      unplanned: planDeniedCalls,
+      mustReserve: items.filter((item) => item.priority === "must").length,
+      mustSkipped: items.filter(
+        (item) => item.priority === "must" && item.status === "skipped",
+      ).length,
+      denied: { plan: planDeniedCalls },
+      items,
+    };
   }
 
   function resetPhaseCounters(): void {
@@ -1479,6 +1601,121 @@ function appendReason(reasons: string[], reason: string): void {
   if (!reasons.includes(reason)) {
     reasons.push(reason);
   }
+}
+
+const EXPLORATION_DIRECTIONS: ReadonlySet<string> = new Set([
+  "file",
+  "definition",
+  "references",
+  "callers",
+  "callees",
+  "search",
+]);
+
+/** 单条 neededContext 的结构校验；非法条目返回 undefined（由调用方计数）。 */
+function parseExplorationPlanItem(value: unknown): ExplorationPlanItem | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const direction = typeof value.direction === "string" ? value.direction : "";
+  if (!EXPLORATION_DIRECTIONS.has(direction)) {
+    return undefined;
+  }
+  const priority = value.priority;
+  if (priority !== "must" && priority !== "should") {
+    return undefined;
+  }
+  const reason = typeof value.reason === "string" ? value.reason.trim() : "";
+  if (reason === "") {
+    return undefined;
+  }
+  const file = typeof value.file === "string" && value.file.trim() !== "" ? value.file.trim() : undefined;
+  const symbol =
+    typeof value.symbol === "string" && value.symbol.trim() !== "" ? value.symbol.trim() : undefined;
+  if (file === undefined && symbol === undefined) {
+    return undefined;
+  }
+  if (direction === "file" && file === undefined) {
+    return undefined;
+  }
+  if (
+    (direction === "definition" ||
+      direction === "references" ||
+      direction === "callers" ||
+      direction === "callees") &&
+    symbol === undefined
+  ) {
+    return undefined;
+  }
+  const hop = value.hop === 2 ? 2 : 1;
+  return {
+    ...(file !== undefined ? { file } : {}),
+    ...(symbol !== undefined ? { symbol } : {}),
+    direction: direction as ExplorationDirection,
+    hop,
+    reason,
+    priority,
+  };
+}
+
+function readToolArguments(argumentsJson: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(argumentsJson) as unknown;
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 工具调用是否命中某条计划；Phase 4 计划门与执行统计共用。 */
+function matchExplorationPlanItem(
+  call: { readonly name: string; readonly argumentsJson: string },
+  plan: readonly ExplorationPlanItem[],
+): number | undefined {
+  const args = readToolArguments(call.argumentsJson);
+  const path = typeof args.path === "string" ? args.path : "";
+  const symbol = typeof args.symbol === "string" ? args.symbol : "";
+  const query = typeof args.query === "string" ? args.query : "";
+  for (const [index, item] of plan.entries()) {
+    if (item.direction === "file") {
+      if (call.name === "review.get_file" && item.file === path) {
+        return index;
+      }
+      continue;
+    }
+    if (item.direction === "definition") {
+      if (call.name === "review.get_symbol" && item.symbol === symbol) {
+        return index;
+      }
+      continue;
+    }
+    if (item.direction === "references") {
+      if (call.name === "review.find_references" && item.symbol === symbol) {
+        return index;
+      }
+      continue;
+    }
+    if (item.direction === "callers" || item.direction === "callees") {
+      if (call.name === "review.get_call_chain") {
+        if (item.symbol === symbol) {
+          return index;
+        }
+        if (item.symbol === undefined && item.file !== undefined && args.file === item.file) {
+          return index;
+        }
+      }
+      continue;
+    }
+    if (item.direction === "search" && call.name === "review.search_code") {
+      if (item.symbol !== undefined && query.includes(item.symbol)) {
+        return index;
+      }
+      if (item.file !== undefined && query.includes(item.file)) {
+        return index;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**

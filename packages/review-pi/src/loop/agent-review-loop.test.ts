@@ -1168,3 +1168,66 @@ test("工具预算：total 用尽后拒绝，回包带动态剩余，审计记 d
   expect(outcome.audit.toolCallLog[1]?.resultSummary).toContain("total 1/1");
   expect(outcome.audit.truncationReasons).toContain(TRUNCATION_TOOL_BUDGET);
 });
+
+test("R-29 探索计划：Phase 4 计划外调用被拒，计划内调用执行并进审计", async () => {
+  const plan =
+    '{"neededContext":[{"file":"README.md","direction":"file","hop":1,"reason":"确认入口","priority":"must"}],"reason":"需要入口"}';
+  const replies = [
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(plan, 2),
+    toolReply(
+      [
+        { id: "unplanned", name: "review_get_diff" },
+        { id: "planned", name: "review_get_file", args: { path: "README.md" } },
+      ],
+      3,
+    ),
+    textReply('{"notes":"已读入口"}', 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ];
+  const outcome = await scriptedLoop(replies, INITIAL, sixPhaseRuntime()).run();
+
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    source: "phase3",
+    planned: 1,
+    executed: 1,
+    unplanned: 1,
+    mustReserve: 1,
+    mustSkipped: 0,
+    denied: { plan: 1 },
+  });
+  expect(outcome.audit.explorationPlan?.items[0]).toMatchObject({
+    file: "README.md",
+    status: "executed",
+    executions: 1,
+  });
+  expect(outcome.audit.toolCallLog[0]?.resultSummary).toContain("not in the Phase 3 exploration plan");
+});
+
+test("R-29 探索计划：Phase 4 没调用计划条目 → skipped not-called", async () => {
+  const plan =
+    '{"neededContext":[{"file":"README.md","direction":"file","hop":1,"reason":"确认入口","priority":"must"}],"reason":"需要入口"}';
+  const replies = [
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(plan, 2),
+    textReply('{"notes":"无工具"}', 3),
+    textReply(phaseText(4), 4),
+    textReply(phaseText(5), 5),
+  ];
+  const outcome = await scriptedLoop(replies, INITIAL, sixPhaseRuntime()).run();
+
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    planned: 1,
+    executed: 0,
+    unplanned: 0,
+    mustReserve: 1,
+    mustSkipped: 1,
+  });
+  expect(outcome.audit.explorationPlan?.items[0]).toMatchObject({
+    status: "skipped",
+    skipReason: "not-called",
+  });
+});

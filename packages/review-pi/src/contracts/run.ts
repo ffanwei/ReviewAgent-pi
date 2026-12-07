@@ -455,6 +455,40 @@ export interface ToolBudgetAudit {
   readonly denied: Readonly<Record<ToolBudgetDenyReason, number>>;
 }
 
+/** Phase 3 结构化探索计划的方向（决定匹配哪个工具） */
+export type ExplorationDirection =
+  | "file"
+  | "definition"
+  | "references"
+  | "callers"
+  | "callees"
+  | "search";
+
+/** 单条探索计划及其执行结果 */
+export interface ExplorationPlanItemAudit {
+  readonly file?: string;
+  readonly symbol?: string;
+  readonly direction: ExplorationDirection;
+  readonly hop: number;
+  readonly reason: string;
+  readonly priority: "must" | "should";
+  readonly status: "executed" | "skipped";
+  readonly executions: number;
+  readonly skipReason?: "not-called" | "budget" | "disabled";
+}
+
+/** Phase 3 计划 / Phase 4 执行的审计投影 */
+export interface ExplorationPlanAudit {
+  readonly source: "phase3";
+  readonly planned: number;
+  readonly executed: number;
+  readonly unplanned: number;
+  readonly mustReserve: number;
+  readonly mustSkipped: number;
+  readonly denied: { readonly plan: number };
+  readonly items: readonly ExplorationPlanItemAudit[];
+}
+
 export interface RunAudit {
   readonly requests: readonly WireRequest[];
   readonly toolCallLog: readonly ToolCallRecord[];
@@ -463,6 +497,8 @@ export interface RunAudit {
   readonly lite?: LiteAuditRecord;
   /** 工具预算：接入预算的执行路径出现；直调内核 / 无预算测试整键缺席 */
   readonly toolBudget?: ToolBudgetAudit;
+  /** full 结构化探索计划：Phase 3 产出、Phase 4 执行；无计划时整键缺席 */
+  readonly explorationPlan?: ExplorationPlanAudit;
   readonly rejections: readonly CandidateRejection[];
   readonly cacheBreaks: readonly CacheBreakRecord[];
   readonly truncated: boolean;
