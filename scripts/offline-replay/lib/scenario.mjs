@@ -81,6 +81,12 @@ export function normalizeScenario(input, source = "scenario") {
   ) {
     throw new Error(`${source}: split.maxShardChars 必须是 ≥ 10000 的整数（产品下限）`);
   }
+  if (
+    split.concurrency !== undefined &&
+    (!Number.isInteger(split.concurrency) || split.concurrency < 1 || split.concurrency > 16)
+  ) {
+    throw new Error(`${source}: split.concurrency 必须是 1..16 的整数`);
+  }
   const stageCompression = input.stageCompression;
   if (
     stageCompression !== undefined &&
@@ -115,6 +121,7 @@ export function normalizeScenario(input, source = "scenario") {
     strictRuleSkill: input.strictRuleSkill === true,
     split: {
       maxShardChars: split.maxShardChars,
+      ...(split.concurrency !== undefined ? { concurrency: split.concurrency } : {}),
     },
     timeouts: {
       oneShotMs: timeouts.oneShotMs,

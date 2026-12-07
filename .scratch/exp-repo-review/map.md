@@ -121,7 +121,7 @@
 | R-29 | full 结构化探索计划 | Phase 3 `neededContext` 是自由文本，Phase 4 无法约束 | P1 | DONE | `neededContext` 结构化校验（file/symbol/direction/hop/reason/priority）；Phase 4 计划外拒绝记 `denied.plan`；`mustReserve` 优先；`skippedPlanItems` 留痕 | 2026-12-07 完成：Phase 3/4 指令与解析、计划匹配与门禁、Phase 4 收口审计；计划内/外与未调用两用例；全包 140 files / 1586 passed / 1 skipped，typecheck + build 通过 | [票](issues/R-29-structured-exploration-plan/ticket.md) · — |
 | R-30 | lite 确定性计划与 coverage | lite 无计划，无法确认逐文件覆盖 | P1 | DONE | 从 diff 生成 hunk + 1-hop 计划（≤6 条、按文件轮转）；不额外发请求；Phase 5 输出 `{candidates, explorationCoverage}`；缺失重试一次；审计 `explorationPlan` / `explorationCoverage` | 2026-12-07 完成：`lite-exploration-plan.ts` + Phase 5 注入、coverage 补全与 get_diff 禁用；计划 4 条 / maxItems / 缺失补请求 / 21 文件 5 片覆盖均有测试；全包 141 files / 1591 passed / 1 skipped，typecheck + build 通过 | [票](issues/R-30-lite-plan-coverage/ticket.md) · — |
 | R-31 | 时间预算与部分完成 | 分片可能撞生产 2 小时超时 | P1 | DONE | 注入时钟：85 分钟停派、110 分钟尽力中止；`not-reached` 文件空 tips；部分完成（无 failed）exit 0 + `endTask`；零完成且全预算截断 → `mrReviewSkip`；failed 保持 exit 1；总结有覆盖段 | 2026-12-07 完成：`runPasses` timeBudget/onSkipped、`TimeBudgetExhaustedError`、未到达片 coverage + 审计 `timeBudget`、总结覆盖段；partial / 零完成 / 停派 / 中止均有测试；全包 141 files / 1595 passed / 1 skipped | [票](issues/R-31-time-budget/ticket.md) · — |
-| R-32 | ADR / 契约 / 回放 | 方案改动需固化并回归 | P1 | TODO | ADR；设计契约与流程图更新；回放 trace 重录后 `test:replay` 6/6；`config init` 模板双向校验；全包测试与真实 MCP stub e2e | 依赖 R-22–R-31 | — |
+| R-32 | ADR / 契约 / 回放 | 方案改动需固化并回归 | P1 | BLOCKED | ADR；设计契约与流程图更新；回放 trace 重录后 `test:replay` 6/6；`config init` 模板双向校验；全包测试与真实 MCP stub e2e | 2026-12-07 部分完成：ADR-0139、设计 §15、CONTEXT / 模块指南、5 个 canned trace 重录、`test:replay` 5/6、全包 141/1595；阻塞在 `large-mr` 需真实网关（无配置 / 环境凭据），旧 trace 未动 | [票](issues/R-32-adr-contract-replay/ticket.md) · — |
 
 **实施批次**
 
@@ -154,7 +154,7 @@
 - [x] **R-19 回放 trace 维护**：完成；六条 trace 重录，长路径技能缓存根归一化；`test:replay` 6/6。
 - [x] **R-20 建议类抑制 / trackedOnly**：完成；通用检视缺省压建议类候选，规则 Skill 候选豁免；git 仓缺省只枚举已跟踪文件。
 - [x] **R-21 历史意见失效上报**：完成；规则 + LLM 语义裁决 + 随组流水线 + 续跑复用，currentTips 携带中文 reason 清单；ADR-0122。
-- [ ] **R-22–R-32 大 diff / 分片 / lite / 工具预算**：批次 A–C 与 R-31 已完成；只剩 R-32 ADR / 契约 / 回放 / e2e 收口。
+- [ ] **R-22–R-32 大 diff / 分片 / lite / 工具预算**：R-22–R-31 完成；R-32 已做 ADR / 契约 / 5 个 canned trace 重录，阻塞在 `large-mr` 需真实网关（当前环境无凭据）。
 - [ ] **R-06b 召回**：暂缓（2026-11-25 决定，本轮不测；后续可能做，建议先合成注入再真实修复回滚）。
 - [ ] **R-06c 冻结评测集**：方案已记录（定义、冻结项、答案来源、三层设计）；2026-11-26 决定先不做。
 - [ ] **R-07 增量扫描**：暂缓（2026-11-25 决定，本轮不做；后续可能做）。
@@ -225,3 +225,4 @@
 - 2026-12-07：R-29 完成——Phase 3 结构化 `neededContext`（file/symbol/direction/hop/reason/priority），Phase 4 计划门与计划外拒绝，Phase 4 收口审计 `explorationPlan`（planned/executed/unplanned/mustReserve/mustSkipped/denied.plan/items）；全包 140 files / 1586 passed / 1 skipped，typecheck + build 通过。
 - 2026-12-07：R-30 完成——lite 确定性计划（hunk + 1-hop，≤6 条）、Phase 5 注入、`explorationCoverage` 缺失补一次、lite 禁用 `get_diff`、审计 `explorationPlan` / `explorationCoverage`；全包 141 files / 1591 passed / 1 skipped，typecheck + build 通过。
 - 2026-12-07：R-31 完成——分片时间预算：85 分钟停派 / 110 分钟尽力中止、未到达片补 `not-reached(budget)` 覆盖、partial 保留结果、零完成转 `budget-exhausted` 跳过、审计 `timeBudget`、总结覆盖段；全包 141 files / 1595 passed / 1 skipped。
+- 2026-12-07：R-32 部分完成——ADR-0139、设计 §15、CONTEXT / 模块指南更新；5 个回放 trace 用 canned corpus 重录，`test:replay` 5/6；`large-mr` 无 canned corpus 且当前环境无真实网关凭据，保持 BLOCKED。

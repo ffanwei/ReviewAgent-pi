@@ -52,7 +52,12 @@ export async function createLane({ runDir, label, scenario, server, index }) {
     },
   };
   if (scenario.split?.maxShardChars !== undefined) {
-    limits.split = { maxShardChars: scenario.split.maxShardChars };
+    limits.split = {
+      maxShardChars: scenario.split.maxShardChars,
+      ...(scenario.split.concurrency !== undefined
+        ? { concurrency: scenario.split.concurrency }
+        : {}),
+    };
   }
   // 超时覆盖（大 MR 的报文生成单次输出可达 16k tokens）：产品缺省 300s 在慢
   // 网关下仍可能不够；录制期客户端一旦超时中断读取——代理侧照样收全响应并落盘，

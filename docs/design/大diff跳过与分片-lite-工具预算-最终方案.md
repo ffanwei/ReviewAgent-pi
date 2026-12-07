@@ -590,3 +590,32 @@ Phase 1–3 不产生工具调用；Phase 6 不发起新探索。
 7. **部分完成的上报**：已按推荐写入第 11 节；`aborted` / `not-started` 走部分完成，`failed` 保留现有失败语义（exit 1），零完成且全是预算截断才走 `mrReviewSkip`。
 8. **Skill 会话不纳入本方案**：规则 Skill 会话继续保持独立的 `skillPassMs` / `skillBashMs` 约束，后续可单独加 `skillMaxToolCalls` / `skillMaxBashCalls`。
 9. **时间预算**：已接受“可能超过 1:50、由生产 2 小时超时兜底”的风险；不承诺 1:50 后绝对无模型请求。
+
+## 15. 实施落地记录（2026-12-07）
+
+对应 ADR-0139。R-22–R-31 已落地，R-32 收口状态如下。
+
+### 15.1 已实现
+
+- **配置面**：`mrSkip` / `split.maxFilesPerShard` / `maxShardsWarn` / `shardEstimateMs` / `lite` / `exploration` / `toolBudget` / `timeouts.mrHardMs` / `mrWrapUpMs` 均可解析、初始化、`config show`；跨字段校验生效。
+- **准入**：指标（files / dispatchFiles / added / removed / changedLines）、四种新跳过、片数硬限；均返回 `ReviewSkip` 数据。
+- **分片**：文件单元装箱、同路径多块合并、5 文件 / 120k 双上限；片数告警与硬限。
+- **lite**：整份 MR 触发、Phase 5/6、固定 1 轮、系统提示与 Phase 5 说明、审计 `lite`。
+- **计划**：full Phase 3 结构化 `neededContext`、Phase 4 计划门与 `explorationPlan`；lite 确定性 hunk + 1-hop 计划、`explorationCoverage` 缺失补一次、lite 禁用 `get_diff`。
+- **工具预算**：total/floor/reserve/phase6/sharedPool/cap 公式；四类准入；shadow/enforce；Phase 5/6 静态预算与拒绝动态剩余；审计 `toolBudget`。
+- **时间预算**：85 分钟停派、110 分钟尽力中止；partial 保留已完成片、未到达片补 `not-reached(budget)` 覆盖；零完成转 `budget-exhausted` 跳过；审计 `timeBudget`；总结 `### 覆盖`。
+
+### 15.2 与本文正文的偏差
+
+1. **`get_call_chain` 的 hops**：工具 schema 当前没有 `hops` 参数，R-28 接入按 1-hop 记账；`maxHopDepth=1` 实际无法拒绝 2-hop 调用。补 `hops` 参数后再启用该门。
+2. **`litePlanMode=oneshot`**：暂以确定性计划落地，没有真正的一次性计划请求；`off` 表示不生成计划。
+3. **`mustReserve`**：以审计计数 + Phase 4 指令“must 优先”落地，没有对 `should` 调用做硬预留 / 硬拦截。
+4. **中止语义**：`Promise.race` 到点后丢弃在飞结果，但底层 pass 没有取消令牌，仍会自然收尾。
+5. **零片完成的预算跳过**：沿用既有跳过契约，不写 audit / `run.json`；原因、片数、文件清单进 skipped 数据与总结。
+
+### 15.3 回放与收口
+
+- 提示词与预算告知变化后，`core-no-finding` / `core-single-finding` / `reporting-single-finding` / `rule-skill-single-finding` / `shard-two-file` 已用 canned corpus 重录并通过 `once`。
+- `shard-two-file` 场景增加 `split.concurrency=1`，让 canned 语料按片序消费（回放工具支持该场景覆盖）。
+- `large-mr` 场景没有 canned corpus，需要真实网关重录；当前环境无 `~/.PiAgent/PiAgent.jsonc` / `REPLAY_UPSTREAM_*` 凭据，暂未重录，`test:replay` 该场景仍失败。
+- `config init` 双向校验、全包测试与 build 已通过；真实 MCP stub e2e 未在本轮重跑。
