@@ -136,6 +136,7 @@
 | [ADR-0131](0131-thinking-categories.md) | 新增 `limits.thinking.categories` 按调用类别控制思考；五类一次性调用缺省关（补漏/验证、候选修复、回复修复、总结、历史裁决） |
 | [ADR-0132](0132-mr-review-skip-terminal.md) | 跳过检视（diff 超界 / 无可检视文件）的终态上报改用 `mrReviewSkip` 替代 `endTask`；其余业务调用、沉降、退出码不变 |
 | [ADR-0133](0133-mcp-tip-skill-name.md) | MCP 检视意见增加可选 `skillName`：规则 Skill 产出的 tip 携带传入路径最后一段，由候选归并处按构造打标（不解析模型 id） |
+| [ADR-0134](0134-repo-review-mcp-call-log.md) | 全仓检视补写 `<out>/runs/mcp.json`：与 PR 同形，全量记录四个全仓业务工具（含按文件上报）的输入 / 输出 / 时间 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

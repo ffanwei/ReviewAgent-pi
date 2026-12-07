@@ -3,6 +3,10 @@
 > **后续修订（[ADR-0129](0129-repo-current-tips-per-batch.md)，2026-12-01）**：
 > `fullRepoFilerCurrentTips` 不再限定「全部组上报之后一次」——允许按批次多次
 > 调用、每次携带本批新增失效（服务端按 `tipsId` 累积）；`endTask` 仍在最后。
+>
+> **后续修订（[ADR-0134](0134-repo-review-mcp-call-log.md)，2026-12-07）**：
+> 全仓检视也写 `<out>/runs/mcp.json`（与 PR 同形，含四个全仓工具的输入 /
+> 输出 / 时间）；本 ADR「v1 不写 `mcp.json`」的代价随之取消，其余上报口径不变。
 
 **状态**：已接受（2026-11-25）
 **关联**：[ADR-0037](0037-mcp-progress-reporting.md)（事件面）、[ADR-0045](0045-mcp-business-task-tools.md)（PR 业务面）、[ADR-0053](0053-mcp-task-tool-fixed-settle-gap.md)（固定沉降）、[ADR-0086](0086-mcp-task-lifecycle-facade.md)（生命周期 facade）、[ADR-0090](0090-chinese-native-review.md)（`Finding.tips`）

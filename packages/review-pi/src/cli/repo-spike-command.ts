@@ -15,6 +15,7 @@ import { resolveTaskToolSettleMs } from "../mcp/task-lifecycle.js";
 import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { runRepoSpike } from "../repo-spike/run.js";
+import { runDirPath } from "../run/run-record.js";
 import {
   createHistoryInvalidationRunner,
   loadHistoryTips,
@@ -29,6 +30,7 @@ import { resolveTasksRoot, taskDirPath } from "../shared/tasks-dir.js";
 import { REVIEW_PI_VERSION } from "../shared/version.js";
 import type { RepoSpikeCliArgs } from "./args.js";
 import { reportFullRepoBatch } from "./full-repo-report.js";
+import { McpCallLog, writeMcpCallLog } from "./mcp-call-log.js";
 import { describeReportFailure } from "./report-failure.js";
 import { resolveRepoScanSettings } from "./repo-scan-settings.js";
 
@@ -137,12 +139,15 @@ export async function runRepoSpikeCommand(
   const reportConfig = resolveReportConfig(config);
   const repoTaskId = args.taskId;
   const taskToolsConfigured = reportConfig !== null && reportConfig.task;
+  // 业务 tool 调用留痕（ADR-0134）：与 PR 同形，落到 `<out>/runs/mcp.json`。
+  const mcpCallLog = new McpCallLog();
   let reporter: McpReporter | null = null;
   if (reportConfig !== null) {
     try {
       reporter = await createMcpReporter({
         config: reportConfig,
         clientVersion: REVIEW_PI_VERSION,
+        onTaskCall: (trace) => mcpCallLog.record(trace),
       });
     } catch (error) {
       log(`review-pi: MCP 上报不可用（${describeReportFailure(error)}），继续检视`);
@@ -266,6 +271,16 @@ export async function runRepoSpikeCommand(
       const done = await lifecycle.finish();
       if (!done.ok) {
         log(`review-pi: MCP fullRepoEndTask 失败（${done.reason}）`);
+      }
+    }
+    // 业务调用留痕（ADR-0134）：终态调用之后写，四个工具的结果都在内存里。
+    if (taskToolsOn && mcpCallLog.size > 0) {
+      try {
+        await writeMcpCallLog(runDirPath(outDir), mcpCallLog.document(repoTaskId));
+      } catch (error) {
+        log(
+          `review-pi: mcp.json 写入失败（${describeReportFailure(error)}），不影响检视结果`,
+        );
       }
     }
     await reporter?.close().catch(() => undefined);

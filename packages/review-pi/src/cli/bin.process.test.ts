@@ -4449,6 +4449,34 @@ test(
       const repoLog = readFileSync(path.join(outDir, "runs", "review-pi.log"), "utf8");
       expect(repoLog).toContain("# taskId: repo-t1");
       expect(repoLog).toContain("fullRepoReportReviewResult");
+      // ADR-0134：全仓也写与 PR 同形的 mcp.json（四个工具的输入/输出/时间）。
+      const mcpLogPath = path.join(outDir, "runs", "mcp.json");
+      expect(existsSync(mcpLogPath)).toBe(true);
+      const mcpLog = JSON.parse(readFileSync(mcpLogPath, "utf8")) as {
+        version: number;
+        taskId: string;
+        calls: {
+          tool: string;
+          ok: boolean;
+          input: Record<string, unknown>;
+          output: { ok: boolean; response?: string };
+        }[];
+      };
+      expect(mcpLog.version).toBe(1);
+      expect(mcpLog.taskId).toBe("repo-t1");
+      expect(mcpLog.calls.map((call) => call.tool)).toEqual([
+        "fullRepoStartTask",
+        "fullRepoReportReviewResult",
+        "fullRepoFilerCurrentTips",
+        "fullRepoEndTask",
+      ]);
+      expect(mcpLog.calls[0]?.input).toEqual({ taskId: "repo-t1" });
+      expect(mcpLog.calls[1]?.input).toMatchObject({
+        taskId: "repo-t1",
+        filePath: "service/cmd/main.go",
+      });
+      expect(mcpLog.calls.every((call) => call.ok)).toBe(true);
+      expect(mcpLog.calls[0]?.output.response).toBeTypeOf("string");
       // 不误用 PR 的四个 tool
       expect(
         calls.filter((call) =>
