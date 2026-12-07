@@ -3,6 +3,7 @@
 **状态**：已接受（2026-11-03）
 **关联**：ADR-0032（本 ADR 只改「一次 run 落哪个目录」，目录内形态 `runs/` + `audit/` + `.cache/` 不变）、ADR-0025（`.PiAgent/` 用户级目录）、ADR-0017（cwd 副本 `review-result.json`）、ADR-0031（参数回显）
 **跨仓**：本 ADR 为本仓 pi 线序列 0033；DSH 兄弟仓决策须引用全限定语「DSH 线 ADR-XXXX」。
+**后续修订（2026-12-07，ADR-0137）**：决策 2 的「不新增配置键：tasks 根不参与 `PiAgent.jsonc`」被取代——新增顶层 `tasksDir`，并让 POSIX 上 `/opt` 可写时缺省根改为 `/opt/review-pi/tasks`；`--tasks-dir` 仍最高优先，产物仍落 `<tasks 根>/<taskId>/`。
 
 ## Context
 

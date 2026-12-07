@@ -135,8 +135,9 @@ review 旗标：
   --taskId  <id>         任务 id（必需）。产物落到 <tasks 根>/<id>/ 下（runs/ + audit/）；
                          只允许单段目录名：不能含路径分隔符、盘符、<>:"|?* 或前导点，
                          Windows 保留设备名（CON / NUL / COM1…）与尾随点同样拒绝
-  --tasks-dir <dir>      tasks 根目录覆盖（缺省 ${DEFAULT_TASKS_ROOT_LABEL}；测试 / CI / 沙箱用），
-                         相对路径按 cwd 解析
+  --tasks-dir <dir>      tasks 根目录覆盖（最高优先；相对路径按 cwd 解析）。
+                         缺省：POSIX 上 /opt 存在且可写时用 /opt/review-pi/tasks，
+                         否则 ${DEFAULT_TASKS_ROOT_LABEL}；配置 tasksDir 次之
   --model   <id>         已废弃（ADR-0093 阶段 1）：接受但忽略，检视模型一律取配置
                          model.default；每次传入都会在 stderr 显式告警
   --config  <path>       配置文件显式路径（相对路径按 cwd 解析；缺省用户级路径）
@@ -173,7 +174,7 @@ config 旗标：
 
 export 旗标：
   --taskId  <id>         指定任务 id（缺省读 cwd 的 .review-pi-session.json）
-  --tasks-dir <dir>      任务根覆盖（cwd 有索引时以索引里的 tasksDir 为准；否则本旗标 → 缺省根）
+  --tasks-dir <dir>      任务根覆盖（cwd 有索引时以索引里的 tasksDir 为准；否则本旗标 → 配置 tasksDir → 缺省根）
   --path    <dir>        把本次 run 的 session 复制到该目录，返回复制后的绝对路径
   --native               返回 pi 原生转录（缺省返回 OpenCode 兼容版，见 ADR-0072）
   --trace   <dir>        导出 opencode-trace 兼容 bundle（manifest.json + sessions/，见 ADR-0074）
@@ -601,7 +602,7 @@ function legacyMrFlagError(argv: readonly string[]): string | undefined {
 function legacyOutFlagError(argv: readonly string[]): string | undefined {
   for (const token of argv) {
     if (token === "--out" || token.startsWith("--out=")) {
-      return `--out 已移除（ADR-0033）：产物改落 ${DEFAULT_TASKS_ROOT_LABEL}/<taskId>/，改用 --taskId <id>（--tasks-dir <dir> 只覆盖 tasks 根目录）`;
+      return `--out 已移除（ADR-0033）：产物改落 <tasks 根>/<taskId>/（缺省 /opt/review-pi/tasks 或 ${DEFAULT_TASKS_ROOT_LABEL}），改用 --taskId <id>（--tasks-dir <dir> 只覆盖 tasks 根目录）`;
     }
   }
   return undefined;

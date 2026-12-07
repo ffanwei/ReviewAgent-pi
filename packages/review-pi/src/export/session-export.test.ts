@@ -218,6 +218,37 @@ test("索引里的 tasksDir 优先于 --tasks-dir", async () => {
   expect(result.returned.some((file) => file.includes("only-index"))).toBe(true);
 });
 
+test("没有索引：配置 tasksDir 作为 tasks 根（ADR-0137）", async () => {
+  const cwd = makeTempDir("review-pi-export-config-");
+  const configuredRoot = path.join(cwd, "configured-tasks");
+  makeTask(configuredRoot, "t-1", ["from-config"]);
+
+  const result = await exportSessions({
+    cwd,
+    taskId: "t-1",
+    configTasksDir: configuredRoot,
+    native: true,
+  });
+  expect(result.returned[0]?.startsWith(configuredRoot)).toBe(true);
+});
+
+test("没有索引：--tasks-dir 优先于配置 tasksDir（ADR-0137）", async () => {
+  const cwd = makeTempDir("review-pi-export-config-flag-");
+  const configuredRoot = path.join(cwd, "configured-tasks");
+  const flagRoot = path.join(cwd, "flag-tasks");
+  makeTask(configuredRoot, "t-1", ["from-config"]);
+  makeTask(flagRoot, "t-1", ["from-flag"]);
+
+  const result = await exportSessions({
+    cwd,
+    taskId: "t-1",
+    tasksDir: flagRoot,
+    configTasksDir: configuredRoot,
+    native: true,
+  });
+  expect(result.returned[0]?.startsWith(flagRoot)).toBe(true);
+});
+
 test("--path：平铺复制、内容一致、返回目标绝对路径（主在前）", async () => {
   const cwd = makeTempDir("review-pi-export-copy-");
   const tasksRoot = path.join(cwd, "tasks");

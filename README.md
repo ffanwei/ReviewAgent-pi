@@ -184,7 +184,7 @@ review-pi review \
 ```
 
 - `--repo` 是**目录**，约定停在 diff 的 base 侧（CLI 不 apply diff）。
-- `--taskId` **必需**：产物落 `~/.PiAgent/tasks/<taskId>/`（`--tasks-dir` 只覆盖根）。
+- `--taskId` **必需**：产物落 `<tasks 根>/<taskId>/`（tasks 根 = `--tasks-dir` > 配置 `tasksDir` > `/opt/review-pi/tasks`（POSIX 可写时）或 `~/.PiAgent/tasks`，ADR-0137）。
 - `--mr-diff` 与 `--mr-json` **恰好给一个**；`caseId` = 文件名去最后一个扩展名（`MR-1234.json` → `MR-1234`），与 `taskId` 是两个维度。
 - PowerShell 用 `>` / `Out-File` 写 JSON 会得到 UTF-16，解析失败；用 `curl.exe -o` 或 `Set-Content -Encoding utf8`。
 - 开跑前 stderr 先回显**本次生效参数**（相对路径已解析、缺省值已标注来源）；之后才装载 diff / 进入检视。失败路径同样看得到输入面。
@@ -200,8 +200,8 @@ review-pi export --path ./sessions    # 复制所选表示到该目录（平铺�
 review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任务最新一次 run
 ```
 
-- `export` **不加载配置、不需要 apiKey、不调模型**——纯文件系统命令，CI / 换机器都能用（因此也不认 `--config`）。
-- `--taskId` 的 tasks 根判定：cwd 索引里的 `tasksDir` → `--tasks-dir <dir>` → 缺省 `~/.PiAgent/tasks`；同目录有索引时以索引里的绝对根为准（想让 `--tasks-dir` 生效，请在无索引的目录执行）。
+- `export` **不依赖配置、不需要 apiKey、不调模型**——纯文件系统命令，CI / 换机器都能用（因此也不认 `--config`；`--taskId` 反推时 best-effort 读配置 `tasksDir`，失败按缺省根，ADR-0137）。
+- `--taskId` 的 tasks 根判定：cwd 索引里的 `tasksDir` → `--tasks-dir <dir>` → 配置 `tasksDir` → 缺省根；同目录有索引时以索引里的绝对根为准（想让 `--tasks-dir` 生效，请在无索引的目录执行）。
 - 只认**最新一次 run**（`run.json` 每次覆盖）。
 - 索引是隐藏文件，**别提交进仓库**；`export` 找不到索引 / 任务 / 文件时 `exit 1` 并给人话原因（不返回幽灵路径）。
 - `--path` 目标目录不存在则创建（相对 cwd），**平铺、保留原文件名、同名覆盖**；输出改为复制后的绝对路径。
@@ -228,7 +228,7 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 | `--mr-json <file>` | 文件 | 与 `--mr-diff` **二选一** | GitCode / GitLab `/files` 原样 JSON（数组或 `{diffs:[…]}`）；路径取 `new_path` → `filename` → `file_path` → `path`，正文取 `diff` → `patch`（`diff` 为对象时取内层 `diff.diff`）；其余字段忽略，装载期补文件头转统一 diff |
 | `--issue <text>` | 文本 | 缺省空 | MR 议题描述，**原样**进入初始 user 消息；多行 / 引号由 shell 负责转义 |
 | `--taskId <id>` | 单段目录名，≤100 字符 | **必填** | 任务 id：产物落 `<tasks 根>/<id>/`（`runs/` + `audit/`）。拒绝路径分隔符 / 盘符 / 控制字符 / `<>:"\|?*` / 前导点 / 尾随点或空格 / Windows 保留名（`CON` `NUL` `COM1…`） |
-| `--tasks-dir <dir>` | 目录 | 缺省 `~/.PiAgent/tasks` | 只覆盖 tasks **根**（测试 / CI / 沙箱）；相对路径按 cwd 解析；主目录不可判定时可用它兜底 |
+| `--tasks-dir <dir>` | 目录 | 配置 `tasksDir`，否则 `/opt/review-pi/tasks`（POSIX 可写时）或 `~/.PiAgent/tasks` | 只覆盖 tasks **根**（测试 / CI / 沙箱）；相对路径按 cwd 解析；主目录不可判定时可用它兜底 |
 | `--model <id>` | 模型 id | 已废弃 | ADR-0093 阶段 1：接受但忽略并告警；检视模型只取配置 `model.default`（必须显式给出）。裸旗标 / 空值 / 重复不再报错 |
 | `--config <path>` | 文件 | 缺省 `~/.PiAgent/PiAgent.jsonc` | 替代配置文件，相对路径按 cwd 解析；**显式给出但文件不存在 = fail fast**（缺省路径缺席只提示、不报错） |
 | `--rule-skill-zip <path[,path…]>` | zip 路径（可重复） | 缺省不装载 | 规则 Skill zip；**顺序 = 执行顺序**；一个包 = 一个 skill；不自动扫描被检视仓库（ADR-0027） |
@@ -263,7 +263,7 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 | 旗标 | 取值 | 缺省 | 作用 |
 |---|---|---|---|
 | `--taskId <id>` | 单段目录名 | 无（读 cwd 索引） | 不经索引：去 `<tasks 根>/<id>/run.json` 反推最新一次 run |
-| `--tasks-dir <dir>` | 目录 | `~/.PiAgent/tasks` | tasks 根覆盖；**cwd 有索引时以索引里的 `tasksDir` 为准** |
+| `--tasks-dir <dir>` | 目录 | 配置 `tasksDir` → 缺省根 | tasks 根覆盖；**cwd 有索引时以索引里的 `tasksDir` 为准** |
 | `--path <dir>` | 目录 | 无（只打印路径） | 把 session 复制到该目录（平铺、保留文件名、同名覆盖），输出改为复制后的绝对路径 |
 
 ### 5. `version`
@@ -286,7 +286,7 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 ## 产物
 
 ```
-~/.PiAgent/tasks/<taskId>/        # --tasks-dir <dir> 可换根
+<tasks 根>/<taskId>/            # 根判定见 --tasks-dir（ADR-0137）
   runs/
     run.json                   RunRecord：模型、耗时、findings 计数、usage（分片时多 shards[]）
     session-<ts>.json          检视转录（请求 / 工具 / 相位全留痕）

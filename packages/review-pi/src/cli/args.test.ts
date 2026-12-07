@@ -239,7 +239,7 @@ test("--out 已移除：给专用迁移提示（不是裸 unknown flag）", () =
   ).toEqual({
     ok: false,
     message:
-      "--out 已移除（ADR-0033）：产物改落 ~/.PiAgent/tasks/<taskId>/，改用 --taskId <id>（--tasks-dir <dir> 只覆盖 tasks 根目录）",
+      "--out 已移除（ADR-0033）：产物改落 <tasks 根>/<taskId>/（缺省 /opt/review-pi/tasks 或 ~/.PiAgent/tasks），改用 --taskId <id>（--tasks-dir <dir> 只覆盖 tasks 根目录）",
   });
 });
 

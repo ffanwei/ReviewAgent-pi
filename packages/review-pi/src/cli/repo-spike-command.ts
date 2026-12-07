@@ -58,14 +58,15 @@ export async function runRepoSpikeCommand(
           process.stderr.write(`${line}\n`);
         };
 
-  // 落盘根（ADR-0033 同口径）：`--out` 只是显式覆盖；缺省
-  // `<tasks 根>/<taskId>`，`--tasks-dir` 只覆盖根。
+  // 落盘根（ADR-0033 / ADR-0137）：`--out` 只是显式覆盖；缺省
+  // `<tasks 根>/<taskId>`，tasks 根 = `--tasks-dir` > 配置 tasksDir > 缺省根。
   const outDir =
     args.outDir !== undefined
       ? resolve(args.outDir)
       : taskDirPath(
           resolveTasksRoot({
             ...(args.tasksDir !== undefined ? { tasksDir: args.tasksDir } : {}),
+            configTasksDir: config?.tasksDir ?? null,
           }),
           args.taskId,
         );

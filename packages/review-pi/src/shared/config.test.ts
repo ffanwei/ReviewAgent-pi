@@ -140,6 +140,23 @@ describe("loadConfig：缺省与形状", () => {
     expect(c.overridden).toContain("limits.timeouts.skillBashMs");
   });
 
+  test("tasksDir（ADR-0137）：缺省 null；文件值进快照与 overridden；空串 fail fast", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.tasksDir).toBeNull();
+    expect(configSnapshot(defaults).values["tasksDir"]).toBeNull();
+
+    const config = loadConfig({
+      configPath: writeConfig(minimalConfig(`,\n  "tasksDir": "/srv/review/tasks"`)),
+    }).config;
+    expect(config.tasksDir).toBe("/srv/review/tasks");
+    expect(config.overridden).toContain("tasksDir");
+    expect(configSnapshot(config).values["tasksDir"]).toBe("/srv/review/tasks");
+
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,\n  "tasksDir": "  "`)) }),
+    ).toThrow(/tasksDir must be a non-empty path or null/);
+  });
+
   test("全量生效值进 values，secret 只记 set", () => {
     const path = writeConfig(minimalConfig());
     const snapshot = configSnapshot(loadConfig({ configPath: path }).config);

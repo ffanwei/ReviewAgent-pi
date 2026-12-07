@@ -169,6 +169,12 @@ export interface ResolvedConfig {
   readonly version: typeof CONFIG_VERSION;
   readonly reviewer: ReviewerSettings;
   readonly model: ModelSettings;
+  /**
+   * tasks 根目录（ADR-0137）：null = 自动（POSIX 且 `/opt` 可用时
+   * `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`）；非 null 时按 cwd 解析相对路径。
+   * 显式 `--tasks-dir` 仍优先于本键。
+   */
+  readonly tasksDir: string | null;
   readonly codeintel: CodeIntelSettings;
   readonly limits: Limits;
   /** MCP 上报（ADR-0037）：未配置 = null */
@@ -444,6 +450,14 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
     throw new ConfigError(`${CONFIG_FILE_NAME}: model.presentation must be a non-empty model id or null`);
   }
 
+  // tasks 根（ADR-0137）：null / 缺席 = 自动根；非空字符串 = 显式根（相对路径按 cwd 解析）。
+  // 注意：这里只做「非空」校验，路径存在性与可写性在首次落盘时暴露。
+  const tasksDirRaw = optionalString(root.tasksDir, "tasksDir");
+  const tasksDir = tasksDirRaw === undefined ? null : tasksDirRaw.trim();
+  if (tasksDir !== null && tasksDir === "") {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: tasksDir must be a non-empty path or null`);
+  }
+
   const limits = parseLimits(root.limits, warnings);
   const mcp = parseMcp(root.mcp, warnings);
   const codeintel = parseCodeIntel(root.codeintel, warnings);
@@ -452,6 +466,7 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
     version: CONFIG_VERSION,
     reviewer: { apiKey: apiKey === "" ? null : apiKey, baseUrl, maxOutputTokens, contextWindow, stripModelPrefix, modelFallback },
     model: { default: modelDefault.trim(), presentation: modelPresentation?.trim() ?? null },
+    tasksDir,
     codeintel,
     limits,
     mcp,
@@ -485,6 +500,7 @@ function buildDefaults({
     version: CONFIG_VERSION,
     reviewer: { apiKey: null, baseUrl: OFFICIAL_REVIEWER_BASE_URL, maxOutputTokens: null, contextWindow: null, stripModelPrefix: false, modelFallback: "off" },
     model: { default: DEFAULT_MODEL_ID, presentation: null },
+    tasksDir: null,
     codeintel: DEFAULT_CODEINTEL,
     limits: DEFAULT_LIMITS,
     mcp: null,
@@ -496,7 +512,7 @@ function buildDefaults({
   return { ...base, digest: digestOf(effectiveValues(base)) };
 }
 
-const ROOT_KEYS = ["$schema", "version", "reviewer", "model", "codeintel", "limits", "mcp"] as const;
+const ROOT_KEYS = ["$schema", "version", "reviewer", "model", "tasksDir", "codeintel", "limits", "mcp"] as const;
 const REVIEWER_KEYS = ["apiKey", "baseUrl", "maxOutputTokens", "contextWindow", "stripModelPrefix", "modelFallback"] as const;
 const MODEL_KEYS = ["default", "presentation"] as const;
 const CODEINTEL_KEYS = ["languages", "excludeGlobs"] as const;
@@ -579,6 +595,7 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
     "reviewer.modelFallback": config.reviewer.modelFallback,
     "model.default": config.model.default,
     "model.presentation": config.model.presentation,
+    "tasksDir": config.tasksDir,
     "codeintel.languages": config.codeintel.languages,
     "codeintel.excludeGlobs": config.codeintel.excludeGlobs,
   };
@@ -651,6 +668,9 @@ function recordOverrides(root: Record<string, unknown>, overridden: Set<string>)
   };
   mark("reviewer", asRecordOrUndefined(root.reviewer));
   mark("model", asRecordOrUndefined(root.model));
+  if (root.tasksDir !== undefined) {
+    overridden.add("tasksDir");
+  }
   mark("codeintel", asRecordOrUndefined(root.codeintel));
   const mcp = asRecordOrUndefined(root.mcp);
   if (mcp !== undefined) {
@@ -781,8 +801,9 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
   // PiAgent 运行配置（ADR-0025）。JSONC：允许注释与尾逗号。
   // 秘密（reviewer.apiKey / mcp 的 headers）只写在这里；环境变量不再被读取。
   // 配置版本：当前只支持 1，不匹配即 fail fast。
-  // 分区导航：reviewer / model（模型接入）→ codeintel（代码智能）
-  // → mcp（外发上报，缺省整块注释）→ limits（资源与行为护栏）。
+  // 分区导航：reviewer / model（模型接入）→ tasksDir（落盘根）
+  // → codeintel（代码智能）→ mcp（外发上报，缺省整块注释）
+  // → limits（资源与行为护栏）。
   "version": 1,
 
   "reviewer": {
@@ -811,6 +832,12 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
     // 收尾总结模型（ADR-0090 后报文 / tips 零模型调用）：null = 跟随本次检视模型。
     "presentation": ${modelPresentation}
   },
+
+  // 运行记录根（ADR-0137）：一次 run 的全部产物落 <tasksDir>/<taskId>/（runs/ + audit/ + .cache/）。
+  // null = 自动：POSIX 上 /opt 存在且可写时用 /opt/review-pi/tasks（首次运行自动创建），
+  // 否则用 ~/.PiAgent/tasks（Windows 恒走后者）。相对路径按进程 cwd 解析。
+  // 显式 --tasks-dir <dir> 优先于本键（测试 / CI / 沙箱）。
+  "tasksDir": null,
 
   // 代码智能（符号 / 引用 / 调用链）启用哪些语言。检视本体读 diff，本来就不限语言；
   // 这里只控制符号级工具的扫描范围，不影响普通检视。

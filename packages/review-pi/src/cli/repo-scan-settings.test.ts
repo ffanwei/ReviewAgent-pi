@@ -27,6 +27,7 @@ function configWithRepoScan(overrides: Partial<ResolvedConfig["limits"]["repoSca
       modelFallback: "off",
     },
     model: { default: "test-model", presentation: null },
+    tasksDir: null,
     codeintel: { languages: "auto", excludeGlobs: [] },
     limits: {
       ...DEFAULT_LIMITS,

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,6 +42,23 @@ const DECOY_KEY = "sk-decoy-from-env-local";
  * 刻意与 caseId 不同源——caseId 仍由 MR 文件名派生（VUL4J-1 / MR-1234）。
  */
 const CLI_TASK_ID = "t-1";
+
+/**
+ * ADR-0137：POSIX 上 `/opt` 存在且可写时，缺省 tasks 根 = `/opt/review-pi/tasks`。
+ * 这种机器上「缺省落 home」用例不适用（进程级无法注入探测），直接跳过；
+ * home 兜底分支由 `shared/tasks-dir.test.ts` 用注入覆盖。
+ */
+const preferredTasksRootUsable = (() => {
+  if (process.platform === "win32") {
+    return false;
+  }
+  try {
+    accessSync("/opt", constants.W_OK);
+    return statSync("/opt").isDirectory();
+  } catch {
+    return false;
+  }
+})();
 
 const tempDirs: string[] = [];
 
@@ -319,6 +336,8 @@ interface RunBinOptions {
   readonly boundaryMaxDiffChars?: number;
   /** 直接指定配置文件全文（覆盖默认最小配置） */
   readonly configText?: string;
+  /** 配置 `tasksDir`（ADR-0137 进程面用例；绝对路径） */
+  readonly tasksDir?: string;
   /** 配置文件落点（缺省 = 子进程 cwd 的 PiAgent.jsonc） */
   readonly configPath?: string;
   /**
@@ -354,6 +373,7 @@ function minimalConfigText(options: RunBinOptions): string {
       reviewer,
       // ADR-0093 阶段 1：model.default 是检视模型唯一来源，配置必须显式给出
       model: { default: REVIEW_MODEL_ID },
+      ...(options.tasksDir !== undefined ? { tasksDir: options.tasksDir } : {}),
       // 进程面用例的哨兵候选指向 diff 之外的文件（sample.txt / README.md），
       // 与本开关无关；显式关闭以保留既有输出断言。默认开启行为由 run 层
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
@@ -897,8 +917,8 @@ test(
   180_000,
 );
 
-test(
-  "缺省落盘根（ADR-0033）：不传 --tasks-dir 时产到 <home>/.PiAgent/tasks/<taskId>/",
+test.skipIf(preferredTasksRootUsable)(
+  "缺省落盘根（ADR-0033 / ADR-0137）：/opt 不可用时产到 <home>/.PiAgent/tasks/<taskId>/",
   async () => {
     const stub = await startLoopbackStub(oneFindingCorpus());
     try {
@@ -917,7 +937,7 @@ test(
       expect(readdirSync(path.join(taskDir, "audit"))).toHaveLength(1);
       // 参数回显报的是生效的 tasks 根（并标注「缺省」来源）+ 任务 id 本身
       expect(run.stderr).toContain(path.join(run.home, ".PiAgent", "tasks"));
-      expect(run.stderr).toContain("缺省：~/.PiAgent/tasks");
+      expect(run.stderr).toContain("（缺省）");
       expect(run.stderr).toContain("--taskId");
       expect(run.stderr).toContain("home-task");
       expect(run.stderr).not.toContain("--out");
@@ -926,6 +946,54 @@ test(
       expect(existsSync(path.join(run.cwd, "review-result.json"))).toBe(true);
     } finally {
       await stub.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "配置 tasksDir 决定落盘根；--tasks-dir 又优先于配置（ADR-0137）",
+  async () => {
+    const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
+    writeFileSync(mrFile, goldenFixture("vul4j-1.diff"), "utf8");
+    const configuredRoot = makeTempDir("review-pi-cli-config-tasks-");
+    const flagRoot = makeTempDir("review-pi-cli-flag-tasks-");
+
+    // 每个 stub 只够一次 run 的脚本回复：两次 run 各起一个。
+    const configStub = await startLoopbackStub(oneFindingCorpus());
+    try {
+      const fromConfig = await runBin(
+        ["review", "--repo", repoFixturePath("sample"), "--mr-diff", mrFile, "--taskId", "cfg-task"],
+        { ...stubEnv(configStub.baseUrl), tasksDir: configuredRoot },
+      );
+      expect(fromConfig.status, fromConfig.stderr).toBe(0);
+      expect(existsSync(path.join(configuredRoot, "cfg-task", "runs", "run.json"))).toBe(true);
+      expect(fromConfig.stderr).toContain("（PiAgent.jsonc tasksDir）");
+    } finally {
+      await configStub.close();
+    }
+
+    const flagStub = await startLoopbackStub(oneFindingCorpus());
+    try {
+      const fromFlag = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          mrFile,
+          "--taskId",
+          "flag-task",
+          "--tasks-dir",
+          flagRoot,
+        ],
+        { ...stubEnv(flagStub.baseUrl), tasksDir: configuredRoot },
+      );
+      expect(fromFlag.status, fromFlag.stderr).toBe(0);
+      expect(existsSync(path.join(flagRoot, "flag-task", "runs", "run.json"))).toBe(true);
+      expect(existsSync(path.join(configuredRoot, "flag-task"))).toBe(false);
+    } finally {
+      await flagStub.close();
     }
   },
   180_000,

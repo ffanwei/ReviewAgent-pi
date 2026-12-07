@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0136）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0137）。
 
 ## 记录纪律
 
@@ -22,6 +22,7 @@
 | ADR-0024 | ADR-0027 | 产物路径里的实验段（`review-pi-cli` / `runs/vul4j`） |
 | ADR-0008 / ADR-0009 / ADR-0028 | ADR-0035 | 评测仪器归属、内核 vendoring、六包发行形态 |
 | ADR-0027（决策 2） | ADR-0036 | cwd 只留 `review-result.json` → 另加隐藏的 `.review-pi-session.json` 寻址索引 |
+| ADR-0033（决策 2：tasks 根固定、不新增配置键） | ADR-0137 | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省改 `/opt/review-pi/tasks`，`--tasks-dir` 仍最高优先 |
 | ADR-0009 / ADR-0010 / ADR-0014 的字节把守手段 | ADR-0038 | 退役「对照 DSH 历史审计真源逐字节相等」；改为结构性质 + 端到端能力断言（产品级逐字节仍保留） |
 | ADR-0031（决策 1：打印点） | ADR-0043 | 参数回显从「run 结束后」提前到「开跑前」；内容与 stderr-only 纪律不变 |
 | ADR-0017（severity/confidence 分档） | ADR-0052 | `severity` 三档 → 四档；confidence 高/中分界 0.8 → 0.7；新增中文 tips 置信度过滤 |
@@ -139,6 +140,7 @@
 | [ADR-0134](0134-repo-review-mcp-call-log.md) | 全仓检视补写 `<out>/runs/mcp.json`：与 PR 同形，全量记录四个全仓业务工具（含按文件上报）的输入 / 输出 / 时间 |
 | [ADR-0135](0135-repo-resume-allow-config-change.md) | `repo-review --resume` 新增 `--allow-config-change`：放行 configHash（模型 / 规则包 / 运行参数），done 组保留旧结果、剩余组按新配置跑；快照与计划仍严格校验 |
 | [ADR-0136](0136-repo-group-concurrency-cap-16.md) | 全仓组并发 `groupConcurrency` / `--group-concurrency` 上限 5 → 16（含 16）；缺省仍 1，运行时调度不变 |
+| [ADR-0137](0137-tasks-root-config-and-opt-default.md) | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省 `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`；优先级 `--tasks-dir` > 配置 > 缺省；`export` best-effort 读配置 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 
