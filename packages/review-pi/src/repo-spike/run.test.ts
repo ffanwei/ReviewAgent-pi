@@ -687,3 +687,53 @@ test("组墙钟预算耗尽：临时错误也不再整组重试", async () => {
   expect(job.groups[0]?.status).toBe("failed");
   expect(job.groups[0]?.attempts).toBe(1);
 });
+
+test("并发组：request-timeline 按组隔离，各自写满本组请求", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+  write(root, "src/b.ts", "export const b = 2;\n");
+
+  // 每组各自一条回复脚本（按请求体里的文件内容分派）：fake 脚本按调用顺序
+  // 消费，并发组共用一条队列会让阶段拿错回复。每次响应延迟 15ms，强制两组
+  // 在时间线上交错——没有 ALS 隔离时全局 sink 会被后启动的组覆盖。
+  const scripts = [fakeFetch(sixPhase()), fakeFetch(sixPhase())];
+  const delayedFetch = (async (
+    input: Parameters<(typeof scripts)[0]["fetch"]>[0],
+    init?: Parameters<(typeof scripts)[0]["fetch"]>[1],
+  ) => {
+    let body = "";
+    if (input instanceof Request) {
+      body = await input.clone().text();
+    } else if (typeof init?.body === "string") {
+      body = init.body;
+    }
+    const index = body.includes("export const a = 1") ? 0 : 1;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return scripts[index]!.fetch(input, init);
+  }) as (typeof scripts)[0]["fetch"];
+
+  const code = await runRepoSpike(
+    options(root, out, { groupBy: "files", maxFilesPerGroup: 1, groupConcurrency: 2 }),
+    {
+      apiKey: "test-key",
+      baseUrl: "http://example.invalid",
+      fetch: delayedFetch,
+      now: () => new Date("2026-11-24T00:00:00.000Z"),
+    },
+  );
+  expect(code).toBe(0);
+
+  const runsRoot = path.join(out, "runs");
+  const groupDirs = readdirSync(runsRoot).filter((name) => name.startsWith("g"));
+  expect(groupDirs).toHaveLength(2);
+  for (const slug of groupDirs) {
+    const timelinePath = path.join(runsRoot, slug, "runs", "request-timeline.jsonl");
+    const entries = readFileSync(timelinePath, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { kind: string });
+    // 六阶段 = 六次逻辑请求；每组的文件只应包含自己的这六条。
+    expect(entries.filter((entry) => entry.kind === "request")).toHaveLength(6);
+  }
+});

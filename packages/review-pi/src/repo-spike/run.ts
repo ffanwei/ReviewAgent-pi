@@ -6,6 +6,7 @@ import type { FetchFunction } from "@earendil-works/pi-ai";
 import type { GenericReviewLimits, LanguageRulesLimits } from "../shared/config-limits.js";
 
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import { runWithRequestTimelineScope } from "../observability/request-timeline.js";
 import {
   createUsageLedger,
   mergeUsageSummaries,
@@ -362,29 +363,34 @@ export async function runRepoSpike(
       delete jobGroup.error;
       await persistJob();
       try {
-        const outcome = await runReviewOutcome({
-          caseId,
-          repoPath,
-          diff: synthetic.diff,
-          reviewMode: "repo",
-          fileSnapshot: synthetic.snapshot,
-          issueDescription: ISSUE_DESCRIPTION,
-          apiKey,
-          ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
-          ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
-          runtime: groupRuntime,
-          fetch: fetchFn,
-          runsRoot,
-          rep: 1,
-          usageLedger: groupLedger,
-          ...(options.ruleSkillZips !== undefined
-            ? { ruleSkillZips: options.ruleSkillZips }
-            : {}),
-          ...(options.ruleSkillDirs !== undefined
-            ? { ruleSkillDirs: options.ruleSkillDirs }
-            : {}),
-          ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
-        });
+        // 请求时间线 sink 是 AsyncLocalStorage 作用域内的单值（ADR-0076）：
+        // repo 组并发走独立 worker 池，不在 runPasses 的 scope 里；每组各包
+        // 一层，避免并发组互相覆盖 request-timeline.jsonl。
+        const outcome = await runWithRequestTimelineScope(() =>
+          runReviewOutcome({
+            caseId,
+            repoPath,
+            diff: synthetic.diff,
+            reviewMode: "repo",
+            fileSnapshot: synthetic.snapshot,
+            issueDescription: ISSUE_DESCRIPTION,
+            apiKey,
+            ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
+            ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
+            runtime: groupRuntime,
+            fetch: fetchFn,
+            runsRoot,
+            rep: 1,
+            usageLedger: groupLedger,
+            ...(options.ruleSkillZips !== undefined
+              ? { ruleSkillZips: options.ruleSkillZips }
+              : {}),
+            ...(options.ruleSkillDirs !== undefined
+              ? { ruleSkillDirs: options.ruleSkillDirs }
+              : {}),
+            ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
+          }),
+        );
         if (outcome.kind === "skipped") {
           const skipped = withGroupUsage(
             skippedOutcome(synthetic, outcome.skip.reason),
