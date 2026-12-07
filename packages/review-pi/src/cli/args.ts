@@ -66,6 +66,15 @@ const KNOWN_CONFIG_FLAGS: readonly string[] = ["--config", "--force", "--from-en
 /** export 子命令的已知旗标（ADR-0036 只寻址与复制 + ADR-0072 `--native` 表示切换 + ADR-0074 `--trace`，不碰配置） */
 const KNOWN_EXPORT_FLAGS: readonly string[] = ["--taskId", "--tasks-dir", "--path", "--trace"];
 
+/** clean 子命令的已知旗标（ADR-0138：只清理 tasks 根下的任务目录） */
+const KNOWN_CLEAN_FLAGS: readonly string[] = ["--older-than", "--keep-latest", "--task", "--root", "--config"];
+
+/** clean 可重复旗标：多个任务 id / 多个根 */
+const REPEATABLE_CLEAN_FLAGS: readonly string[] = ["--task", "--root"];
+
+/** clean 的无值布尔旗标 */
+const CLEAN_BOOLEAN_FLAGS = new Set(["--dry-run", "--apply", "--all-known", "--only-logs", "--json", "--quiet"]);
+
 /** repo-spike（一次性全仓探针）的已知旗标 */
 const KNOWN_REPO_SPIKE_FLAGS: readonly string[] = [
   "--repo",
@@ -111,6 +120,7 @@ export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <dif
        review-pi smoke [--model <id>] [--config <path>]
        review-pi config <init|show> [--config <path>] [--force] [--from-env <file>] [--json]
        review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]
+       review-pi clean (--task <id>... | --older-than <duration> [--keep-latest <n>]) [--apply] [--root <dir>]... [--all-known] [--only-logs] [--json] [--quiet] [--config <path>]
        review-pi repo-review --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
        review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
        review-pi version [--json]
@@ -118,6 +128,7 @@ export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <dif
   （smoke = 网关冒烟自检，双探针：网关健康 + 模型可达，输出人话诊断）
   （config init = 写缺省 JSONC；config show = 脱敏打印生效配置与来源）
   （export = 单行打印主 / skill session 的绝对路径，逗号分隔、主在前；缺省 OpenCode 兼容版、--native 原生；--path 复制到目录）
+  （clean = tasks 目录清理：缺省 dry-run，--apply 才删；只处理任务目录，不跟随符号链接）
   （repo-review = 全仓扫描：枚举文件 → 按目录/文件数分组 → 每组一次现有检视流水线；repo-spike 为兼容别名）
   （version = 产品版本单行；--json 额外给出 Node 与内核四包实际版本，不加载配置）
 
@@ -178,6 +189,19 @@ export 旗标：
   --path    <dir>        把本次 run 的 session 复制到该目录，返回复制后的绝对路径
   --native               返回 pi 原生转录（缺省返回 OpenCode 兼容版，见 ADR-0072）
   --trace   <dir>        导出 opencode-trace 兼容 bundle（manifest.json + sessions/，见 ADR-0074）
+
+clean 旗标（ADR-0138）：
+  --task <id>            只清理指定任务（可重复；与 --older-than / --keep-latest 互斥）
+  --older-than <dur>     只清理最近活动早于 <dur> 的任务（如 30d / 12h / 90m / 1w）
+  --keep-latest <n>      每个根保留最新 n 个任务（按最近活动时间；与 --older-than 同时给时取 AND）
+  --apply                真正删除（缺省 dry-run，只打印计划）
+  --dry-run              显式 dry-run（与 --apply 互斥）
+  --root <dir>           显式根（可重复；出现即只清理这些根，不再并入配置 / 缺省根）
+  --all-known            在根集合中追加 /opt/review-pi/tasks 与 ~/.PiAgent/tasks
+  --only-logs            只删转录 / opencode / opencode-trace，保留 run.json / reviews_*.json / audit
+  --json                 机器可读清单（调度器消费）
+  --quiet                不逐条打印，只给汇总
+  --config <path>        配置文件显式路径（用于解析配置 tasksDir）
 
 version 旗标：
   --json                 输出机器可读快照（产品 / Node / 内核四包实际解析版本）`;
@@ -360,12 +384,42 @@ export interface ExportCliArgs {
   readonly traceDir?: string;
 }
 
+/**
+ * 解析后的 `clean` 子命令参数（ADR-0138）：tasks 目录清理。
+ *
+ * 缺省 dry-run；`--apply` 才删。删除范围必须至少给一个边界
+ * （`--task` 或 `--older-than` / `--keep-latest`），拒绝无条件全删。
+ */
+export interface CleanCliArgs {
+  /** true = 真正删除；false / 缺席 = dry-run，只打印计划 */
+  readonly apply: boolean;
+  /** 只清理「最近活动时间」早于此值的任务（毫秒） */
+  readonly olderThanMs?: number;
+  /** 每个根保留最新 N 个任务（按最近活动时间） */
+  readonly keepLatest?: number;
+  /** 定向清理的任务 id（可重复；与 olderThanMs / keepLatest 互斥） */
+  readonly tasks?: readonly string[];
+  /** 显式根（可重复；出现即替换默认根集合） */
+  readonly roots?: readonly string[];
+  /** 在根集合中追加 `/opt/review-pi/tasks` 与 `~/.PiAgent/tasks` */
+  readonly allKnown?: boolean;
+  /** 只删转录 / opencode / opencode-trace，保留结果与审计 */
+  readonly onlyLogs?: boolean;
+  /** 机器可读输出（调度器消费） */
+  readonly json?: boolean;
+  /** 不逐条打印，只给汇总 */
+  readonly quiet?: boolean;
+  /** 配置文件显式路径（用于解析配置 `tasksDir`） */
+  readonly configPath?: string;
+}
+
 /** 解析结果：子命令 + 参数，或用法错误消息（调用方负责呈现与退出码） */
 export type ParseCliArgsResult =
   | { readonly ok: true; readonly command: "review"; readonly args: ReviewCliArgs }
   | { readonly ok: true; readonly command: "smoke"; readonly args: SmokeCliArgs }
   | { readonly ok: true; readonly command: "config"; readonly args: ConfigCliArgs }
   | { readonly ok: true; readonly command: "export"; readonly args: ExportCliArgs }
+  | { readonly ok: true; readonly command: "clean"; readonly args: CleanCliArgs }
   | { readonly ok: true; readonly command: "repo-spike"; readonly args: RepoSpikeCliArgs }
   | { readonly ok: true; readonly command: "repo-review"; readonly args: RepoSpikeCliArgs }
   | { readonly ok: true; readonly command: "version"; readonly args: VersionCliArgs }
@@ -686,6 +740,9 @@ export function parseCliArgs(argv: readonly string[]): ParseCliArgsResult {
   if (command === "export") {
     return parseExportCommand(rest);
   }
+  if (command === "clean") {
+    return parseCleanCommand(rest);
+  }
   if (command === "repo-spike" || command === "repo-review") {
     return parseRepoSpikeCommand(rest, command);
   }
@@ -700,8 +757,8 @@ export function parseCliArgs(argv: readonly string[]): ParseCliArgsResult {
       ok: false,
       message:
         argv.length === 0
-          ? "missing command (expected `review`, `smoke`, `config`, `export`, `repo-review`, `repo-spike` or `version`)"
-          : `unknown command ${JSON.stringify(command)} (expected \`review\`, \`smoke\`, \`config\`, \`export\`, \`repo-review\`, \`repo-spike\` or \`version\`)`,
+          ? "missing command (expected `review`, `smoke`, `config`, `export`, `clean`, `repo-review`, `repo-spike` or `version`)"
+          : `unknown command ${JSON.stringify(command)} (expected \`review\`, \`smoke\`, \`config\`, \`export\`, \`clean\`, \`repo-review\`, \`repo-spike\` or \`version\`)`,
     };
   }
   const booleanFlags = command === "review" ? stripReviewBooleanFlags(rest) : undefined;
@@ -1276,6 +1333,195 @@ function parseExportCommand(rest: readonly string[]): ParseCliArgsResult {
       ...(traceDir !== undefined ? { traceDir } : {}),
     },
   };
+}
+
+/**
+ * clean 子命令（ADR-0138）：tasks 目录清理。
+ *
+ * - 缺省 dry-run，`--apply` 才真正删除；
+ * - 删除范围必须至少给一个边界：`--task`（定向）或 `--older-than` / `--keep-latest`（批量）；
+ * - `--task` 与批量过滤互斥，避免「既指定任务又按年龄筛掉」的歧义；
+ * - 旗标只做语法校验，根解析 / 安全护栏 / 实际删除在执行层。
+ */
+function parseCleanCommand(rest: readonly string[]): ParseCliArgsResult {
+  const stripped = stripCleanBooleanFlags(rest);
+  if (!stripped.ok) {
+    return stripped;
+  }
+  const flags = parseFlags(stripped.tokens, KNOWN_CLEAN_FLAGS, REPEATABLE_CLEAN_FLAGS);
+  if (!flags.ok) {
+    return flags;
+  }
+  if (stripped.apply && stripped.dryRun) {
+    return { ok: false, message: "conflicting flags --apply and --dry-run" };
+  }
+
+  const olderThanRaw = flags.values.get("--older-than");
+  let olderThanMs: number | undefined;
+  if (olderThanRaw !== undefined) {
+    const parsed = parseDurationMs(olderThanRaw, "--older-than");
+    if (!parsed.ok) {
+      return parsed;
+    }
+    olderThanMs = parsed.ms;
+  }
+
+  const keepLatestRaw = flags.values.get("--keep-latest");
+  let keepLatest: number | undefined;
+  if (keepLatestRaw !== undefined) {
+    const parsed = parseNonNegativeInt(keepLatestRaw, "--keep-latest");
+    if (!parsed.ok) {
+      return parsed;
+    }
+    keepLatest = parsed.value;
+  }
+
+  const tasks: string[] = [];
+  for (const raw of flags.repeated.get("--task") ?? []) {
+    const checked = checkTaskId(raw);
+    if (!checked.ok) {
+      return checked;
+    }
+    if (!tasks.includes(checked.taskId)) {
+      tasks.push(checked.taskId);
+    }
+  }
+  if (tasks.length > 0 && (olderThanMs !== undefined || keepLatest !== undefined)) {
+    return {
+      ok: false,
+      message: "conflicting flags --task and --older-than / --keep-latest (choose one cleanup mode)",
+    };
+  }
+  if (tasks.length === 0 && olderThanMs === undefined && keepLatest === undefined) {
+    return {
+      ok: false,
+      message: "clean requires one of --task <id>, --older-than <duration>, or --keep-latest <n>",
+    };
+  }
+
+  const roots: string[] = [];
+  for (const raw of flags.repeated.get("--root") ?? []) {
+    if (raw.trim().length === 0) {
+      return {
+        ok: false,
+        message: `invalid --root ${JSON.stringify(raw)}: must be a non-empty directory path`,
+      };
+    }
+    if (!roots.includes(raw)) {
+      roots.push(raw);
+    }
+  }
+
+  const config = parseConfigFlag(flags.values);
+  if (!config.ok) {
+    return config;
+  }
+
+  return {
+    ok: true,
+    command: "clean",
+    args: {
+      apply: stripped.apply,
+      ...(olderThanMs !== undefined ? { olderThanMs } : {}),
+      ...(keepLatest !== undefined ? { keepLatest } : {}),
+      ...(tasks.length > 0 ? { tasks } : {}),
+      ...(roots.length > 0 ? { roots } : {}),
+      ...(stripped.allKnown ? { allKnown: true } : {}),
+      ...(stripped.onlyLogs ? { onlyLogs: true } : {}),
+      ...(stripped.json ? { json: true } : {}),
+      ...(stripped.quiet ? { quiet: true } : {}),
+      ...(config.configPath !== undefined ? { configPath: config.configPath } : {}),
+    },
+  };
+}
+
+function stripCleanBooleanFlags(rest: readonly string[]): {
+  readonly ok: true;
+  readonly tokens: readonly string[];
+  readonly apply: boolean;
+  readonly dryRun: boolean;
+  readonly allKnown: boolean;
+  readonly onlyLogs: boolean;
+  readonly json: boolean;
+  readonly quiet: boolean;
+} | { readonly ok: false; readonly message: string } {
+  const counts = new Map<string, number>();
+  const tokens: string[] = [];
+  for (const token of rest) {
+    if (CLEAN_BOOLEAN_FLAGS.has(token)) {
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+    } else {
+      tokens.push(token);
+    }
+  }
+  for (const flag of CLEAN_BOOLEAN_FLAGS) {
+    if ((counts.get(flag) ?? 0) > 1) {
+      return { ok: false, message: `duplicate flag ${flag}` };
+    }
+  }
+  return {
+    ok: true,
+    tokens,
+    apply: counts.has("--apply"),
+    dryRun: counts.has("--dry-run"),
+    allKnown: counts.has("--all-known"),
+    onlyLogs: counts.has("--only-logs"),
+    json: counts.has("--json"),
+    quiet: counts.has("--quiet"),
+  };
+}
+
+const DURATION_UNIT_MS: Readonly<Record<string, number>> = {
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+  w: 604_800_000,
+};
+
+function parseDurationMs(
+  raw: string,
+  flag: string,
+): { readonly ok: true; readonly ms: number } | { readonly ok: false; readonly message: string } {
+  const match = /^(\d+)([smhdw])$/i.exec(raw.trim());
+  if (match === null) {
+    return {
+      ok: false,
+      message: `invalid ${flag} ${JSON.stringify(raw)}: expected <n><s|m|h|d|w> (e.g. 30d, 12h, 90m)`,
+    };
+  }
+  const amount = Number(match[1] ?? "0");
+  const unit = (match[2] ?? "").toLowerCase();
+  const multiplier = DURATION_UNIT_MS[unit];
+  if (multiplier === undefined) {
+    return {
+      ok: false,
+      message: `invalid ${flag} ${JSON.stringify(raw)}: expected <n><s|m|h|d|w> (e.g. 30d, 12h, 90m)`,
+    };
+  }
+  const ms = amount * multiplier;
+  if (!Number.isSafeInteger(ms)) {
+    return { ok: false, message: `invalid ${flag} ${JSON.stringify(raw)}: duration is too large` };
+  }
+  return { ok: true, ms };
+}
+
+function parseNonNegativeInt(
+  raw: string,
+  flag: string,
+): { readonly ok: true; readonly value: number } | { readonly ok: false; readonly message: string } {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `invalid ${flag} ${JSON.stringify(raw)}: expected a non-negative integer`,
+    };
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value)) {
+    return { ok: false, message: `invalid ${flag} ${JSON.stringify(raw)}: value is too large` };
+  }
+  return { ok: true, value };
 }
 
 /** 剥离 export 的无值布尔旗标 `--native`（旗标循环是 k-v 成对，布尔必须先摘除） */

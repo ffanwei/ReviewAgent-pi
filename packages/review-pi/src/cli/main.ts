@@ -72,6 +72,7 @@ import { measureDiffScale } from "../run/mr-boundary-guard.js";
 import { listChangedFilePaths } from "../run/mr-input.js";
 import { runReviewOutcome, type ReviewRunOutcome } from "../run/review-run.js";
 import { runExportCommand } from "./export-command.js";
+import { runCleanCommand } from "./clean-command.js";
 import { runRepoSpikeCommand } from "./repo-spike-command.js";
 import {
   ConfigError,
@@ -993,6 +994,8 @@ function main(): void {
     command = runSmokeCommand(parsed.args, config);
   } else if (parsed.command === "repo-spike" || parsed.command === "repo-review") {
     command = runRepoSpikeCommand(parsed.args, config);
+  } else if (parsed.command === "clean") {
+    command = runCleanCommand(parsed.args, config);
   } else {
     command = runReviewCommand(parsed.args, config);
   }

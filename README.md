@@ -123,6 +123,7 @@ npm rm -g @baize/review-pi           # 卸载（嵌套依赖一并移除）
 | `smoke` | 网关双探针自检（网关健康 + 模型可达） | 是 / 是 | stdout 人话诊断 |
 | `config init\|show` | 写缺省模板 / 脱敏查看生效值 | 是 / 否 | 配置文件 / 诊断文本 |
 | `export` | 打印或复制本次 run 的 session 路径 | 否 / 否 | stdout 绝对路径 |
+| `clean` | 清理 tasks 下过期的任务目录（缺省 dry-run） | 是 / 否 | 计划 / 删除清单 |
 | `version` | 打印产品版本（`--json` 含 Node 与内核四包） | 否 / 否 | stdout 单行 / JSON |
 
 不带子命令执行 `review-pi` 会把完整用法打到 stderr 并 `exit 1`（**仍没有 `--help`**）。查版本用 `review-pi version`（等价 `--version` / `-v`）：stdout 单行、不加载配置；`version --json` 输出产品 / Node / 内核四包实际解析版本（ADR-0079）。未知子命令、未知旗标同样 `exit 1` + usage。
@@ -206,6 +207,24 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 - 索引是隐藏文件，**别提交进仓库**；`export` 找不到索引 / 任务 / 文件时 `exit 1` 并给人话原因（不返回幽灵路径）。
 - `--path` 目标目录不存在则创建（相对 cwd），**平铺、保留原文件名、同名覆盖**；输出改为复制后的绝对路径。
 
+### 4. 清理 tasks（`clean`）
+
+`tasks/<taskId>/` 下的 `session-*.json`、`opencode/`、`audit/` 会随每次 run 累积。`clean` 按时间 / 数量保留策略删除任务目录；**缺省 dry-run**，加 `--apply` 才真正删除。
+
+```bash
+review-pi clean --older-than 30d                      # 只看计划，不动文件
+review-pi clean --apply --older-than 30d --keep-latest 3
+review-pi clean --apply --task change-001 --root /opt/review-pi/tasks
+review-pi clean --apply --all-known --older-than 90d --keep-latest 2
+review-pi clean --apply --older-than 7d --only-logs   # 只删转录/trace，保留结果与审计
+```
+
+- **边界必备**：`--task`（定向）或 `--older-than` / `--keep-latest`（批量）至少给一个；`--task` 与批量过滤互斥。
+- `--keep-latest 3` = 每个根保留最近活动的前 3 个任务，其余再按 `--older-than` 筛（两者 AND）。
+- **根**：缺省为生效根（`--tasks-dir` / 配置 `tasksDir` / `/opt/review-pi/tasks` / `~/.PiAgent/tasks`）；`--root` 显式替换；`--all-known` 追加 `/opt/review-pi/tasks` 与 `~/.PiAgent/tasks`。
+- **安全**：只处理根的直接子目录，且必须有 `runs/` 或 `job.json`；不跟随符号链接；`job.json.status=running` 永不删；单条失败不中断，有失败 `exit 1`。
+- **调度**：cron / systemd timer / Windows 任务计划程序定期执行 `review-pi clean --apply ...`；`--json` 供调度器消费。
+
 ## 参数总表
 
 ### 0. 通用解析规则
@@ -266,7 +285,25 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 | `--tasks-dir <dir>` | 目录 | 配置 `tasksDir` → 缺省根 | tasks 根覆盖；**cwd 有索引时以索引里的 `tasksDir` 为准** |
 | `--path <dir>` | 目录 | 无（只打印路径） | 把 session 复制到该目录（平铺、保留文件名、同名覆盖），输出改为复制后的绝对路径 |
 
-### 5. `version`
+### 5. `clean`
+
+| 旗标 | 取值 | 缺省 | 作用 |
+|---|---|---|---|
+| `--task <id>` | 单段目录名，可重复 | 无 | 定向清理指定任务；与 `--older-than` / `--keep-latest` 互斥 |
+| `--older-than <dur>` | `30d` / `12h` / `90m` / `1w` | 无 | 只清理最近活动早于该时长的任务 |
+| `--keep-latest <n>` | 非负整数 | 无 | 每个根保留最新 n 个任务（按最近活动时间）；与 `--older-than` 同时给时取 AND |
+| `--apply` | 无值 | 关（dry-run） | 真正删除；不给只打印计划 |
+| `--dry-run` | 无值 | 默认生效 | 显式 dry-run；与 `--apply` 同时给 = 用法错误 |
+| `--root <dir>` | 目录，可重复 | 生效根 | 显式根；出现即只清理这些根，不再并入配置 / 缺省根 |
+| `--all-known` | 无值 | 关 | 在根集合中追加 `/opt/review-pi/tasks` 与 `~/.PiAgent/tasks` |
+| `--only-logs` | 无值 | 关 | 只删 `session-*.json` / `opencode/` / `opencode-trace/`，保留 `run.json` / `reviews_*.json` / `audit/` |
+| `--json` | 无值 | 关 | 输出机器可读报告（调度器消费） |
+| `--quiet` | 无值 | 关 | 不逐条打印，只给汇总 |
+| `--config <path>` | 文件 | 用户级路径 | 配置文件（用于解析配置 `tasksDir`） |
+
+`clean` 需要装载配置（拿 `tasksDir`），但不需要 apiKey、不调模型。删除的是任务目录本身；`--only-logs` 只删大体积转录，不动结果与审计。被清理的任务目录如果仍是某个 cwd 索引的目标，`export` 会按既有契约 `exit 1` 并报错（不返回幽灵路径）。
+
+### 6. `version`
 
 | 旗标 | 取值 | 缺省 | 作用 |
 |---|---|---|---|
@@ -274,7 +311,7 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 
 人读形态 stdout 恰好一行 `review-pi <version>`；不加载配置、不需要 key（ADR-0079）。顶层 `--version` / `-v` 与 `version` 子命令等价。
 
-### 6. 已移除的旗标（会 `exit 1` 并给迁移提示）
+### 7. 已移除的旗标（会 `exit 1` 并给迁移提示）
 
 | 旧旗标 | 替代 |
 |---|---|

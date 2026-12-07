@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0137）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0138）。
 
 ## 记录纪律
 
@@ -141,6 +141,7 @@
 | [ADR-0135](0135-repo-resume-allow-config-change.md) | `repo-review --resume` 新增 `--allow-config-change`：放行 configHash（模型 / 规则包 / 运行参数），done 组保留旧结果、剩余组按新配置跑；快照与计划仍严格校验 |
 | [ADR-0136](0136-repo-group-concurrency-cap-16.md) | 全仓组并发 `groupConcurrency` / `--group-concurrency` 上限 5 → 16（含 16）；缺省仍 1，运行时调度不变 |
 | [ADR-0137](0137-tasks-root-config-and-opt-default.md) | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省 `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`；优先级 `--tasks-dir` > 配置 > 缺省；`export` best-effort 读配置 |
+| [ADR-0138](0138-tasks-clean-command.md) | 新增 `review-pi clean`：缺省 dry-run、`--apply` 才删；`--task` / `--older-than` / `--keep-latest` 至少一个边界；多根（`--root` / `--all-known`）、`--only-logs`、running job 与符号链接护栏；调度留在外部 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

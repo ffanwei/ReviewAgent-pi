@@ -4848,3 +4848,30 @@ test(
   },
   30_000,
 );
+
+test(
+  "clean（ADR-0138）：缺省 dry-run，进程面可解析根并输出 JSON 计划",
+  async () => {
+    const root = makeTempDir("review-pi-cli-clean-");
+    mkdirSync(path.join(root, "t-1", "runs"), { recursive: true });
+    writeFileSync(path.join(root, "t-1", "runs", "run.json"), "{}", "utf8");
+
+    const run = await runBin(
+      ["clean", "--older-than", "0d", "--root", root, "--json"],
+      { timeoutMs: 30_000 },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const report = JSON.parse(run.stdout) as {
+      mode: string;
+      roots: string[];
+      candidates: Array<{ taskId: string }>;
+      deleted: unknown[];
+    };
+    expect(report.mode).toBe("dry-run");
+    expect(report.roots).toHaveLength(1);
+    expect(report.candidates.map((task) => task.taskId)).toEqual(["t-1"]);
+    expect(report.deleted).toEqual([]);
+    expect(existsSync(path.join(root, "t-1", "runs", "run.json"))).toBe(true);
+  },
+  60_000,
+);
