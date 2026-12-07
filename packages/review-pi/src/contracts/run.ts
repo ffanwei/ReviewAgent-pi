@@ -424,12 +424,45 @@ export interface LiteAuditRecord {
   readonly maxRounds: number;
 }
 
+/** 工具预算拒绝原因（审计 `denied` 的键集） */
+export type ToolBudgetDenyReason =
+  | "total"
+  | "sharedPool"
+  | "fileCap"
+  | "externalFileCap"
+  | "phase6"
+  | "hopDepth"
+  | "disabled"
+  | "attempts";
+
+/** 每文件工具预算留痕（大 diff 方案 §8）：按片 / 组分配，审计只读投影 */
+export interface ToolBudgetAudit {
+  readonly mode: "off" | "shadow" | "enforce";
+  readonly total: number;
+  readonly executed: number;
+  readonly attempts: number;
+  readonly floorPerFile: number;
+  readonly perFileCap: number;
+  readonly reserve: number;
+  readonly sharedPool: number;
+  readonly sharedUsed: number;
+  readonly phase6Pool: number;
+  readonly phase6Used: number;
+  readonly byFile: Readonly<Record<string, number>>;
+  readonly externalByFile: Readonly<Record<string, number>>;
+  readonly byHop: Readonly<Record<string, number>>;
+  readonly unreadFiles: readonly string[];
+  readonly denied: Readonly<Record<ToolBudgetDenyReason, number>>;
+}
+
 export interface RunAudit {
   readonly requests: readonly WireRequest[];
   readonly toolCallLog: readonly ToolCallRecord[];
   readonly phaseLog: readonly PhaseRecord[];
   /** lite 阶段档：只在 lite 模式出现；full 路径整键缺席 */
   readonly lite?: LiteAuditRecord;
+  /** 工具预算：接入预算的执行路径出现；直调内核 / 无预算测试整键缺席 */
+  readonly toolBudget?: ToolBudgetAudit;
   readonly rejections: readonly CandidateRejection[];
   readonly cacheBreaks: readonly CacheBreakRecord[];
   readonly truncated: boolean;

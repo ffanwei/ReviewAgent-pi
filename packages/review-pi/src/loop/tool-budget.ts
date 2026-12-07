@@ -146,6 +146,11 @@ export class ToolBudget {
     this.disabledTools = new Set(options.disabledTools);
   }
 
+  /** 调用方按本遍片内文件集判定 get_file 是片内还是片外。 */
+  isShardFile(file: string): boolean {
+    return this.files.includes(file);
+  }
+
   /** 判定一次调用；attempts 在此递增（拒绝也计 attempts）。 */
   admit(call: ToolBudgetCall): ToolBudgetDecision {
     if (this.mode === "off") {

@@ -68,6 +68,11 @@ import type { RuleSkill } from "../knowledge/rule-skill.js";
 import { runSkillPass, type SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { buildSkillCandidatesBrief } from "../knowledge/skill-pass-brief.js";
 import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
+import {
+  ToolBudget,
+  type ToolBudgetCall,
+  type ToolBudgetDenyReason,
+} from "./tool-budget.js";
 
 // agentLoop 钩子驱动循环（#6 P3a）：六阶段 + 工具子循环跑在
 // pi-agent-core Agent 上，三个预定缝承载 review 语义——
@@ -112,6 +117,11 @@ export interface AgentReviewLoopInputs {
   readonly initialContextMessages: readonly LlmMessage[];
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
   readonly toolkit: ReviewToolkit;
+  /**
+   * 每文件工具预算（大 diff 方案 §8）：由 run 层按片 / 组派生。
+   * 缺省 undefined = 直调内核 / 测试，沿用 `maxToolCalls` 老路径。
+   */
+  readonly toolBudget?: ToolBudget;
   readonly apiKey: string;
   /** 网关 base URL 覆盖（配置 `reviewer.baseUrl`；缺省官方接入点） */
   readonly baseUrl?: string;
@@ -432,6 +442,34 @@ export async function runAgentReviewLoop(
 
   const agentTools = buildAgentTools(inputs.toolkit, {
     beforeExecute: (call) => {
+      if (inputs.toolBudget !== undefined) {
+        const skippedByRetrieval = retrievalSkip(call);
+        if (skippedByRetrieval !== undefined) {
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: skippedByRetrieval,
+          });
+          return { kind: "skip", text: skippedByRetrieval };
+        }
+        const budgetCall = toBudgetCall(call, phaseIndex + 1, inputs.toolBudget);
+        const decision = inputs.toolBudget.admit(budgetCall);
+        if (!decision.allowed) {
+          phaseSkippedToolCalls += 1;
+          appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+          const text = budgetDeniedText(decision.reason ?? "total", inputs.toolBudget.snapshot());
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: text,
+          });
+          return { kind: "skip", text };
+        }
+        // 预算路：total / attempts 由 ToolBudget 判定；老上限不再叠加。
+        attemptedToolCalls += 1;
+        executedToolCalls += 1;
+        return { kind: "run" };
+      }
       if (attemptedToolCalls >= maxToolAttempts) {
         phaseSkippedToolCalls += 1;
         appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
@@ -467,6 +505,9 @@ export async function runAgentReviewLoop(
       return { kind: "run" };
     },
     onResult: (call, result) => {
+      if (inputs.toolBudget !== undefined) {
+        inputs.toolBudget.record(toBudgetCall(call, phaseIndex + 1, inputs.toolBudget));
+      }
       noteRetrievalResult(call, result);
       toolCallLog.push({
         name: call.name,
@@ -587,6 +628,9 @@ export async function runAgentReviewLoop(
             maxRounds: 1,
           },
         }
+      : {}),
+    ...(inputs.toolBudget !== undefined
+      ? { toolBudget: inputs.toolBudget.snapshot() }
       : {}),
     rejections,
     cacheBreaks: classifyCacheBreaks(requests),
@@ -1435,4 +1479,68 @@ function appendReason(reasons: string[], reason: string): void {
   if (!reasons.includes(reason)) {
     reasons.push(reason);
   }
+}
+
+/**
+ * 工具调用 → 预算分类（方案 §8.2）：
+ * - get_file：片内文件进文件级保底 / 上限，片外文件进 externalFileCap；
+ * - get_call_chain：调用链，深度缺省 1（工具 schema 无 hops 参数）；
+ * - 其余（get_diff / symbol / references / search）走共享池。
+ */
+function toBudgetCall(
+  call: { readonly name: string; readonly argumentsJson: string },
+  phase: number,
+  budget: ToolBudget,
+): ToolBudgetCall {
+  if (call.name === "review.get_file") {
+    let file: string | undefined;
+    try {
+      const args = JSON.parse(call.argumentsJson) as { path?: unknown };
+      file = typeof args.path === "string" && args.path.length > 0 ? args.path : undefined;
+    } catch {
+      file = undefined;
+    }
+    if (file === undefined) {
+      return { name: call.name, kind: "shared", phase };
+    }
+    return {
+      name: call.name,
+      kind: budget.isShardFile(file) ? "shardFile" : "externalFile",
+      file,
+      phase,
+    };
+  }
+  if (call.name === "review.get_call_chain") {
+    let hopDepth: 1 | 2 = 1;
+    try {
+      const args = JSON.parse(call.argumentsJson) as { hops?: unknown };
+      if (args.hops === 2) {
+        hopDepth = 2;
+      }
+    } catch {
+      // 入参非法由工具层报错；预算按 1-hop 记
+    }
+    return { name: call.name, kind: "callChain", phase, hopDepth };
+  }
+  return { name: call.name, kind: "shared", phase };
+}
+
+/** 拒绝时回给模型的动态剩余（仅在拒绝路径出现，成功调用不追加）。 */
+function budgetDeniedText(
+  reason: ToolBudgetDenyReason,
+  audit: ReturnType<ToolBudget["snapshot"]>,
+): string {
+  const unread =
+    audit.unreadFiles.length > 0
+      ? ` Unread files: ${audit.unreadFiles.slice(0, 8).join(", ")}${
+          audit.unreadFiles.length > 8 ? " …" : ""
+        }.`
+      : "";
+  return (
+    `Tool budget denied (${reason}): ` +
+    `total ${String(audit.executed)}/${String(audit.total)}, ` +
+    `sharedPool ${String(audit.sharedUsed)}/${String(audit.sharedPool)}, ` +
+    `phase6 ${String(audit.phase6Used)}/${String(audit.phase6Pool)}.` +
+    `${unread} Proceed with the evidence you already have.`
+  );
 }

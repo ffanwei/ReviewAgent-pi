@@ -43,6 +43,7 @@ import {
 import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
+import type { ToolBudgetLimits } from "../shared/config-limits.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
@@ -50,6 +51,7 @@ import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { buildReviewToolkit } from "../tools/toolkit.js";
 import { createContextLedger } from "../tools/ledger.js";
+import { ToolBudget } from "../loop/tool-budget.js";
 import {
   backfillCandidates,
   buildCoverageLedger,
@@ -328,6 +330,113 @@ function skillReviewAuditFacts(profile: SkillReviewProfile): {
   };
 }
 
+/** 预算档选择结果：profile 决定 total，cap 决定每文件上限，mode 决定是否拦截。 */
+export interface ToolBudgetSelection {
+  readonly profile: { readonly base: number; readonly perFile: number; readonly minCalls: number; readonly maxCalls: number };
+  readonly mode: "off" | "shadow" | "enforce";
+  readonly perFileCap: number;
+}
+
+/**
+ * PR / repo 的预算档（方案 §8.1）：
+ * - repo 组 → repo profile + modeRepo；
+ * - PR lite → lite profile + mode；
+ * - PR full 分片 → fullShard profile + modeFull；
+ * - PR full 单遍 → singlePass.maxCalls（现有 100 次上限）+ modeFull。
+ *
+ * `runtime.maxToolCalls` 只对 repo 继续生效，作为用户配置的更低上界；
+ * PR 分片此前没有 group 预算，统一按 profile 派生。
+ */
+export function selectToolBudgetProfile(args: {
+  readonly reviewMode: "diff" | "repo";
+  readonly lite: boolean;
+  readonly sharded: boolean;
+  readonly maxToolCalls?: number;
+  readonly limits: ToolBudgetLimits;
+}): ToolBudgetSelection {
+  const limits = args.limits;
+  if (args.reviewMode === "repo") {
+    return {
+      profile: {
+        ...limits.repo,
+        maxCalls: Math.min(limits.repo.maxCalls, args.maxToolCalls ?? limits.repo.maxCalls),
+      },
+      mode: limits.modeRepo,
+      perFileCap: limits.perFileCap,
+    };
+  }
+  if (args.lite) {
+    return { profile: limits.lite, mode: limits.mode, perFileCap: limits.perFileCap };
+  }
+  if (args.sharded) {
+    return { profile: limits.fullShard, mode: limits.modeFull, perFileCap: limits.perFileCapFull };
+  }
+  const total = Math.min(limits.singlePass.maxCalls, args.maxToolCalls ?? limits.singlePass.maxCalls);
+  return {
+    profile: { base: 0, perFile: 0, minCalls: total, maxCalls: total },
+    mode: limits.modeFull,
+    perFileCap: limits.perFileCapFull,
+  };
+}
+
+/** 本遍预算文件集：repo 用送检快照，MR 用本遍 diff（分片即片内文件）。 */
+export function toolBudgetFilesOf(input: ReviewPassInput): readonly string[] {
+  if (input.reviewMode === "repo") {
+    return input.fileSnapshot?.map((file) => file.path) ?? listChangedFilePaths(input.diff);
+  }
+  return listChangedFilePaths(input.diff);
+}
+
+/** 构造本遍工具预算；所有 PR / repo 路径恒有预算（mode=off 仍只观测）。 */
+export function buildReviewToolBudget(input: ReviewPassInput): ToolBudget {
+  const limits = input.runtime.limits.toolBudget;
+  const selection = selectToolBudgetProfile({
+    reviewMode: input.reviewMode === "repo" ? "repo" : "diff",
+    lite: input.lite === true && input.reviewMode !== "repo",
+    sharded: input.shard !== undefined,
+    ...(input.runtime.maxToolCalls !== undefined
+      ? { maxToolCalls: input.runtime.maxToolCalls }
+      : {}),
+    limits,
+  });
+  return new ToolBudget({
+    files: toolBudgetFilesOf(input),
+    profile: selection.profile,
+    perFileFloor: limits.perFileFloor,
+    perFileCapRequested: selection.perFileCap,
+    phase6ReserveRatio: limits.phase6ReserveRatio,
+    externalFileCap: limits.externalFileCap,
+    maxHopDepth: limits.maxHopDepth,
+    attemptMultiplier: limits.attemptMultiplier,
+    mode: selection.mode,
+    disabledTools: limits.disabledTools,
+  });
+}
+
+/**
+ * Phase 5 / Phase 6 起始的静态预算告知（只注入一次；成功调用不追加）。
+ * 文件进度仍以 Phase 5 的 explorationCoverage 为准，这里只给可用池与未读提示。
+ */
+function toolBudgetBrief(budget: ToolBudget, index: number): string {
+  const snapshot = budget.snapshot();
+  if (index === 4) {
+    const unread =
+      snapshot.unreadFiles.length > 0
+        ? `优先读未读文件：${snapshot.unreadFiles.slice(0, 8).join(", ")}${
+            snapshot.unreadFiles.length > 8 ? " …" : ""
+          }`
+        : "本片文件都已有读取记录。";
+    return `## 工具预算
+本片总预算 ${String(snapshot.total)} 次，已用 ${String(snapshot.executed)} 次；每文件保底 ${String(snapshot.floorPerFile)} 次、上限 ${String(snapshot.perFileCap)} 次；共享池剩余 ${String(Math.max(0, snapshot.sharedPool - snapshot.sharedUsed))} 次。Phase 6 另预留 ${String(snapshot.phase6Pool)} 次，本阶段不可占用。
+${unread}`;
+  }
+  if (index === 5) {
+    return `## 工具预算（Phase 6）
+Phase 6 专用预算剩余 ${String(Math.max(0, snapshot.phase6Pool - snapshot.phase6Used))} 次；片外文件每文件最多 ${String(budget.externalFileCap)} 次。只用于证据核验，不发起新探索。`;
+  }
+  return "";
+}
+
 async function executeReviewPass(
   input: ReviewPassInput,
   coverage: CoverageLedger,
@@ -366,26 +475,28 @@ async function executeReviewPass(
   const languageRulesText = languageRulesEnabled
     ? buildLanguageRulesText(languageRuleFiles, languageRulesMode)
     : undefined;
+  // 工具预算（大 diff 方案 §8）：按本遍片 / 组与 lite / repo 档派生。
+  const toolBudget = buildReviewToolBudget(input);
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
-  const phaseBrief =
-    skillReview === undefined && languageRulesText === undefined && input.lite !== true
-      ? undefined
-      : (index: number): string | undefined => {
-          const parts: string[] = [];
-          if (skillReview !== undefined && index === 4) {
-            parts.push(buildSkillPhase5Override(skillReview, { ruleSkillLoaded }));
-          }
-          if (skillReview !== undefined && index === 5) {
-            parts.push(buildSkillPhase6VerificationNote());
-          }
-          if (index === 4 && languageRulesText !== undefined) {
-            parts.push(languageRulesText);
-          }
-          if (input.lite === true && index === 4) {
-            parts.push(LITE_PHASE5_NOTE);
-          }
-          return parts.length > 0 ? parts.join("\n\n") : undefined;
-        };
+  const phaseBrief = (index: number): string | undefined => {
+    const parts: string[] = [];
+    if (skillReview !== undefined && index === 4) {
+      parts.push(buildSkillPhase5Override(skillReview, { ruleSkillLoaded }));
+    }
+    if (skillReview !== undefined && index === 5) {
+      parts.push(buildSkillPhase6VerificationNote());
+    }
+    if (index === 4 && languageRulesText !== undefined) {
+      parts.push(languageRulesText);
+    }
+    if (input.lite === true && index === 4) {
+      parts.push(LITE_PHASE5_NOTE);
+    }
+    if ((index === 4 || index === 5) && toolBudget.mode !== "off") {
+      parts.push(toolBudgetBrief(toolBudget, index));
+    }
+    return parts.length > 0 ? parts.join("\n\n") : undefined;
+  };
   // ADR-0109：只有 --repo 停在 base / mixed 侧时才追加可执行提示；head 是大多数
   // 情况，保持初始消息逐字节不变。提示放在 extra section 末尾，模型最后看到。
   const extraSections = [
@@ -476,6 +587,7 @@ async function executeReviewPass(
     ...(input.liteTrigger !== undefined ? { liteTrigger: input.liteTrigger } : {}),
     initialContextMessages,
     toolkit,
+    toolBudget,
     apiKey: input.apiKey,
     runtime: input.runtime,
     genericReview: input.runtime.limits.genericReview,

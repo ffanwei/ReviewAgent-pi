@@ -20,6 +20,7 @@ import {
 } from "./constants.js";
 import { PHASE_COUNT, PHASE_INSTRUCTIONS, PHASE_ORDER } from "./phases.js";
 import { runAgentReviewLoop } from "./agent-review-loop.js";
+import { ToolBudget } from "./tool-budget.js";
 import {
   createUsageLedger,
   createUsageScope,
@@ -131,6 +132,7 @@ function scriptedLoop(
   phaseReplyRepair?: (input: { raw: string; phase: string }) => Promise<string | undefined>,
   phaseBrief?: (index: number) => string | undefined,
   usageScope?: UsageScope,
+  toolBudget?: ToolBudget,
 ): ScriptedRun {
   const script = fakeFetch([...replies]);
   const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
@@ -164,6 +166,7 @@ function scriptedLoop(
       ...(phaseReplyRepair !== undefined ? { phaseReplyRepair } : {}),
       ...(phaseBrief !== undefined ? { phaseBrief } : {}),
       ...(usageScope !== undefined ? { usageScope } : {}),
+      ...(toolBudget !== undefined ? { toolBudget } : {}),
     });
   return { run, requestUrls: script.requests.map((request) => request.url) };
 }
@@ -1115,4 +1118,53 @@ test("lite：从 Phase 5 起跑，只发 5/6 两阶段，complete=false 也不�
     phaseProfile: "lite",
     maxRounds: 1,
   });
+});
+
+test("工具预算：total 用尽后拒绝，回包带动态剩余，审计记 denied.total", async () => {
+  const budget = new ToolBudget({
+    files: ["Foo.java"],
+    profile: { base: 1, perFile: 0, minCalls: 1, maxCalls: 1 },
+    perFileFloor: 0,
+    perFileCapRequested: 1,
+    phase6ReserveRatio: 0,
+    externalFileCap: 1,
+    maxHopDepth: 1,
+    attemptMultiplier: 2,
+    mode: "enforce",
+    disabledTools: [],
+  });
+  const replies = [
+    toolReply(
+      [
+        { id: "call-a", name: "review_get_diff" },
+        { id: "call-b", name: "review_get_diff" },
+      ],
+      0,
+    ),
+    textReply(phaseText(0), 1),
+    textReply(phaseText(1), 2),
+    textReply(phaseText(2), 3),
+    textReply(phaseText(3), 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ];
+  const outcome = await scriptedLoop(
+    replies,
+    INITIAL,
+    sixPhaseRuntime(),
+    undefined,
+    undefined,
+    undefined,
+    budget,
+  ).run();
+
+  expect(outcome.audit.toolBudget).toMatchObject({
+    mode: "enforce",
+    total: 1,
+    executed: 1,
+    denied: { total: 1 },
+  });
+  expect(outcome.audit.toolCallLog[1]?.resultSummary).toContain("Tool budget denied (total)");
+  expect(outcome.audit.toolCallLog[1]?.resultSummary).toContain("total 1/1");
+  expect(outcome.audit.truncationReasons).toContain(TRUNCATION_TOOL_BUDGET);
 });

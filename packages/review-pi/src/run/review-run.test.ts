@@ -134,6 +134,7 @@ const AUDIT_KEYS = [
   "ledger",
   "ruleSkill",
   "skillPassLog",
+  "toolBudget",
   "genericReview",
   "coverage",
   "usageLedger",
@@ -236,10 +237,16 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局
       content: scriptedTexts[index - 1],
       reasoning_content: "",
     });
-    expect(requests[index].at(-1)).toEqual({
-      role: "user",
-      content: buildPhaseInstruction(index, false),
-    });
+    const phaseMessage = requests[index].at(-1);
+    expect(phaseMessage?.role).toBe("user");
+    const phaseContent = phaseMessage?.content ?? "";
+    expect(phaseContent.startsWith(buildPhaseInstruction(index, false))).toBe(true);
+    if (index === 4 || index === 5) {
+      // Phase 5/6 起始各注入一次静态预算（R-28）。
+      expect(phaseContent).toContain("## 工具预算");
+    } else {
+      expect(phaseContent).toBe(buildPhaseInstruction(index, false));
+    }
   }
 }, 120_000);
 
@@ -538,7 +545,9 @@ test("规则 Skill：Phase 1–5 与无规则包逐字节相同，Phase 6 追加
   expect(req6.messages.slice(0, -1)).toEqual(baselineReq6.messages.slice(0, -1));
   const brief = buildSkillCandidatesBrief([{ skill: "sample-rule", candidates: [sanitizedCandidate] }]);
   const phase6 = req6.messages.at(-1) as { role: string; content: string };
-  expect(phase6.content).toBe(`${PHASE_INSTRUCTIONS[5]}\n\n${brief}`);
+  const budgetBrief = `## 工具预算（Phase 6）
+Phase 6 专用预算剩余 20 次；片外文件每文件最多 2 次。只用于证据核验，不发起新探索。`;
+  expect(phase6.content).toBe(`${PHASE_INSTRUCTIONS[5]}\n\n${budgetBrief}\n\n${brief}`);
   expect(phase6.content).toContain('<skill name="sample-rule">');
   expect(phase6.content).toContain(candidate.id as string);
   // 验收 6：skill 会话可以有真实 pack 路径，但主会话请求不能有——skill 候选
