@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -338,4 +338,51 @@ test("正常路径：返回 reviewed 与 RunResult", async () => {
   }
   expect(outcome.result.runId.length).toBeGreaterThan(0);
   expect(outcome.result.record.caseId).toBe("ADMISSION-1");
+});
+
+test("lite auto：21 文件 → 5 片，每片只跑 Phase 5/6，审计带触发原因", async () => {
+  const replies: FakeReply[] = [];
+  for (let shard = 0; shard < 5; shard += 1) {
+    replies.push({ text: '{"candidates":[]}', usage: ZERO });
+    replies.push({ text: '{"verdicts":[],"complete":true}', usage: ZERO });
+  }
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 5,
+        maxShards: 30,
+        concurrency: 1,
+      },
+      lite: { mode: "auto", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
+    },
+  };
+  const runsRoot = tempRunsRoot();
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: filesDiff(21),
+      runtime,
+      fetch: fakeFetch(replies).fetch,
+      runsRoot,
+    }),
+  );
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  const shards = outcome.result.record.shards ?? [];
+  expect(shards).toHaveLength(5);
+  expect(shards.map((shard) => shard.files)).toEqual([5, 5, 5, 5, 1]);
+  const firstAudit = JSON.parse(
+    readFileSync(path.join(runsRoot, "audit", shards[0]?.auditFile as string), "utf8"),
+  ) as { lite?: { enabled?: boolean; trigger?: string }; phaseLog?: unknown[] };
+  expect(firstAudit.lite).toMatchObject({
+    enabled: true,
+    trigger: "dispatchFiles=21>20",
+  });
+  expect(firstAudit.phaseLog).toHaveLength(2);
 });

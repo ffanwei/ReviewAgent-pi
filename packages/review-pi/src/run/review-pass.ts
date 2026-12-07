@@ -81,6 +81,18 @@ import {
  * - 本函数**不发** `run.start` / `run.end`（外层编排独占，ADR-0039 决策 9）。
  */
 
+/**
+ * lite 模式说明（只追加到 MR 系统提示；full 路径字节不变）。
+ * 系统提示正文仍写「六阶段固定顺序」，这里明确 Phase 1–4 已跳过。
+ */
+const LITE_SYSTEM_PROMPT_NOTE = `## lite 模式
+
+本次检视运行在 lite 模式：Phase 1–4 已跳过，直接从 Phase 5 开始。
+系统不会提供变更摘要、风险分级、上下文决策或检索记录；请基于会话中的 diff 与确定性探索计划完成任务。
+工具仍然可用，但受本片工具预算约束；Phase 6 只做证据核验，不发起新探索。`;
+
+const LITE_PHASE5_NOTE = `lite 模式：Phase 1–4 已跳过。请直接基于本片 diff 与确定性探索计划产出候选；计划是起点，不是白名单，可按 diff 证据做 1-hop 补充。`;
+
 export interface ReviewPassInput {
   readonly caseId: string;
   readonly repoPath: string;
@@ -90,6 +102,10 @@ export interface ReviewPassInput {
    * 不改 `diff` 字段——它仍是工具 / 证据门的底稿。
    */
   readonly reviewMode?: "diff" | "repo";
+  /** lite 阶段档：从 Phase 5 开始、固定 1 轮；缺省 false = 六阶段。 */
+  readonly lite?: boolean;
+  /** lite 触发原因（审计用；不进 wire 以外的任何契约） */
+  readonly liteTrigger?: string;
   /** repo 模式的文件快照；在场时初始消息不走 `buildInitialUserMessage`。 */
   readonly fileSnapshot?: readonly RepoSnapshotFile[];
   readonly apiKey: string;
@@ -319,7 +335,12 @@ async function executeReviewPass(
 ): Promise<ReviewPassResult> {
   // Zone A 按输入语义二选一：MR 缺省仍是 SYSTEM_PROMPT（逐字节不变）；
   // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
-  const systemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  // lite 只在 MR 路径启用：追加一段模式说明，不改六阶段正文（full 字节不变）。
+  const baseSystemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  const systemPrompt =
+    input.lite === true && input.reviewMode !== "repo"
+      ? `${baseSystemPrompt}\n\n${LITE_SYSTEM_PROMPT_NOTE}`
+      : baseSystemPrompt;
   // Skill 包识别（确定性）：只在本次 diff 命中 skill 根时追加清单；
   // 未命中 = undefined，初始消息、阶段消息与位置门都与全代码路径逐字节一致。
   const skillReview = detectSkillReview(input.diff, input.repoPath);
@@ -347,7 +368,7 @@ async function executeReviewPass(
     : undefined;
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
   const phaseBrief =
-    skillReview === undefined && languageRulesText === undefined
+    skillReview === undefined && languageRulesText === undefined && input.lite !== true
       ? undefined
       : (index: number): string | undefined => {
           const parts: string[] = [];
@@ -359,6 +380,9 @@ async function executeReviewPass(
           }
           if (index === 4 && languageRulesText !== undefined) {
             parts.push(languageRulesText);
+          }
+          if (input.lite === true && index === 4) {
+            parts.push(LITE_PHASE5_NOTE);
           }
           return parts.length > 0 ? parts.join("\n\n") : undefined;
         };
@@ -448,6 +472,8 @@ async function executeReviewPass(
   const outcome = await runAgentReviewLoop({
     systemPrompt,
     ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
+    ...(input.lite === true ? { lite: true } : {}),
+    ...(input.liteTrigger !== undefined ? { liteTrigger: input.liteTrigger } : {}),
     initialContextMessages,
     toolkit,
     apiKey: input.apiKey,

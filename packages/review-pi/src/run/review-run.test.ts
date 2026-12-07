@@ -1317,3 +1317,57 @@ test("语言规则（ADR-0118）：MR 开关打开时只在 Phase 5 注入", asy
   expect(bodies[4]).toContain("ObjectArrayCodec.java");
   expect(bodies[4]).toContain("以下是与本次变更文件语言相关的缺陷检查清单。");
 });
+
+test("lite：system prompt 追加模式说明，只发 Phase 5/6，审计带 lite", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      lite: { mode: "on", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
+      languageRules: { mr: true, repo: false },
+    },
+  };
+  const script = fakeFetch([
+    { text: '{"candidates":[]}', usage: ZERO },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ]);
+  const runsRoot = tempRunsRoot();
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot,
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  expect(script.requests).toHaveLength(2);
+  const audit = readAudit(auditPath);
+  expect(audit.requests).toHaveLength(2);
+  expect(audit.phaseLog).toHaveLength(2);
+  expect((audit.phaseLog as { phase: string }[]).map((entry) => entry.phase)).toEqual([
+    "Deep Reasoning",
+    "Evidence Verification",
+  ]);
+  expect(audit.lite).toMatchObject({
+    enabled: true,
+    skippedPhases: [1, 2, 3, 4],
+    phaseProfile: "lite",
+    maxRounds: 1,
+  });
+
+  const req0 = JSON.parse(audit.requests[0].wireBody) as {
+    messages: { role: string; content: string }[];
+  };
+  expect(req0.messages[0]?.content.startsWith(SYSTEM_PROMPT)).toBe(true);
+  expect(req0.messages[0]?.content).toContain("lite 模式");
+  expect(req0.messages[2]?.content.startsWith(PHASE_INSTRUCTIONS[4])).toBe(true);
+  expect(req0.messages[2]?.content).toContain("Phase 1–4 已跳过");
+  expect(req0.messages[2]?.content).toContain("<rules for=");
+  expect(req0.messages[2]?.content).toContain("ObjectArrayCodec.java");
+});

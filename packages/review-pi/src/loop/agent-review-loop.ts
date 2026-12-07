@@ -104,6 +104,10 @@ export interface AgentReviewLoopInputs {
   readonly systemPrompt: string;
   /** 输入语义（缺省 `diff`）：repo 模式用 scan 阶段指令与阶段名。 */
   readonly reviewMode?: "diff" | "repo";
+  /** lite 阶段档：从 Phase 5 开始、固定 1 轮；缺省 false = 六阶段。 */
+  readonly lite?: boolean;
+  /** lite 触发原因（审计用；只进 audit，不进 wire） */
+  readonly liteTrigger?: string;
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
@@ -271,7 +275,8 @@ export async function runAgentReviewLoop(
   let executedToolCalls = 0;
   let attemptedToolCalls = 0;
   let round = 1;
-  let phaseIndex = 0;
+  // lite 从 Phase 5（0-based 4）开始；full 从 Phase 1 开始。
+  let phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
   let phaseRequestCount = 0;
   let phaseSkippedToolCalls = 0;
   let phaseParseRetries = 0;
@@ -331,7 +336,8 @@ export async function runAgentReviewLoop(
   const requestProgress = createRequestProgress(emitProgress);
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
-  const maxRounds = runtime.limits.loop.maxRounds;
+  // lite 固定 1 轮（大 diff 方案 §6），不因 complete=false 续轮。
+  const maxRounds = inputs.lite === true ? 1 : runtime.limits.loop.maxRounds;
   const maxToolCalls = runtime.maxToolCalls ?? MAX_TOOL_CALLS;
   const maxToolAttempts = runtime.maxToolAttempts ?? Number.POSITIVE_INFINITY;
   // 阶段压缩（ADR-0113）：compact = Phase 1+2 合并为一次请求、Phase 3 无额外
@@ -552,8 +558,8 @@ export async function runAgentReviewLoop(
     agent.followUp(message);
   };
 
-  emitPhase(0);
-  await agent.prompt(phaseMessage(0));
+  emitPhase(phaseIndex);
+  await agent.prompt(phaseMessage(phaseIndex));
 
   // pi-ai 对 provider 错误不 reject（resolve 出 stopReason "error" 的消息后
   // agent 即止）：缝必须显式拦截，错误永不静默成一次"成功" run。
@@ -571,6 +577,17 @@ export async function runAgentReviewLoop(
     requests,
     toolCallLog,
     phaseLog,
+    ...(inputs.lite === true
+      ? {
+          lite: {
+            enabled: true as const,
+            ...(inputs.liteTrigger !== undefined ? { trigger: inputs.liteTrigger } : {}),
+            skippedPhases: [1, 2, 3, 4],
+            phaseProfile: "lite" as const,
+            maxRounds: 1,
+          },
+        }
+      : {}),
     rejections,
     cacheBreaks: classifyCacheBreaks(requests),
     truncated,
@@ -859,7 +876,7 @@ export async function runAgentReviewLoop(
       return true;
     }
     round += 1;
-    phaseIndex = 0;
+    phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
     resetPhaseCounters();
     phase3NeededContext = null;
     phase1RiskClass = undefined;
@@ -869,8 +886,8 @@ export async function runAgentReviewLoop(
     roundVerdicts = new Map();
     roundComplete = false;
     roundSkillBatches = [];
-    emitPhase(0);
-    followUp(phaseMessage(0));
+    emitPhase(phaseIndex);
+    followUp(phaseMessage(phaseIndex));
     return false;
   }
 

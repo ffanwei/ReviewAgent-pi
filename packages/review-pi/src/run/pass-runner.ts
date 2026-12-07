@@ -54,6 +54,9 @@ export interface ReviewRunContext {
    */
   readonly reviewMode?: "diff" | "repo";
   readonly fileSnapshot?: readonly RepoSnapshotFile[];
+  /** lite 阶段档（run 级判定；缺省 false = 六阶段） */
+  readonly lite?: boolean;
+  readonly liteTrigger?: string;
   /** 数据源标识：MR = `mr`，全仓扫描 = `repo-scan`（缺省按 `mr` 处理）。 */
   readonly source?: ExperimentSource;
   readonly apiKey: string;
@@ -103,6 +106,9 @@ export interface ResolvedRunSettings {
   readonly emit: RunProgressSink;
   readonly boundary: MrBoundaryDecision;
   readonly mrFilter?: MrFilterRecord;
+  /** lite 阶段档（run 级判定；缺省 false） */
+  readonly lite?: boolean;
+  readonly liteTrigger?: string;
   /** 仓库快照侧别（旁路观测；不进审计，只透传） */
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
 }
@@ -135,6 +141,8 @@ export async function buildRunContext(
     persistRecord: input.persistRecord !== false,
     boundary: resolved.boundary,
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),
+    ...(resolved.lite === true ? { lite: true } : {}),
+    ...(resolved.liteTrigger !== undefined ? { liteTrigger: resolved.liteTrigger } : {}),
     ...(resolved.repoSnapshotSide !== undefined
       ? { repoSnapshotSide: resolved.repoSnapshotSide }
       : {}),
@@ -522,6 +530,8 @@ export function buildPass(
     issueDescription: context.issueDescription,
     ...(context.reviewMode !== undefined ? { reviewMode: context.reviewMode } : {}),
     ...(context.fileSnapshot !== undefined ? { fileSnapshot: context.fileSnapshot } : {}),
+    ...(context.lite === true ? { lite: true } : {}),
+    ...(context.liteTrigger !== undefined ? { liteTrigger: context.liteTrigger } : {}),
     apiKey: context.apiKey,
     fetch: context.fetch,
     runtime: context.runtime,

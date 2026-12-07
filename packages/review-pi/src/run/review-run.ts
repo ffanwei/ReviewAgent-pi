@@ -36,7 +36,7 @@ import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
 import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedger } from "../observability/usage-ledger.js";
-import type { ConfigSnapshot, SplitLimits } from "../shared/config.js";
+import type { ConfigSnapshot, Limits, SplitLimits } from "../shared/config.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
@@ -359,6 +359,9 @@ interface PreparedReview {
   readonly diff: string;
   readonly boundary: MrBoundaryDecision;
   readonly mrFilter?: MrFilterRecord;
+  /** lite 阶段档（整份 MR 判定一次，所有分片共用） */
+  readonly lite: boolean;
+  readonly liteTrigger?: string;
   readonly shards: readonly Shard[] | null;
   readonly shardTotal: number;
 }
@@ -455,6 +458,8 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
       };
     }
   }
+  // lite 判定（方案 §6）：整份 MR 一次；所有分片共用同一阶段档。
+  const liteDecision = decideLite(runtime.limits.lite, changeMetrics);
   // F-02：分片优先于体积门。`split.enabled=true` 且 diff 需要分片时，
   // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 按整次跳过处理
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
@@ -504,6 +509,8 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     diff,
     boundary,
     ...(mrFilter !== undefined ? { mrFilter } : {}),
+    lite: liteDecision.lite,
+    ...(liteDecision.trigger !== undefined ? { liteTrigger: liteDecision.trigger } : {}),
     shards,
     shardTotal: shards === null ? 1 : shards.length,
   };
@@ -514,8 +521,19 @@ async function executeReview(
   input: ReviewRunInput,
   prepared: PreparedReview,
 ): Promise<ReviewRunResult> {
-  const { startedAt, emit, runtime, modelId, diff, boundary, mrFilter, shards, shardTotal } =
-    prepared;
+  const {
+    startedAt,
+    emit,
+    runtime,
+    modelId,
+    diff,
+    boundary,
+    mrFilter,
+    lite,
+    liteTrigger,
+    shards,
+    shardTotal,
+  } = prepared;
   emit({
     kind: "run",
     state: "start",
@@ -540,6 +558,8 @@ async function executeReview(
       emit,
       boundary,
       ...(mrFilter !== undefined ? { mrFilter } : {}),
+      ...(lite ? { lite: true } : {}),
+      ...(liteTrigger !== undefined ? { liteTrigger } : {}),
       repoSnapshotSide,
     });
     const outcome =
@@ -643,6 +663,36 @@ function planReviewShards(
   // 单块超预算（整份 diff 就是一个文件块）：唯一一片也是**截取片**，必须走
   // 分片路径，否则截取结果被丢弃、原始超预算 diff 会被整份发给模型（ADR-0070）。
   return plan.shards.some((shard) => shard.truncated.length > 0) ? plan.shards : null;
+}
+
+/** lite 判定（整份 MR 一次）：mode=on 恒开；auto 按 dispatchFiles / 变更行阈值 */
+function decideLite(
+  limits: Limits["lite"],
+  metrics: DiffChangeMetrics | null,
+): { readonly lite: boolean; readonly trigger?: string } {
+  if (limits.mode === "on") {
+    return { lite: true, trigger: "mode=on" };
+  }
+  if (limits.mode !== "auto" || metrics === null) {
+    return { lite: false };
+  }
+  if (metrics.dispatchFiles > limits.minFiles) {
+    return {
+      lite: true,
+      trigger: `dispatchFiles=${String(metrics.dispatchFiles)}>${String(limits.minFiles)}`,
+    };
+  }
+  if (
+    limits.minChangedLines > 0 &&
+    metrics.changedLines !== null &&
+    metrics.changedLines > limits.minChangedLines
+  ) {
+    return {
+      lite: true,
+      trigger: `changedLines=${String(metrics.changedLines)}>${String(limits.minChangedLines)}`,
+    };
+  }
+  return { lite: false };
 }
 
 // ---------------------------------------------------------------------------

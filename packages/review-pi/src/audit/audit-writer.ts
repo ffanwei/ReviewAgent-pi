@@ -11,6 +11,7 @@ import type {
   CandidateRejectionCounts,
   CoverageRepairAudit,
   GenericReviewSuppressionRecord,
+  LiteAuditRecord,
   RetrievalBudgetAudit,
   MrBoundaryRecord,
   MrFilterRecord,
@@ -83,6 +84,8 @@ export interface AuditFileContent {
    * 紧接 skillPassLog，config 仍是最后一个可选尾键。
    */
   readonly shards?: readonly ShardAuditRecord[];
+  /** lite 阶段档留痕：只在 lite 模式出现 */
+  readonly lite?: LiteAuditRecord;
   /**
    * 单文件块超预算截取留痕（ADR-0070）：只在真有截取时在场（零漂移）。
    * 紧接 shards，config 仍是最后一个可选尾键。
@@ -193,6 +196,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.ruleSkill !== undefined ? { ruleSkill: args.audit.ruleSkill } : {}),
     ...(args.audit.skillPassLog !== undefined ? { skillPassLog: args.audit.skillPassLog } : {}),
     ...(args.audit.shards !== undefined ? { shards: args.audit.shards } : {}),
+    ...(args.audit.lite !== undefined ? { lite: args.audit.lite } : {}),
     ...(args.audit.shardTruncation !== undefined
       ? { shardTruncation: args.audit.shardTruncation }
       : {}),

@@ -18,7 +18,7 @@ import {
   TRUNCATION_MODEL_LENGTH,
   TRUNCATION_TOOL_BUDGET,
 } from "./constants.js";
-import { PHASE_COUNT, PHASE_INSTRUCTIONS } from "./phases.js";
+import { PHASE_COUNT, PHASE_INSTRUCTIONS, PHASE_ORDER } from "./phases.js";
 import { runAgentReviewLoop } from "./agent-review-loop.js";
 import {
   createUsageLedger,
@@ -1078,4 +1078,41 @@ test("检索预算：连续空搜索达到上限后返回跳过文本", async ()
   expect(
     outcome.audit.toolCallLog.some((entry) => entry.resultSummary.includes("consecutive searches")),
   ).toBe(true);
+});
+
+test("lite：从 Phase 5 起跑，只发 5/6 两阶段，complete=false 也不开第二轮", async () => {
+  const script = fakeFetch([
+    textReply(phaseText(4), 0),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"evidence supports"}],"complete":false}',
+      1,
+    ),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    lite: true,
+    liteTrigger: "test-trigger",
+  });
+
+  expect(script.requests).toHaveLength(2);
+  expect(outcome.rounds).toBe(1);
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.phaseLog.map((entry) => entry.phase)).toEqual([
+    PHASE_ORDER[4],
+    PHASE_ORDER[5],
+  ]);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 1]);
+  expect(outcome.audit.lite).toEqual({
+    enabled: true,
+    trigger: "test-trigger",
+    skippedPhases: [1, 2, 3, 4],
+    phaseProfile: "lite",
+    maxRounds: 1,
+  });
 });

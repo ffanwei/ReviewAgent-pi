@@ -414,10 +414,22 @@ export interface PathRepairRecord {
   readonly distance: number;
 }
 
+/** lite 阶段档留痕（大 diff 方案 §6）：只跑 Phase 5/6，固定 1 轮 */
+export interface LiteAuditRecord {
+  readonly enabled: true;
+  /** 触发原因（dispatchFiles / changedLines / mode=on） */
+  readonly trigger?: string;
+  readonly skippedPhases: readonly number[];
+  readonly phaseProfile: "lite";
+  readonly maxRounds: number;
+}
+
 export interface RunAudit {
   readonly requests: readonly WireRequest[];
   readonly toolCallLog: readonly ToolCallRecord[];
   readonly phaseLog: readonly PhaseRecord[];
+  /** lite 阶段档：只在 lite 模式出现；full 路径整键缺席 */
+  readonly lite?: LiteAuditRecord;
   readonly rejections: readonly CandidateRejection[];
   readonly cacheBreaks: readonly CacheBreakRecord[];
   readonly truncated: boolean;
