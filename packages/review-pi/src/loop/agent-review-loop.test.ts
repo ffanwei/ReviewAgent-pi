@@ -1231,3 +1231,93 @@ test("R-29 探索计划：Phase 4 没调用计划条目 → skipped not-called",
     skipReason: "not-called",
   });
 });
+
+test("R-30 lite：缺 explorationCoverage 时补一次，审计 coverage 与确定性计划", async () => {
+  const litePlan = [
+    {
+      file: "README.md",
+      direction: "file" as const,
+      hop: 1,
+      reason: "读取入口",
+      priority: "must" as const,
+      startLine: 1,
+      endLine: 40,
+    },
+  ];
+  const script = fakeFetch([
+    textReply('{"candidates":[]}', 0),
+    textReply(
+      '{"explorationCoverage":[{"file":"README.md","status":"checked","reason":"已看入口"}]}',
+      1,
+    ),
+    textReply(phaseText(5), 2),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    lite: true,
+    litePlan,
+  });
+
+  expect(script.requests).toHaveLength(3);
+  expect(outcome.audit.phaseLog).toHaveLength(2);
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    source: "lite-deterministic",
+    planned: 1,
+    executed: 0,
+    mustSkipped: 1,
+  });
+  expect(outcome.audit.explorationCoverage).toEqual({
+    source: "model",
+    items: [{ file: "README.md", status: "checked", reason: "已看入口" }],
+    missingFiles: [],
+    retried: true,
+  });
+});
+
+test("R-30 lite：review.get_diff 被禁用，计划外调用只记 unplanned", async () => {
+  const litePlan = [
+    {
+      file: "README.md",
+      direction: "file" as const,
+      hop: 1,
+      reason: "读取入口",
+      priority: "must" as const,
+    },
+  ];
+  const script = fakeFetch([
+    toolReply([{ id: "diff", name: "review_get_diff" }], 0),
+    textReply(
+      '{"explorationCoverage":[{"file":"README.md","status":"skipped","reason":"未读"}]}',
+      1,
+    ),
+    textReply(phaseText(5), 2),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    lite: true,
+    litePlan,
+  });
+
+  expect(outcome.audit.toolCallLog[0]?.resultSummary).toContain("disabled in lite mode");
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    planned: 1,
+    executed: 0,
+    unplanned: 1,
+  });
+  expect(outcome.audit.explorationCoverage).toMatchObject({
+    items: [{ file: "README.md", status: "skipped", reason: "未读" }],
+    retried: false,
+  });
+});

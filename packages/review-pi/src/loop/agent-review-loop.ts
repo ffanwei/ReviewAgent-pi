@@ -9,8 +9,11 @@ import type {
   CandidateNormalizationRecord,
   CandidateRejection,
   CandidateRejectionCounts,
+  ExplorationCoverageAudit,
+  ExplorationCoverageItem,
   ExplorationDirection,
   ExplorationPlanAudit,
+  ExplorationPlanItem,
   ExplorationPlanItemAudit,
   GenericReviewSuppressionRecord,
   PhaseParseFailure,
@@ -102,16 +105,6 @@ import {
 // 各 skill 的独立检视会话（`knowledge/skill-pass.ts`）。skill 回合不进
 // `phaseLog`（两者并列），候选在候选门之前跨 skill 去重，Phase 6 一次裁定。
 
-/** Phase 3 结构化计划条目（落审计前不带状态）。 */
-interface ExplorationPlanItem {
-  readonly file?: string;
-  readonly symbol?: string;
-  readonly direction: ExplorationDirection;
-  readonly hop: number;
-  readonly reason: string;
-  readonly priority: "must" | "should";
-}
-
 /** 短窗口阶段回复修复注入缝（测试确定性；缺省走 completeOneShot）。 */
 export type PhaseReplyRepairFn = (input: {
   readonly raw: string;
@@ -126,6 +119,11 @@ export interface AgentReviewLoopInputs {
   readonly lite?: boolean;
   /** lite 触发原因（审计用；只进 audit，不进 wire） */
   readonly liteTrigger?: string;
+  /**
+   * lite 确定性探索计划（R-30）：由 run 层从本片 diff 生成，Phase 5 注入；
+   * 缺省 undefined = 没有计划（只做候选择）。
+   */
+  readonly litePlan?: readonly ExplorationPlanItem[];
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
@@ -368,13 +366,20 @@ export async function runAgentReviewLoop(
   const compactStages = runtime.limits.loop.stageCompression === "compact";
   // Phase 3 的 neededContext：null = 未解析/不可用 → fail-open，不跳过 Phase 4。
   let phase3NeededContext: readonly string[] | null = null;
-  // 结构化探索计划（R-29）：null = 本阶段没有有效计划 → Phase 4 不设计划门。
-  let phase3Plan: readonly ExplorationPlanItem[] | null = null;
+  // 结构化探索计划（R-29 / R-30）：null = 没有有效计划 → 不设计划门。
+  let phase3Plan: readonly ExplorationPlanItem[] | null =
+    inputs.lite === true && inputs.litePlan !== undefined ? inputs.litePlan : null;
+  let explorationPlanSource: "phase3" | "lite-deterministic" =
+    inputs.lite === true && inputs.litePlan !== undefined ? "lite-deterministic" : "phase3";
   let planDeniedCalls = 0;
+  let planUnplannedCalls = 0;
   const planExecutions = new Map<number, number>();
   const planBudgetDenied = new Set<number>();
   const planDisabledDenied = new Set<number>();
   let explorationPlanAudit: ExplorationPlanAudit | undefined;
+  let explorationCoverageItems: readonly ExplorationCoverageItem[] | undefined;
+  let explorationCoverageAudit: ExplorationCoverageAudit | undefined;
+  let coverageRetryRequested = false;
   let phase1RiskClass: string | undefined;
   // DISP 微限（ADR-0025）：进度行只在开进度时有意义；缺省值与历史行为一致
   const progressLimits = {
@@ -462,22 +467,40 @@ export async function runAgentReviewLoop(
 
   const agentTools = buildAgentTools(inputs.toolkit, {
     beforeExecute: (call) => {
+      if (inputs.lite === true && call.name === "review.get_diff") {
+        if (phase3Plan !== null) {
+          planUnplannedCalls += 1;
+        }
+        const text =
+          "Tool budget: review.get_diff is disabled in lite mode. Use the diff already in the initial message.";
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: text,
+        });
+        return { kind: "skip", text };
+      }
       if (
-        phaseIndex === 3 &&
         phase3Plan !== null &&
-        runtime.limits.exploration.planMode === "phase3"
+        (inputs.lite === true || runtime.limits.exploration.planMode === "phase3") &&
+        (phaseIndex === 3 || (inputs.lite === true && phaseIndex === CANDIDATES_PHASE_INDEX))
       ) {
         const planIndex = matchExplorationPlanItem(call, phase3Plan);
         if (planIndex === undefined) {
-          planDeniedCalls += 1;
-          const text =
-            "Tool call is not in the Phase 3 exploration plan. Use a planned query or proceed with current evidence.";
-          toolCallLog.push({
-            name: call.name,
-            argumentsJson: call.argumentsJson,
-            resultSummary: text,
-          });
-          return { kind: "skip", text };
+          if (inputs.lite === true) {
+            // lite 允许计划外 1-hop，不拒绝，只计入 unplanned 供审计。
+            planUnplannedCalls += 1;
+          } else {
+            planDeniedCalls += 1;
+            const text =
+              "Tool call is not in the Phase 3 exploration plan. Use a planned query or proceed with current evidence.";
+            toolCallLog.push({
+              name: call.name,
+              argumentsJson: call.argumentsJson,
+              resultSummary: text,
+            });
+            return { kind: "skip", text };
+          }
         }
       }
       if (inputs.toolBudget !== undefined) {
@@ -553,7 +576,7 @@ export async function runAgentReviewLoop(
       return { kind: "run" };
     },
     onResult: (call, result) => {
-      if (phaseIndex === 3 && phase3Plan !== null) {
+      if (phase3Plan !== null) {
         const planIndex = matchExplorationPlanItem(call, phase3Plan);
         if (planIndex !== undefined) {
           planExecutions.set(planIndex, (planExecutions.get(planIndex) ?? 0) + 1);
@@ -689,6 +712,9 @@ export async function runAgentReviewLoop(
     ...(explorationPlanAudit !== undefined
       ? { explorationPlan: explorationPlanAudit }
       : {}),
+    ...(explorationCoverageAudit !== undefined
+      ? { explorationCoverage: explorationCoverageAudit }
+      : {}),
     rejections,
     cacheBreaks: classifyCacheBreaks(requests),
     truncated,
@@ -811,6 +837,10 @@ export async function runAgentReviewLoop(
     }
     const isSweepReply =
       phaseIndex === CANDIDATES_PHASE_INDEX && phase5SweepState === "requested";
+    const isCoverageRetryReply =
+      inputs.lite === true &&
+      phaseIndex === CANDIDATES_PHASE_INDEX &&
+      coverageRetryRequested;
     if (isSweepReply) {
       // 二次扫描不新增 PhaseRecord：请求数与备注并入本轮的 Deep Reasoning 记录。
       const previous = phaseLog.at(-1);
@@ -826,6 +856,18 @@ export async function runAgentReviewLoop(
                   .join("; "),
               }
             : {}),
+        };
+      }
+    } else if (isCoverageRetryReply) {
+      // coverage 补全不新增 PhaseRecord：请求数并入首轮 Deep Reasoning。
+      const previous = phaseLog.at(-1);
+      if (previous !== undefined) {
+        phaseLog[phaseLog.length - 1] = {
+          ...previous,
+          requestCount: phaseRequestCount,
+          note: [previous.note, ...notes, "explorationCoverage 缺失，已补全一次"]
+            .filter((part): part is string => part !== undefined && part.length > 0)
+            .join("; "),
         };
       }
     } else {
@@ -878,6 +920,19 @@ export async function runAgentReviewLoop(
     // Phase 5 之后、Phase 6 指令之前：顺序跑 skill 检视会话（ADR-0014）。
     // 种子 = 主会话此刻的 messages 快照；每个 skill 分叉自己的 history 与 ledger。
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
+      if (inputs.lite === true) {
+        if (
+          phase3Plan !== null &&
+          !coverageRetryRequested &&
+          (explorationCoverageItems === undefined || explorationCoverageItems.length === 0)
+        ) {
+          coverageRetryRequested = true;
+          followUp(explorationCoverageRetryMessage());
+          return false;
+        }
+        finalizeExplorationPlan();
+        finalizeExplorationCoverage();
+      }
       if (runtime.limits.loop.phase5Sweep && phase5SweepState === "idle") {
         phase5SweepState = "requested";
         followUp(phase5SweepMessage());
@@ -987,10 +1042,15 @@ export async function runAgentReviewLoop(
     resetPhaseCounters();
     phase3NeededContext = null;
     phase3Plan = null;
+    explorationPlanSource = "phase3";
     planDeniedCalls = 0;
+    planUnplannedCalls = 0;
     planExecutions.clear();
     planBudgetDenied.clear();
     planDisabledDenied.clear();
+    explorationCoverageItems = undefined;
+    explorationCoverageAudit = undefined;
+    coverageRetryRequested = false;
     phase1RiskClass = undefined;
     roundCandidates = [];
     phase5SweepState = "idle";
@@ -1280,16 +1340,26 @@ export async function runAgentReviewLoop(
     const supportNote = parsePhaseSupport(replyText);
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
+      const coverage = parseExplorationCoverage(replyText);
+      if (coverage !== undefined) {
+        explorationCoverageItems = coverage;
+      }
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
       candidateNormalizations.push(...normalized.records);
       if (phase5SweepState === "requested") {
         phase5SweepCandidates = normalized.candidates;
-      } else {
+      } else if (!(coverageRetryRequested && parsed.candidates.length === 0)) {
+        // coverage 补全回复可以只带 explorationCoverage；此时保留首轮候选。
         roundCandidates = normalized.candidates;
       }
+      const coverageOnly =
+        inputs.lite === true &&
+        coverage !== undefined &&
+        parsed.candidates.length === 0 &&
+        parsed.failure === "missing-key";
       return {
-        ...(parsed.note !== undefined ? { note: parsed.note } : {}),
-        ...(parsed.failure !== undefined
+        ...(parsed.note !== undefined && !coverageOnly ? { note: parsed.note } : {}),
+        ...(parsed.failure !== undefined && !coverageOnly
           ? { parseFailure: { expected: "candidates", kind: parsed.failure } }
           : {}),
       };
@@ -1321,24 +1391,48 @@ export async function runAgentReviewLoop(
       if (executions > 0) {
         return { ...item, status: "executed" as const, executions };
       }
-      const skipReason = planDisabledDenied.has(index)
-        ? ("disabled" as const)
-        : planBudgetDenied.has(index)
-          ? ("budget" as const)
-          : ("not-called" as const);
+      const skipReason = runtime.limits.retrieval.diffOnly
+        ? ("diff-only" as const)
+        : planDisabledDenied.has(index)
+          ? ("disabled" as const)
+          : planBudgetDenied.has(index)
+            ? ("budget" as const)
+            : ("not-called" as const);
       return { ...item, status: "skipped" as const, executions: 0, skipReason };
     });
     explorationPlanAudit = {
-      source: "phase3",
+      source: explorationPlanSource,
       planned: items.length,
       executed: items.filter((item) => item.status === "executed").length,
-      unplanned: planDeniedCalls,
+      unplanned: planDeniedCalls + planUnplannedCalls,
       mustReserve: items.filter((item) => item.priority === "must").length,
       mustSkipped: items.filter(
         (item) => item.priority === "must" && item.status === "skipped",
       ).length,
       denied: { plan: planDeniedCalls },
       items,
+    };
+  }
+
+  /** lite Phase 5 收口：模型自报覆盖 → 计划文件缺失清单。 */
+  function finalizeExplorationCoverage(): void {
+    if (inputs.lite !== true) {
+      return;
+    }
+    const expectedFiles = [
+      ...new Set(
+        (phase3Plan ?? [])
+          .map((item) => item.file)
+          .filter((file): file is string => file !== undefined),
+      ),
+    ];
+    const items = explorationCoverageItems ?? [];
+    const present = new Set(items.map((item) => item.file));
+    explorationCoverageAudit = {
+      source: "model",
+      items,
+      missingFiles: expectedFiles.filter((file) => !present.has(file)),
+      retried: coverageRetryRequested,
     };
   }
 
@@ -1468,6 +1562,18 @@ ${raw}`,
       content,
       // 相位推进时刻（ADR-0015：不再写 0——转录与 view 的消息时间以此为准；
       // timestamp 不进 wire，字节门不受影响）
+      timestamp: Date.now(),
+    };
+  }
+
+  /** lite Phase 5：缺失 explorationCoverage 时同一会话补一次，不重发候选。 */
+  function explorationCoverageRetryMessage(): AgentMessage {
+    return {
+      role: "user",
+      content:
+        "上一次 Phase 5 回复缺少 explorationCoverage。请只补充覆盖结论，不要重复候选：\n" +
+        '{"explorationCoverage":[{"file":"<本片文件>","status":"checked" | "skipped","reason":"<中文原因，skipped 必填>"}]}\n' +
+        "本片每个文件恰好一条。",
       timestamp: Date.now(),
     };
   }
@@ -1665,6 +1771,36 @@ function readToolArguments(argumentsJson: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/** lite Phase 5 的 explorationCoverage：缺失返回 undefined；空数组算已给出。 */
+function parseExplorationCoverage(
+  replyText: string,
+): readonly ExplorationCoverageItem[] | undefined {
+  const parsed = extractJsonObject(replyText);
+  if (!isRecord(parsed) || !Array.isArray(parsed.explorationCoverage)) {
+    return undefined;
+  }
+  const items: ExplorationCoverageItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of parsed.explorationCoverage) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const file = typeof entry.file === "string" ? entry.file.trim() : "";
+    const status = entry.status;
+    if (file === "" || seen.has(file) || (status !== "checked" && status !== "skipped")) {
+      continue;
+    }
+    const reason = typeof entry.reason === "string" ? entry.reason.trim() : undefined;
+    seen.add(file);
+    items.push({
+      file,
+      status,
+      ...(reason !== undefined && reason !== "" ? { reason } : {}),
+    });
+  }
+  return items;
 }
 
 /** 工具调用是否命中某条计划；Phase 4 计划门与执行统计共用。 */

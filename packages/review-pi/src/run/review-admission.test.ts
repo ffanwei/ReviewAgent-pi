@@ -343,7 +343,17 @@ test("正常路径：返回 reviewed 与 RunResult", async () => {
 test("lite auto：21 文件 → 5 片，每片只跑 Phase 5/6，审计带触发原因", async () => {
   const replies: FakeReply[] = [];
   for (let shard = 0; shard < 5; shard += 1) {
-    replies.push({ text: '{"candidates":[]}', usage: ZERO });
+    const files =
+      shard < 4
+        ? Array.from({ length: 5 }, (_, index) => `src/f${String(shard * 5 + index)}.ts`)
+        : ["src/f20.ts"];
+    replies.push({
+      text: JSON.stringify({
+        candidates: [],
+        explorationCoverage: files.map((file) => ({ file, status: "checked" })),
+      }),
+      usage: ZERO,
+    });
     replies.push({ text: '{"verdicts":[],"complete":true}', usage: ZERO });
   }
   const runtime: ReviewRuntime = {
@@ -379,10 +389,18 @@ test("lite auto：21 文件 → 5 片，每片只跑 Phase 5/6，审计带触发
   expect(shards.map((shard) => shard.files)).toEqual([5, 5, 5, 5, 1]);
   const firstAudit = JSON.parse(
     readFileSync(path.join(runsRoot, "audit", shards[0]?.auditFile as string), "utf8"),
-  ) as { lite?: { enabled?: boolean; trigger?: string }; phaseLog?: unknown[] };
+  ) as {
+    lite?: { enabled?: boolean; trigger?: string };
+    phaseLog?: unknown[];
+    explorationCoverage?: { missingFiles?: string[]; retried?: boolean };
+  };
   expect(firstAudit.lite).toMatchObject({
     enabled: true,
     trigger: "dispatchFiles=21>20",
   });
   expect(firstAudit.phaseLog).toHaveLength(2);
+  expect(firstAudit.explorationCoverage).toMatchObject({
+    missingFiles: [],
+    retried: false,
+  });
 });

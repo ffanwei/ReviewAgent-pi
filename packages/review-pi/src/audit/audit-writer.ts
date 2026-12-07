@@ -201,6 +201,9 @@ export function buildAuditFileContent(args: {
     ...(args.audit.explorationPlan !== undefined
       ? { explorationPlan: args.audit.explorationPlan }
       : {}),
+    ...(args.audit.explorationCoverage !== undefined
+      ? { explorationCoverage: args.audit.explorationCoverage }
+      : {}),
     ...(args.audit.shardTruncation !== undefined
       ? { shardTruncation: args.audit.shardTruncation }
       : {}),

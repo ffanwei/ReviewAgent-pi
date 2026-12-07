@@ -72,6 +72,7 @@ import {
   detectSkillReview,
   type SkillReviewProfile,
 } from "./skill-review.js";
+import { buildLiteExplorationPlan, formatLitePlanBrief } from "./lite-exploration-plan.js";
 
 /**
  * 单遍检视执行（ADR-0039 实施拆分第 2 步）。
@@ -91,7 +92,8 @@ const LITE_SYSTEM_PROMPT_NOTE = `## lite 模式
 
 本次检视运行在 lite 模式：Phase 1–4 已跳过，直接从 Phase 5 开始。
 系统不会提供变更摘要、风险分级、上下文决策或检索记录；请基于会话中的 diff 与确定性探索计划完成任务。
-工具仍然可用，但受本片工具预算约束；Phase 6 只做证据核验，不发起新探索。`;
+工具仍然可用，但受本片工具预算约束；Phase 6 只做证据核验，不发起新探索。
+Phase 5 的 JSON 还要包含 explorationCoverage：本片每个文件恰好一条 {file,status,reason}。`;
 
 const LITE_PHASE5_NOTE = `lite 模式：Phase 1–4 已跳过。请直接基于本片 diff 与确定性探索计划产出候选；计划是起点，不是白名单，可按 diff 证据做 1-hop 补充。`;
 
@@ -477,6 +479,16 @@ async function executeReviewPass(
     : undefined;
   // 工具预算（大 diff 方案 §8）：按本遍片 / 组与 lite / repo 档派生。
   const toolBudget = buildReviewToolBudget(input);
+  // lite 确定性计划（R-30）：从本片 diff 生成；`off` 不生成。
+  const litePlan =
+    input.lite === true &&
+    input.reviewMode !== "repo" &&
+    input.runtime.limits.exploration.litePlanMode !== "off"
+      ? buildLiteExplorationPlan(
+          input.diff,
+          input.runtime.limits.exploration.maxPlanItems,
+        )
+      : undefined;
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
   const phaseBrief = (index: number): string | undefined => {
     const parts: string[] = [];
@@ -491,6 +503,13 @@ async function executeReviewPass(
     }
     if (input.lite === true && index === 4) {
       parts.push(LITE_PHASE5_NOTE);
+    }
+    if (
+      index === 4 &&
+      litePlan !== undefined &&
+      input.runtime.limits.retrieval.diffOnly !== true
+    ) {
+      parts.push(formatLitePlanBrief(litePlan));
     }
     if ((index === 4 || index === 5) && toolBudget.mode !== "off") {
       parts.push(toolBudgetBrief(toolBudget, index));
@@ -585,6 +604,7 @@ async function executeReviewPass(
     ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
     ...(input.lite === true ? { lite: true } : {}),
     ...(input.liteTrigger !== undefined ? { liteTrigger: input.liteTrigger } : {}),
+    ...(litePlan !== undefined ? { litePlan: litePlan.items } : {}),
     initialContextMessages,
     toolkit,
     toolBudget,

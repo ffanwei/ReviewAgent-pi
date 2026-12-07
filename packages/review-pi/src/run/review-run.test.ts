@@ -1338,7 +1338,11 @@ test("lite：system prompt 追加模式说明，只发 Phase 5/6，审计带 lit
     },
   };
   const script = fakeFetch([
-    { text: '{"candidates":[]}', usage: ZERO },
+    {
+      text:
+        '{"candidates":[],"explorationCoverage":[{"file":"src/main/java/com/alibaba/fastjson/serializer/ObjectArrayCodec.java","status":"checked"}]}',
+      usage: ZERO,
+    },
     { text: '{"verdicts":[],"complete":true}', usage: ZERO },
   ]);
   const runsRoot = tempRunsRoot();
@@ -1368,6 +1372,15 @@ test("lite：system prompt 追加模式说明，只发 Phase 5/6，审计带 lit
     skippedPhases: [1, 2, 3, 4],
     phaseProfile: "lite",
     maxRounds: 1,
+  });
+  expect(audit.explorationPlan).toMatchObject({
+    source: "lite-deterministic",
+    planned: expect.any(Number),
+  });
+  expect(audit.explorationCoverage).toMatchObject({
+    source: "model",
+    missingFiles: [],
+    retried: false,
   });
 
   const req0 = JSON.parse(audit.requests[0].wireBody) as {

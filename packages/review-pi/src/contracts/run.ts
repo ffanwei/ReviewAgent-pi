@@ -464,22 +464,29 @@ export type ExplorationDirection =
   | "callees"
   | "search";
 
-/** 单条探索计划及其执行结果 */
-export interface ExplorationPlanItemAudit {
+/** Phase 3 / lite 确定性计划条目（落审计前不带状态）。 */
+export interface ExplorationPlanItem {
   readonly file?: string;
   readonly symbol?: string;
   readonly direction: ExplorationDirection;
   readonly hop: number;
   readonly reason: string;
   readonly priority: "must" | "should";
+  /** lite 确定性计划的 hunk 读取区间（1-based，含端点） */
+  readonly startLine?: number;
+  readonly endLine?: number;
+}
+
+/** 单条探索计划及其执行结果 */
+export interface ExplorationPlanItemAudit extends ExplorationPlanItem {
   readonly status: "executed" | "skipped";
   readonly executions: number;
-  readonly skipReason?: "not-called" | "budget" | "disabled";
+  readonly skipReason?: "not-called" | "budget" | "disabled" | "diff-only";
 }
 
 /** Phase 3 计划 / Phase 4 执行的审计投影 */
 export interface ExplorationPlanAudit {
-  readonly source: "phase3";
+  readonly source: "phase3" | "lite-deterministic";
   readonly planned: number;
   readonly executed: number;
   readonly unplanned: number;
@@ -487,6 +494,22 @@ export interface ExplorationPlanAudit {
   readonly mustSkipped: number;
   readonly denied: { readonly plan: number };
   readonly items: readonly ExplorationPlanItemAudit[];
+}
+
+/** lite Phase 5 的逐文件自报覆盖。 */
+export interface ExplorationCoverageItem {
+  readonly file: string;
+  readonly status: "checked" | "skipped";
+  readonly reason?: string;
+}
+
+export interface ExplorationCoverageAudit {
+  readonly source: "model";
+  readonly items: readonly ExplorationCoverageItem[];
+  /** 计划里的文件没有拿到覆盖结论 */
+  readonly missingFiles: readonly string[];
+  /** 是否因缺失触发过一次补全请求 */
+  readonly retried: boolean;
 }
 
 export interface RunAudit {
@@ -497,8 +520,10 @@ export interface RunAudit {
   readonly lite?: LiteAuditRecord;
   /** 工具预算：接入预算的执行路径出现；直调内核 / 无预算测试整键缺席 */
   readonly toolBudget?: ToolBudgetAudit;
-  /** full 结构化探索计划：Phase 3 产出、Phase 4 执行；无计划时整键缺席 */
+  /** full 结构化探索计划 / lite 确定性计划：无计划时整键缺席 */
   readonly explorationPlan?: ExplorationPlanAudit;
+  /** lite Phase 5 逐文件覆盖：只在 lite 出现 */
+  readonly explorationCoverage?: ExplorationCoverageAudit;
   readonly rejections: readonly CandidateRejection[];
   readonly cacheBreaks: readonly CacheBreakRecord[];
   readonly truncated: boolean;
