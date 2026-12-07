@@ -112,7 +112,7 @@
 | ID | 任务 | 对应问题 | 优先级 | 状态 | 验收（摘要） | 证据 / 备注 | 讨论 |
 |---|---|---|---|---|---|---|---|
 | R-22 | 配置面与校验 | 新参数只存在于方案文档，`config init` 不生成 | P0 | DONE | `mrSkip` / `split` 新键 / `timeouts` / `lite` / `exploration` / `toolBudget` 可解析、可初始化、可 show；跨字段校验（`maxShardsWarn ≤ maxShards`、`mrHardMs > mrWrapUpMs + shardEstimateMs`）报错；默认值同方案 §2 | 2026-12-07 完成：`config-limits.ts` 类型/默认值/解析/跨字段校验；模板与 `PiAgent.example.jsonc` 同源；`config init/show` 进程用例；全包 137 files / 1542 passed / 1 skipped，typecheck + build 通过 | [票](issues/R-22-config-surface/ticket.md) · — |
-| R-23 | 变更指标与删除识别 | 跳过门 / lite / 分片都需要 `files` / `dispatchFiles` / `changedLines` | P0 | TODO | 指标含 files、dispatchFiles、addedLines、removedLines、changedLines；整文件删除可判定，计入 `files`、不计入 `dispatchFiles`；context / 文件头 / hunk 头不计；不可度量返回 null | 依赖 R-22；复用 `measureDiffBoundary` | — |
+| R-23 | 变更指标与删除识别 | 跳过门 / lite / 分片都需要 `files` / `dispatchFiles` / `changedLines` | P0 | DONE | 指标含 files、dispatchFiles、addedLines、removedLines、changedLines；整文件删除可判定，计入 `files`、不计入 `dispatchFiles`；context / 文件头 / hunk 头不计；不可度量返回 null | 2026-12-07 完成：`diff/metrics.ts` + 7 单测；混合 / 纯删除 / 同路径多块 / malformed 全覆盖；typecheck 通过 | [票](issues/R-23-diff-metrics/ticket.md) · — |
 | R-24 | 按文件数分片与片数护栏 | `planShards` 目前只有字符上限 | P0 | TODO | `maxFilesPerShard=5` 参与装箱；50 文件 → 10 片；同文件多块不拆；>12 告警、>30 预检报错；`split.enabled=false` 老路径逐字节不变 | 依赖 R-23（按 dispatchFiles 装箱） | — |
 | R-25 | 跳过门与跳过上报 | 大 diff 现在只标注 `domainWarning`，不跳过 | P0 | TODO | 过滤后空 / >50 文件 / >6000 变更行 / >30 片 / 纯删除 → 跳过；exit 0；逐文件空 tips；终态 `mrReviewSkip`；审计记录原因与指标 | 依赖 R-23、R-24；纯删除优先于体积门 | — |
 | R-26 | lite 阶段档 | 文件多时跑满六阶段成本高、易超时 | P0 | TODO | `dispatchFiles > 20`（或 `mode=on`）触发；只跑 Phase 5/6；固定 1 轮；`phaseLog` 只有 5/6；审计 `lite` / `skippedPhases`；续轮回到 Phase 5 | 依赖 R-25（判定口径） | — |
