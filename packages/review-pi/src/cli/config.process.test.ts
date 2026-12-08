@@ -127,6 +127,7 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(text).toContain('"genericReview"');
   expect(text).toContain('"mrSkip"');
   expect(text).toContain('"maxFilesPerShard": 5');
+  expect(text).toContain('"maxFilesPerShardLite": 0');
   expect(text).toContain('"toolBudget"');
 
   // 写出来就能读回去：初始态 apiKey 为空 = missing，show 不炸
@@ -145,6 +146,7 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.values["limits.repoScan.groupConcurrency"]).toBe(5);
   expect(snapshot.values["limits.mrSkip.maxFiles"]).toBe(50);
   expect(snapshot.values["limits.split.maxFilesPerShard"]).toBe(5);
+  expect(snapshot.values["limits.split.maxFilesPerShardLite"]).toBe(0);
   expect(snapshot.values["limits.split.maxShards"]).toBe(15);
   expect(snapshot.values["limits.lite.mode"]).toBe("auto");
   expect(snapshot.values["limits.exploration.maxPlanItems"]).toBe(6);

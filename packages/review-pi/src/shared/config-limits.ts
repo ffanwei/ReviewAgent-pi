@@ -176,6 +176,11 @@ export interface SplitLimits {
   readonly maxShardChars: number;
   /** 每片最多去重文件数；5 与每文件工具保底模型对齐 */
   readonly maxFilesPerShard: number;
+  /**
+   * lite 阶段档的每片最多去重文件数；0 = 跟随 maxFilesPerShard（默认，保持旧行为）。
+   * 仅当整份 MR 判定为 lite 时生效，用于在大 MR 上减少片数、让每片看到更多上下文。
+   */
+  readonly maxFilesPerShardLite: number;
   /** 片数上限（成本护栏）：超过直接整次跳过 */
   readonly maxShards: number;
   /** 片数告警线：超过只告警，仍继续检视 */
@@ -527,6 +532,7 @@ export const DEFAULT_LIMITS: Limits = {
     enabled: true,
     maxShardChars: 120_000,
     maxFilesPerShard: 5,
+    maxFilesPerShardLite: 0,
     maxShards: 15,
     maxShardsWarn: 12,
     contextSummaryChars: 8_000,
@@ -654,7 +660,7 @@ const GENERIC_REVIEW_RULE_KEYS = ["severities", "categories"] as const;
 const BOUNDARY_KEYS = ["maxFiles", "maxDiffLines", "maxDiffChars"] as const;
 const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
-const SPLIT_KEYS = ["enabled", "maxShardChars", "maxFilesPerShard", "maxShards", "maxShardsWarn", "contextSummaryChars", "concurrency", "shardEstimateMs"] as const;
+const SPLIT_KEYS = ["enabled", "maxShardChars", "maxFilesPerShard", "maxFilesPerShardLite", "maxShards", "maxShardsWarn", "contextSummaryChars", "concurrency", "shardEstimateMs"] as const;
 const MR_SKIP_KEYS = ["maxFiles", "maxChangedLines"] as const;
 const LITE_KEYS = ["mode", "minFiles", "minChangedLines", "maxRounds"] as const;
 const EXPLORATION_KEYS = ["planMode", "maxPlanItems", "litePlanMode"] as const;
@@ -1031,6 +1037,13 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       1,
       1_000,
       DEFAULT_LIMITS.split.maxFilesPerShard,
+    ),
+    maxFilesPerShardLite: intOr(
+      splitObj.maxFilesPerShardLite,
+      "limits.split.maxFilesPerShardLite",
+      0,
+      1_000,
+      DEFAULT_LIMITS.split.maxFilesPerShardLite,
     ),
     maxShards,
     maxShardsWarn: intOr(

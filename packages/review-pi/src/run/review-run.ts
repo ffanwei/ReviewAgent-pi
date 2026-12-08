@@ -499,7 +499,7 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
   let shards: readonly Shard[] | null;
   try {
-    shards = planReviewShards(diff, runtime.limits.split, changeMetrics);
+    shards = planReviewShards(diff, runtime.limits.split, changeMetrics, liteDecision.lite);
   } catch (error) {
     if (error instanceof TooManyShardsError) {
       return {
@@ -694,11 +694,13 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
   return outcome.result;
 }
 
-/** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更） */
-function planReviewShards(
+/** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更）。
+ * lite=true 时优先使用 `maxFilesPerShardLite`（0 = 跟随 maxFilesPerShard）。 */
+export function planReviewShards(
   diff: string,
   split: SplitLimits,
   metrics?: DiffChangeMetrics | null,
+  lite = false,
 ): readonly Shard[] | null {
   if (!split.enabled) {
     return null;
@@ -706,14 +708,18 @@ function planReviewShards(
   // 触发条件双维度：字符超限，或可派发文件数超过每片上限。
   // 行数不可度量不影响文件维度；整文件删除已由 metrics 从 dispatchFiles 排除。
   const changeMetrics = metrics === undefined ? measureDiffChangeMetrics(diff) : metrics;
+  const maxFilesPerShard =
+    lite && split.maxFilesPerShardLite > 0
+      ? split.maxFilesPerShardLite
+      : split.maxFilesPerShard;
   const tooManyFiles =
-    changeMetrics !== null && changeMetrics.dispatchFiles > split.maxFilesPerShard;
+    changeMetrics !== null && changeMetrics.dispatchFiles > maxFilesPerShard;
   if (diff.length <= split.maxShardChars && !tooManyFiles) {
     return null;
   }
   const plan: ShardPlan = planShards(diff, {
     maxShardChars: split.maxShardChars,
-    maxFilesPerShard: split.maxFilesPerShard,
+    maxFilesPerShard,
     maxShards: split.maxShards,
     contextSummaryChars: split.contextSummaryChars,
   });
