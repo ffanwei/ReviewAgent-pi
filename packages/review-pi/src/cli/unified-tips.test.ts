@@ -188,6 +188,31 @@ test("合并键 join：跨片重复条目（同 file/line/title）共享一条�
   expect(tip?.ruleId).toBe("sample-rule");
 });
 
+test("流程 Skill（ADR-0144）：片级登记 source 原样保留；缺登记时按 FLOW-CHECK@ 回落", async () => {
+  const flowFinding = finding({
+    id: "FLOW-CHECK@flow-review@src/Foo.java:42",
+    tips: {
+      review: "[流程] 未校验的重定向。影响评估：钓鱼跳转。",
+      suggestion: "[重构思路] 白名单校验。代码示例：```…```",
+      subcategory: "URL 注入",
+    },
+  });
+  const registered = assembleUnifiedTips({
+    mergedFindings: [flowFinding],
+    semanticByMergeKey: semanticMap([flowFinding], [entry({ source: "flow-reviewer" })]),
+    codeByFinding: {},
+  });
+  expect(registered.tips[0]?.reviewTips[0]?.source).toBe("flow-reviewer");
+
+  // 无片级登记：按候选 id 前缀回落（streaming / 业务关闭兜底）
+  const fallback = assembleUnifiedTips({
+    mergedFindings: [flowFinding],
+    semanticByMergeKey: new Map(),
+    codeByFinding: {},
+  });
+  expect(fallback.tips[0]?.reviewTips[0]?.source).toBe("flow-reviewer");
+});
+
 test("零 findings：空文档（[]，「没发现问题」本身是结论）；零覆盖同理", async () => {
   const empty = assembleUnifiedTips({
     mergedFindings: [],

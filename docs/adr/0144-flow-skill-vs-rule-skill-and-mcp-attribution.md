@@ -56,6 +56,8 @@
 
 流程 Skill 的候选 id 使用 `FLOW-CHECK@<skill>@<file>:<line>`（规则仍为 `RULE-CHECK@…`），使 tips 的来源推导不把流程候选误判为规则会话。
 
+`reviews_tips_zh.json` 的 `source` 同步扩为三值：流程来源 ⇒ `flow-reviewer`；规则来源 ⇒ `rule-reviewer`；主会话 ⇒ `common-reviewer`。字段仍是单值字符串，12 键形态不变。
+
 ### 4. 兼容性
 
 只传 `--rule-skill` / `--rule-skill-zip` 的旧调用，MCP 中原来的 `skillName` 改由 `ruleSkillName` 承载，`skillName` 缺席。这是有意的语义变更；没有流程 Skill 时其余字段、顺序与产物不变。规则 Skill 的提示词、候选流顺序与冻结 trace 均不变。
@@ -66,12 +68,11 @@
 - **只加字段、不拆车道**：无法确定 `skillName` 该填流程还是规则；否。
 - **规则 Skill 优先于流程 Skill**：与「流程先执行」的语义相反，且流程 Skill 通常代表整套检视方法；否。
 - **让规则 Skill 看到流程结果**：需要改会话种子与隔离纪律，收益不明；先保持互不可见，否。
-- **把流程 Skill 的 tips `source` 扩成第三枚举**：会改 `reviews_tips_zh.json` 的既有枚举，超出本次 MCP 需求；流程候选暂按 `common-reviewer` 处理，否。
 
 ## Consequences
 
-- **正**：`--skill` 与规则包各有明确车道；MCP 能同时表达流程来源与规则来源；规则 Skill 的冻结回放不受影响。
-- **负 / 风险**：规则-only 调用的 MCP 字段迁移；流程与规则同根因时规则来源丢失；流程 Skill 先跑会增加首会话等待（总耗时近似相加）。
+- **正**：`--skill` 与规则包各有明确车道；MCP 能同时表达流程来源与规则来源；tips 的 `source` 也能区分 `flow-reviewer`；规则 Skill 的冻结回放不受影响。
+- **负 / 风险**：规则-only 调用的 MCP 字段迁移；流程与规则同根因时规则来源丢失；流程 Skill 先跑会增加首会话等待（总耗时近似相加）；`source` 新增第三枚举，下游消费方需接受新值。
 - **中性**：审计新增 `flowSkill[]` 与流程记录的 `kind: "flow"`；无流程 Skill 时审计字节不变。
 
 ## 验收

@@ -44,8 +44,9 @@ export const LEVEL_BY_SEVERITY: Readonly<Record<Finding["severity"], AgentReview
   P3: "Suggestion",
 };
 
-/** 规则会话候选 id 前缀（单源在 `knowledge/skill-pass-brief.ts` 的模板） */
+/** 规则 / 流程会话候选 id 前缀（单源在 `knowledge/skill-pass-brief.ts` 的模板） */
 const RULE_REVIEWER_ID_PREFIX = "RULE-CHECK@";
+const FLOW_REVIEWER_ID_PREFIX = "FLOW-CHECK@";
 
 export interface ShardReportInput {
   readonly findings: readonly Finding[];
@@ -101,10 +102,11 @@ export interface SemanticTipEntry {
   readonly category: string;
   readonly subcategory: string;
   /**
-   * 判据来源：规则会话（rule-reviewer）还是主会话 / 流程 Skill（common-reviewer）。
-   * 流程 Skill 不引入第三种枚举，只通过 MCP 的 `skillName` 表达（ADR-0144）。
+   * 判据来源：规则会话（rule-reviewer）、流程 Skill（flow-reviewer）还是
+   * 主会话（common-reviewer）。MCP 另用 `skillName` / `ruleSkillName` 表达
+   * 具体来源（ADR-0144）。
    */
-  readonly source: "rule-reviewer" | "common-reviewer";
+  readonly source: "rule-reviewer" | "flow-reviewer" | "common-reviewer";
   /** 规则会话产出才带（finding.rule），否则空串 */
   readonly ruleId: string;
 }
@@ -141,16 +143,23 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
     // 来源以归并处打标的表为准（ADR-0133 / ADR-0144）：不解析模型抄写的候选
     // id 判断归属；表命中时按 `ruleSkillName` 区分规则/流程来源。
     const attribution = input.skillByMergeKey?.get(findingMergeKey(finding));
-    const isRuleSession =
+    const source: SemanticTipEntry["source"] =
       attribution !== undefined
         ? attribution.ruleSkillName !== undefined
-        : finding.id.startsWith(RULE_REVIEWER_ID_PREFIX);
+          ? "rule-reviewer"
+          : "flow-reviewer"
+        : finding.id.startsWith(FLOW_REVIEWER_ID_PREFIX)
+          ? "flow-reviewer"
+          : finding.id.startsWith(RULE_REVIEWER_ID_PREFIX)
+            ? "rule-reviewer"
+            : "common-reviewer";
+    const isRuleSession = source === "rule-reviewer";
     semanticByKey.set(findingMergeKey(finding), {
       review,
       suggestion,
       category,
       subcategory,
-      source: isRuleSession ? "rule-reviewer" : "common-reviewer",
+      source,
       ruleId: isRuleSession ? normalizeRuleId(finding.rule) : "",
     });
 

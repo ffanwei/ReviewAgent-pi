@@ -51,6 +51,9 @@ test("规则 Skill 来源：带 ruleSkillName，不带 skillName（本次无流�
     ruleId: "SECURITY-001",
   });
   expect(outcome.files[0]?.reviewTips[0]).not.toHaveProperty("skillName");
+  expect(outcome.semanticByKey.get(findingMergeKey(ruleFinding))?.source).toBe(
+    "rule-reviewer",
+  );
 });
 
 test("流程 + 规则：规则意见同时带第一个流程的 skillName 与自己的 ruleSkillName", () => {
@@ -96,6 +99,9 @@ test("流程 Skill 来源：带 skillName，不带 ruleSkillName / ruleId", () =
     ruleId: null,
   });
   expect(outcome.files[0]?.reviewTips[0]).not.toHaveProperty("ruleSkillName");
+  expect(outcome.semanticByKey.get(findingMergeKey(flowFinding))?.source).toBe(
+    "flow-reviewer",
+  );
 });
 
 test("来源表未命中：主会话意见两个字段都缺席", () => {
@@ -115,6 +121,9 @@ test("来源表未命中：主会话意见两个字段都缺席", () => {
   const tip = outcome.files[0]?.reviewTips[0];
   expect(tip).not.toHaveProperty("skillName");
   expect(tip).not.toHaveProperty("ruleSkillName");
+  expect(outcome.semanticByKey.get(findingMergeKey(mainFinding))?.source).toBe(
+    "common-reviewer",
+  );
 });
 
 test("同一文件混排：只给命中来源表的条目加归属字段", () => {
