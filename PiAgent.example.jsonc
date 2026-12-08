@@ -20,8 +20,9 @@
     "contextWindow": null,
     // 模型 id 前缀剥离：true = 发往网关的模型 id 剥掉最后一个 / 前的所有
     // （pan/deeseek → deeseek，覆盖 model.default / model.presentation）。
-    // 缺省 false = 原样直发（OpenRouter 等网关的合法 id 本身就带斜杠）。
-    "stripModelPrefix": false
+    // 缺省 true = 只发最后一段；网关需要保留完整 id（如 OpenRouter 的
+    // vendor/model）时显式设为 false。
+    "stripModelPrefix": true
   },
 
   "model": {
@@ -152,8 +153,8 @@
     },
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
-    // 0–1，缺省 0.3（保留 Medium / Low 长尾，ADR-0114 / ADR-0116）；0 = 不过滤。
-    "confidence": { "min": 0.3 },
+    // 0–1，缺省 0.5（只保留 Medium / High 置信度）；0 = 不过滤。
+    "confidence": { "min": 0.5 },
     // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
@@ -199,7 +200,7 @@
       "maxFiles": 2000,                  // 参与扫描的文件总数上限；枚举后截断，其余记为 max-files。
       "maxFileChars": 120000,            // 单文件字符上限；超过则在枚举阶段跳过。
       "maxRounds": 1,                    // 每组检视轮次上限。
-      "groupConcurrency": 1,             // 组并发数（1–16，1 = 串行）。
+      "groupConcurrency": 5,             // 组并发数（1–16，缺省 5）。
       "maxTotalTokens": 0,               // 整轮 token 上限（0 = 不限）；到达后不再启动新组。
       // groupAttempts：单组最多尝试次数（仅临时错误重试）；groupTimeBudgetMs：
       // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试。
@@ -225,9 +226,8 @@
     },
     // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
     // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
-    // 缺省关闭，避免改变既有测量面；开启后 MR 的 Phase 5 请求字节会变化，
-    // 需要重录 replay 并重跑基线。
-    "languageRules": { "mr": false, "repo": false },
+    // 缺省开启；开启后 MR 的 Phase 5 请求字节会变化，回放 trace 需按需钉住旧值。
+    "languageRules": { "mr": true, "repo": true },
     // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
     // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
     // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；
@@ -280,7 +280,7 @@
       "enabled": true,                   // 是否启用自动分片；false = 超预算仍单遍跑（旧行为，窗口风险自负）。
       "maxShardChars": 120000,           // 单片字符目标（约 1900–3500 变更行；峰值上下文约 8 万 tokens）。
       "maxFilesPerShard": 5,             // 每片最多去重文件数。
-      "maxShards": 30,                   // 片数硬上限；超过整次跳过。
+      "maxShards": 15,                   // 片数硬上限；超过整次跳过。
       "maxShardsWarn": 12,               // 片数告警线；超过只告警，仍继续检视。
       "contextSummaryChars": 8000,       // 每片附带的「其他文件变更摘要」字符上限（不是证据源）。
       "concurrency": 2,                  // 同一次 review 内并行片数（1–8）。

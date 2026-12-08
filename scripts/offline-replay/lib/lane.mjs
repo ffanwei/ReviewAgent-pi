@@ -73,6 +73,12 @@ export async function createLane({ runDir, label, scenario, server, index }) {
   // 开着会让回放把哨兵意见全判 OUT_OF_SCOPE，断言与产品策略耦合。这里与
   // `bin.process.test.ts` 的进程面用例同口径：回放 lane 显式关闭。
   limits.findingScope = { enabled: false };
+  // 置信度过滤（ADR-0052）：这些 trace 录制于缺省 0.3 时期；产品缺省已改为
+  // 0.5。回放固定旧值，避免 tips / MCP / 收尾总结的输入字节与录制期分叉。
+  limits.confidence = { min: 0.3 };
+  // 语言缺陷清单（ADR-0118）：录制期缺省关闭；产品缺省已改为 MR/repo 全开。
+  // 回放固定关闭，避免 Phase 5 请求字节变化导致 trace 哈希失配。
+  limits.languageRules = { mr: false, repo: false };
   // 阶段计划（ADR-0113）：compact 是产品缺省；冻结 trace 录制于哪一版就按哪一版回放。
   // 未声明时沿用产品缺省（compact），声明 off 的旧 trace 不会被默认值改动打穿。
   if (scenario.stageCompression !== undefined) {

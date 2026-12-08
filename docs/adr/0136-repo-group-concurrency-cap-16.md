@@ -1,5 +1,8 @@
 # 0136. 全仓检视组并发上限 5 → 16
 
+**后续修订**（[ADR-0141](0141-accuracy-first-defaults.md)，2026-12-08）：
+`limits.repoScan.groupConcurrency` 缺省由 1 改为 5；合法区间（1–16）不变。
+
 **状态**：已接受（2026-12-07）
 **关联**：[ADR-0121](0121-repo-review-large-file-solo-and-80k-120k.md)（全仓上限）、[ADR-0126](0126-repo-review-retry-budget.md)（组重试与预算）、R-04（执行层 v1 上限 5）
 **范围**：只改 `limits.repoScan.groupConcurrency` 与 `--group-concurrency` 的合法区间；缺省值仍为 1，运行时调度逻辑不变。

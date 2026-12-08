@@ -140,12 +140,17 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.path).toBe(filePath);
   expect(snapshot.secret).toEqual({ "reviewer.apiKey": "missing" });
   expect(snapshot.values["model.default"]).toBe("deepseek-v4-flash");
+  expect(snapshot.values["reviewer.stripModelPrefix"]).toBe(true);
   expect(snapshot.values["limits.repoScan.trackedOnly"]).toBe(true);
+  expect(snapshot.values["limits.repoScan.groupConcurrency"]).toBe(5);
   expect(snapshot.values["limits.mrSkip.maxFiles"]).toBe(50);
   expect(snapshot.values["limits.split.maxFilesPerShard"]).toBe(5);
-  expect(snapshot.values["limits.split.maxShards"]).toBe(30);
+  expect(snapshot.values["limits.split.maxShards"]).toBe(15);
   expect(snapshot.values["limits.lite.mode"]).toBe("auto");
   expect(snapshot.values["limits.exploration.maxPlanItems"]).toBe(6);
+  expect(snapshot.values["limits.confidence.min"]).toBe(0.5);
+  expect(snapshot.values["limits.languageRules.mr"]).toBe(true);
+  expect(snapshot.values["limits.languageRules.repo"]).toBe(true);
   expect(snapshot.values["limits.timeouts.mrHardMs"]).toBe(7_200_000);
   expect(snapshot.values["limits.toolBudget.perFileFloor"]).toBe(2);
   expect(snapshot.values["limits.toolBudget.perFileCap"]).toBe(6);

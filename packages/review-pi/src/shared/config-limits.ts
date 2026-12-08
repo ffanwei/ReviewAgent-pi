@@ -503,7 +503,7 @@ export const DEFAULT_LIMITS: Limits = {
     streamAttempts: 3,
     streamReplayBudgetMs: 600_000,
   },
-  confidence: { min: 0.3 },
+  confidence: { min: 0.5 },
   severity: { min: "P3" },
   testFiles: { skip: false },
   mrFilter: {
@@ -527,7 +527,7 @@ export const DEFAULT_LIMITS: Limits = {
     enabled: true,
     maxShardChars: 120_000,
     maxFilesPerShard: 5,
-    maxShards: 30,
+    maxShards: 15,
     maxShardsWarn: 12,
     contextSummaryChars: 8_000,
     concurrency: 2,
@@ -601,7 +601,7 @@ export const DEFAULT_LIMITS: Limits = {
     maxFiles: 2_000,
     maxFileChars: 120_000,
     maxRounds: 1,
-    groupConcurrency: 1,
+    groupConcurrency: 5,
     maxTotalTokens: 0,
     groupAttempts: 3,
     groupTimeBudgetMs: 600_000,
@@ -614,7 +614,7 @@ export const DEFAULT_LIMITS: Limits = {
     includeRegex: [],
     excludeRegex: [],
   },
-  languageRules: { mr: false, repo: false },
+  languageRules: { mr: true, repo: true },
 };
 
 

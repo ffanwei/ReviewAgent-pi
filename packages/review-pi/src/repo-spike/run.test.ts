@@ -638,7 +638,7 @@ test("语言规则：repo 开关打开时只在 Phase 5 注入 <rules for>", asy
   expect(bodies[4]).toContain("以下是与本组文件语言相关的缺陷检查清单。");
 });
 
-test("语言规则：缺省关闭时 Phase 5 不注入规则", async () => {
+test("语言规则：显式关闭时 Phase 5 不注入规则", async () => {
   const root = tempDir("repo-spike-run-root-");
   const out = tempDir("repo-spike-run-out-");
   write(root, "src/a.ts", "export const a = 1;\n");
@@ -654,6 +654,7 @@ test("语言规则：缺省关闭时 Phase 5 不注入规则", async () => {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: captureFetch,
+    languageRules: { mr: true, repo: false },
     now: () => new Date("2026-11-24T00:00:00.000Z"),
   });
 

@@ -1,5 +1,8 @@
 # 0139. 大 MR 准入、分片、lite、工具预算与时间预算
 
+**后续修订**（[ADR-0141](0141-accuracy-first-defaults.md)，2026-12-08）：
+`limits.split.maxShards` 缺省由 30 改为 15（`maxShardsWarn` 仍为 12）。
+
 **状态**：已接受（2026-12-07）
 **关联**：[ADR-0039](0039-sharded-review-for-large-mrs.md)（分片检视）、[ADR-0070](0070-shard-truncation.md)（整 hunk 截取）、[ADR-0112](0112-shard-concurrency.md)（分片并发）、[ADR-0121](0121-repo-review-large-file-solo-and-80k-120k.md)（5 文件 / 80k / 120k）、[ADR-0126](0126-repo-review-retry-budget.md)（组级时间预算）
 **跨仓**：本 ADR 为本仓 pi 线序列 0139；DSH 兄弟仓决策须引用全限定语「DSH 线 ADR-XXXX」。

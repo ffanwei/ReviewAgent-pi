@@ -89,7 +89,7 @@ describe("loadConfig：缺省与形状", () => {
       baseUrl: OFFICIAL_REVIEWER_BASE_URL,
       maxOutputTokens: null,
       contextWindow: null,
-      stripModelPrefix: false,
+      stripModelPrefix: true,
       modelFallback: "off",
     });
     expect(config.model).toEqual({ default: DEFAULT_MODEL_ID, presentation: null });
@@ -305,9 +305,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/repoScan\.groupConcurrency/);
   });
 
-  test("limits.languageRules：mr / repo 独立开关，缺省全关", () => {
+  test("limits.languageRules：mr / repo 独立开关，缺省全开", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.languageRules).toEqual({ mr: false, repo: false });
+    expect(defaults.limits.languageRules).toEqual({ mr: true, repo: true });
 
     const tuned = loadConfig({
       configPath: writeConfig(
@@ -381,9 +381,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0.3，0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0.5，0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0.3 });
+    expect(defaults.limits.confidence).toEqual({ min: 0.5 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),
@@ -847,13 +847,13 @@ describe("loadConfig：limits.evidence（F-04 证据接地）", () => {
 });
 
 describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
-  test("缺省值：enabled=true / 120000 / 5 文件 / 30 片 / 12 告警 / 8000 / concurrency=2", () => {
+  test("缺省值：enabled=true / 120000 / 5 文件 / 15 片 / 12 告警 / 8000 / concurrency=2", () => {
     const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
     expect(config.limits.split).toEqual({
       enabled: true,
       maxShardChars: 120_000,
       maxFilesPerShard: 5,
-      maxShards: 30,
+      maxShards: 15,
       maxShardsWarn: 12,
       contextSummaryChars: 8_000,
       concurrency: 2,
@@ -1397,15 +1397,15 @@ describe("mcp 配置块（ADR-0037）", () => {
     ).toThrowError(/mcp\.report\.tool is required/);
   });
 
-  test("reviewer.stripModelPrefix：缺省 false；显式 true；非布尔 fail fast", () => {
-    expect(loadConfig({ configPath: writeConfig(minimalConfig()) }).config.reviewer.stripModelPrefix).toBe(false);
-    const on = loadConfig({
+  test("reviewer.stripModelPrefix：缺省 true；显式 false；非布尔 fail fast", () => {
+    expect(loadConfig({ configPath: writeConfig(minimalConfig()) }).config.reviewer.stripModelPrefix).toBe(true);
+    const off = loadConfig({
       configPath: writeConfig(
-        `{"version":1,"reviewer":{"apiKey":"sk-x","stripModelPrefix":true}}`,
+        `{"version":1,"reviewer":{"apiKey":"sk-x","stripModelPrefix":false}}`,
       ),
     });
-    expect(on.config.reviewer.stripModelPrefix).toBe(true);
-    expect(configSnapshot(on.config).values["reviewer.stripModelPrefix"]).toBe(true);
+    expect(off.config.reviewer.stripModelPrefix).toBe(false);
+    expect(configSnapshot(off.config).values["reviewer.stripModelPrefix"]).toBe(false);
     expect(() =>
       loadConfig({
         configPath: writeConfig(`{"version":1,"reviewer":{"apiKey":"sk-x","stripModelPrefix":"true"}}`),

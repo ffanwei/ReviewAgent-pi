@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0140）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0141）。
 
 ## 记录纪律
 
@@ -141,11 +141,12 @@
 | [ADR-0133](0133-mcp-tip-skill-name.md) | MCP 检视意见增加可选 `skillName`：规则 Skill 产出的 tip 携带传入路径最后一段，由候选归并处按构造打标（不解析模型 id） |
 | [ADR-0134](0134-repo-review-mcp-call-log.md) | 全仓检视补写 `<out>/runs/mcp.json`：与 PR 同形，全量记录四个全仓业务工具（含按文件上报）的输入 / 输出 / 时间 |
 | [ADR-0135](0135-repo-resume-allow-config-change.md) | `repo-review --resume` 新增 `--allow-config-change`：放行 configHash（模型 / 规则包 / 运行参数），done 组保留旧结果、剩余组按新配置跑；快照与计划仍严格校验 |
-| [ADR-0136](0136-repo-group-concurrency-cap-16.md) | 全仓组并发 `groupConcurrency` / `--group-concurrency` 上限 5 → 16（含 16）；缺省仍 1，运行时调度不变 |
+| [ADR-0136](0136-repo-group-concurrency-cap-16.md) | 全仓组并发 `groupConcurrency` / `--group-concurrency` 上限 5 → 16（含 16）；缺省 5（ADR-0141），运行时调度不变 |
 | [ADR-0137](0137-tasks-root-config-and-opt-default.md) | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省 `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`；优先级 `--tasks-dir` > 配置 > 缺省；`export` best-effort 读配置 |
 | [ADR-0138](0138-tasks-clean-command.md) | 新增 `review-pi clean`：缺省 dry-run、`--apply` 才删；`--task` / `--older-than` / `--keep-latest` 至少一个边界；多根（`--root` / `--all-known`）、`--only-logs`、running job 与符号链接护栏；调度留在外部 |
 | [ADR-0139](0139-large-mr-admission-sharding-budget.md) | 大 MR 准入、分片、lite、工具预算与时间预算 |
 | [ADR-0140](0140-generic-review-suppress-rules.md) | 通用检视抑制改为 `rules` 规则列表（severity × category 可分别配置） |
+| [ADR-0141](0141-accuracy-first-defaults.md) | 准确率优先缺省：stripModelPrefix=true / confidence.min=0.5 / groupConcurrency=5 / languageRules 全开 / maxShards=15 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 
