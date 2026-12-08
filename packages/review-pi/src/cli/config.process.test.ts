@@ -160,8 +160,10 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
     maxCalls: 48,
   });
   expect(snapshot.values["limits.genericReview.suppress"]).toEqual({
-    severities: ["P2", "P3"],
-    categories: ["可维护", "可读性", "可测试性"],
+    rules: [
+      { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
+      { severities: ["P3"], categories: ["可读性"] },
+    ],
   });
   // ADR-0091：presentation.engine 配置键已随呈现投影层退役，模板不再包含该键
   expect(snapshot.values["presentation.engine"]).toBeUndefined();

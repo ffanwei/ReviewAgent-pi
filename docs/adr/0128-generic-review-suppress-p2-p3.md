@@ -1,5 +1,9 @@
 # 0128. 通用检视建议类抑制缺省扩到 P2/P3
 
+**后续修订**（[ADR-0140](0140-generic-review-suppress-rules.md)，2026-12-08）：`suppress`
+改为 `rules` 规则列表；缺省改为「可测试性全等级 + 可读性 P3」。本文的二维数组形态、
+缺省值与「P0/P1 不抑制」边界被取代。
+
 **状态**：已接受（2026-12-01）
 **关联**：[ADR-0052](0052-tips-four-tier-severity-and-confidence-filter.md)（tips 四档与置信度过滤）、[ADR-0106](0106-tips-full-projection-with-unreported-log.md)（tips 全量投影）
 **范围**：只改 `limits.genericReview.suppress.severities` 缺省值；分类集合、判定逻辑与生效面不变。

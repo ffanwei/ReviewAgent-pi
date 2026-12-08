@@ -307,8 +307,10 @@ export interface SeverityFilterRecord {
  */
 export interface GenericReviewSuppressionRecord {
   readonly policy: {
-    readonly severities: readonly string[];
-    readonly categories: readonly string[];
+    readonly rules: readonly {
+      readonly severities: readonly string[];
+      readonly categories: readonly string[];
+    }[];
   };
   readonly dropped: number;
   readonly bySeverity: Readonly<Record<string, number>>;

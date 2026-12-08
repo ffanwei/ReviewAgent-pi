@@ -8,12 +8,13 @@ import {
 
 const POLICY = {
   suppress: {
-    severities: ["P3"] as const,
-    categories: ["可维护", "可读性"] as const,
+    rules: [
+      { severities: ["P3"] as const, categories: ["可维护", "可读性"] as const },
+    ],
   },
 };
 
-test("命中 severity + category 才丢弃；P3 安全类保留", () => {
+test("命中任一规则的 severity + category 才丢弃；P3 安全类保留", () => {
   const out = filterGenericSuggestions(
     [
       { id: "A", severity: "P3", category: "可维护" },
@@ -32,37 +33,58 @@ test("命中 severity + category 才丢弃；P3 安全类保留", () => {
   });
 });
 
-test("categories 为空 = 只按 severity 压；severities 为空 = 不过滤", () => {
+test("多规则按 OR 合并，可分别为不同 severity 配不同类别", () => {
+  const out = filterGenericSuggestions(
+    [
+      { id: "A", severity: "P3", category: "可读性" },
+      { id: "B", severity: "P2", category: "可维护" },
+      { id: "C", severity: "P2", category: "可读性" },
+      { id: "D", severity: "P3", category: "可维护" },
+    ],
+    {
+      suppress: {
+        rules: [
+          { severities: ["P3"], categories: ["可读性"] },
+          { severities: ["P2"], categories: ["可维护"] },
+        ],
+      },
+    },
+  );
+  expect(out.kept.map((item) => item.id)).toEqual(["C", "D"]);
+  expect(out.suppressed.map((item) => item.id)).toEqual(["A", "B"]);
+});
+
+test("规则内 categories 为空 = 不限类别；severities 为空 = 该规则不生效", () => {
   const bySeverity = filterGenericSuggestions(
     [{ id: "A", severity: "P3", category: "安全" }],
-    { suppress: { severities: ["P3"], categories: [] } },
+    { suppress: { rules: [{ severities: ["P3"], categories: [] }] } },
   );
   expect(bySeverity.kept).toEqual([]);
 
-  const off = filterGenericSuggestions(
+  const disabled = filterGenericSuggestions(
     [{ id: "A", severity: "P3", category: "可维护" }],
-    { suppress: { severities: [], categories: ["可维护"] } },
+    { suppress: { rules: [{ severities: [], categories: ["可维护"] }] } },
   );
-  expect(off.kept).toEqual([{ id: "A", severity: "P3", category: "可维护" }]);
-  expect(off.suppression).toBeUndefined();
+  expect(disabled.kept).toEqual([{ id: "A", severity: "P3", category: "可维护" }]);
+  expect(disabled.suppression).toBeUndefined();
 });
 
-test("缺省策略压 P2/P3 三软类别，P1 及以上保留（ADR-0128）", () => {
+test("缺省策略：可测试性全等级抑制，可读性只抑制 P3", () => {
   const out = filterGenericSuggestions(
     [
-      { id: "A", severity: "P3", category: "可维护" },
-      { id: "B", severity: "P2", category: "可读性" },
-      { id: "C", severity: "P2", category: "可测试性" },
-      { id: "D", severity: "P1", category: "可维护" },
-      { id: "E", severity: "P2", category: "可靠性" },
+      { id: "A", severity: "P3", category: "可测试性" },
+      { id: "B", severity: "P0", category: "可测试性" },
+      { id: "C", severity: "P2", category: "可读性" },
+      { id: "D", severity: "P3", category: "可读性" },
+      { id: "E", severity: "P2", category: "可维护" },
     ],
     DEFAULT_LIMITS.genericReview,
   );
-  expect(out.kept.map((item) => item.id)).toEqual(["D", "E"]);
-  expect(out.suppressed.map((item) => item.id)).toEqual(["A", "B", "C"]);
+  expect(out.kept.map((item) => item.id)).toEqual(["C", "E"]);
+  expect(out.suppressed.map((item) => item.id)).toEqual(["A", "B", "D"]);
   expect(out.suppression).toMatchObject({
     dropped: 3,
-    bySeverity: { P2: 2, P3: 1 },
+    bySeverity: { P3: 2, P0: 1 },
   });
 });
 

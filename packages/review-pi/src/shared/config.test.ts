@@ -594,54 +594,75 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits\.findingScope\.contextLines must be in 0…2000/);
   });
 
-  test("limits.genericReview：默认压 P2/P3 软类别，可配空数组关闭 / 改档，非法值 fail fast", () => {
+  test("limits.genericReview：规则矩阵默认值与校验；旧 severities/categories 兼容告警", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.genericReview).toEqual({
       suppress: {
-        severities: ["P2", "P3"],
-        categories: ["可维护", "可读性", "可测试性"],
+        rules: [
+          { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
+          { severities: ["P3"], categories: ["可读性"] },
+        ],
       },
     });
 
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"genericReview":{"suppress":{"severities":["P1","P2","P3"],"categories":["可维护"]}}}`,
+          `,"limits":{"genericReview":{"suppress":{"rules":[{"severities":["P1","P2"],"categories":["可维护"]},{"severities":["P3"],"categories":["可读性"]}]}}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.genericReview).toEqual({
-      suppress: { severities: ["P1", "P2", "P3"], categories: ["可维护"] },
+      suppress: {
+        rules: [
+          { severities: ["P1", "P2"], categories: ["可维护"] },
+          { severities: ["P3"], categories: ["可读性"] },
+        ],
+      },
     });
     expect(tuned.overridden).toContain("limits.genericReview.suppress");
 
     const disabled = loadConfig({
       configPath: writeConfig(
-        minimalConfig(
-          `,"limits":{"genericReview":{"suppress":{"severities":[],"categories":[]}}}`,
-        ),
+        minimalConfig(`,"limits":{"genericReview":{"suppress":{"rules":[]}}}`),
       ),
     }).config;
-    expect(disabled.limits.genericReview.suppress).toEqual({ severities: [], categories: [] });
+    expect(disabled.limits.genericReview.suppress).toEqual({ rules: [] });
+
+    // 旧字段仍可读，等价于一条规则；装载期必须告警。
+    const legacy = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"genericReview":{"suppress":{"severities":["P3"],"categories":["可维护"]}}}`,
+        ),
+      ),
+    });
+    expect(legacy.config.limits.genericReview).toEqual({
+      suppress: { rules: [{ severities: ["P3"], categories: ["可维护"] }] },
+    });
+    expect(
+      legacy.warnings.some((warning) => warning.includes("已废弃")) &&
+        legacy.warnings.some((warning) => warning.includes("rules")),
+    ).toBe(true);
 
     expect(() =>
       loadConfig({
         configPath: writeConfig(
           minimalConfig(
-            `,"limits":{"genericReview":{"suppress":{"severities":["P4"],"categories":[]}}}`,
+            `,"limits":{"genericReview":{"suppress":{"rules":[{"severities":["P4"],"categories":[]}]}}}`,
           ),
         ),
       }),
-    ).toThrow(/limits\.genericReview\.suppress\.severities must contain only P0, P1, P2, P3/);
+    ).toThrow(/limits\.genericReview\.suppress\.rules\[0\]\.severities must contain only P0, P1, P2, P3/);
     expect(() =>
       loadConfig({
         configPath: writeConfig(
           minimalConfig(
-            `,"limits":{"genericReview":{"suppress":{"severities":["P3"],"categories":["风格"]}}}`,
+            `,"limits":{"genericReview":{"suppress":{"rules":[{"severities":["P3"],"categories":["风格"]}]}}}`,
           ),
         ),
       }),
-    ).toThrow(/limits\.genericReview\.suppress\.categories/);
+    ).toThrow(/limits\.genericReview\.suppress\.rules\[0\]\.categories/);
   });
 
   test("limits.repoScan.historyTips：默认只查 PENDING + 语义裁决开，可配与校验", () => {

@@ -1022,13 +1022,21 @@ ${excludeGlobLines}
     // contextLines 取值 0–2000；0 = 只保留 hunk 内。
     "findingScope": { "enabled": true, "contextLines": 10 },
     // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
-    // 候选豁免。缺省在中文 tips / MCP 上报中隐藏 P2/P3 且 category 属于
-    // 可维护/可读性/可测试性的意见；reviews_all / stdout 仍保留全量。
-    // severities 空数组 = 不过滤；categories 空数组 = 不按类别限制。
+    // 候选豁免。suppress.rules 是「severity × category」规则列表：命中任一规则
+    // 即抑制；单条规则 severities 为空 = 该规则不生效，categories 为空 = 不限类别。
+    // 缺省：可测试性全等级抑制；可读性只抑制 P3。reviews_all / stdout 仍保留全量。
     "genericReview": {
       "suppress": {
-        "severities": ["P2", "P3"],      // 要抑制的严重级；空数组 = 不按严重级过滤。
-        "categories": ["可维护", "可读性", "可测试性"]  // 要抑制的类别；空数组 = 不按类别限制。
+        "rules": [
+          {
+            "severities": ["P0", "P1", "P2", "P3"],
+            "categories": ["可测试性"]
+          },
+          {
+            "severities": ["P3"],
+            "categories": ["可读性"]
+          }
+        ]
       }
     },
     // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。

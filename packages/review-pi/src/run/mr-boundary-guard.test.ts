@@ -330,7 +330,7 @@ function runtimeWithoutScope(): ReviewRuntime {
       split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
       findingScope: { enabled: false, contextLines: 10 },
       // 护栏用例只关心边界度量；哨兵候选是 P3，显式关掉通用建议类抑制。
-      genericReview: { suppress: { severities: [], categories: [] } },
+      genericReview: { suppress: { rules: [] } },
     },
   };
 }

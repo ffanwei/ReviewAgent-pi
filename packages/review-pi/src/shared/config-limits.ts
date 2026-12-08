@@ -436,15 +436,19 @@ export interface LanguageRulesLimits {
  * 呈现层口径：命中的 finding 仍进 `reviews_all` / stdout 全量真源，只在中文
  * tips / MCP 上报中隐藏。
  *
- * - `severities` 空 = 不过滤；
- * - `categories` 空 = 不按类别限制（对 `severities` 命中的所有类别生效）；
- * - 默认隐藏 P3 且落在「可维护 / 可读性 / 可测试性」的意见，保留 P3 的安全 /
- *   可靠性 / 性能意见。
+ * - `rules` 是「severity × category」规则列表；命中任一规则即抑制；
+ * - 单条规则内 `severities` 为空 = 该规则不生效；`categories` 为空 = 不限类别；
+ * - 旧字段 `severities` / `categories` 仍被识别（装载期告警），等价于一条规则；
+ * - 缺省：可测试性全等级抑制；可读性只抑制 P3。
  */
+export interface GenericReviewSuppressRule {
+  readonly severities: readonly ReviewSeverity[];
+  readonly categories: readonly ReviewCategory[];
+}
+
 export interface GenericReviewLimits {
   readonly suppress: {
-    readonly severities: readonly ReviewSeverity[];
-    readonly categories: readonly ReviewCategory[];
+    readonly rules: readonly GenericReviewSuppressRule[];
   };
 }
 
@@ -510,8 +514,10 @@ export const DEFAULT_LIMITS: Limits = {
   findingScope: { enabled: true, contextLines: 10 },
   genericReview: {
     suppress: {
-      severities: ["P2", "P3"],
-      categories: ["可维护", "可读性", "可测试性"],
+      rules: [
+        { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
+        { severities: ["P3"], categories: ["可读性"] },
+      ],
     },
   },
   evidence: { mode: "warn", minMatchChars: 30 },
@@ -643,7 +649,8 @@ const TEST_FILES_KEYS = ["skip"] as const;
 const MR_FILTER_KEYS = ["excludeGlobs", "includeRegex", "excludeRegex"] as const;
 const FINDING_SCOPE_KEYS = ["enabled", "contextLines"] as const;
 const GENERIC_REVIEW_KEYS = ["suppress"] as const;
-const GENERIC_REVIEW_SUPPRESS_KEYS = ["severities", "categories"] as const;
+const GENERIC_REVIEW_SUPPRESS_KEYS = ["rules", "severities", "categories"] as const;
+const GENERIC_REVIEW_RULE_KEYS = ["severities", "categories"] as const;
 const BOUNDARY_KEYS = ["maxFiles", "maxDiffLines", "maxDiffChars"] as const;
 const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
@@ -878,21 +885,55 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     "limits.genericReview.suppress",
     warnings,
   );
+  const rawRules = genericSuppressObj.rules;
+  const legacySeverities = genericSuppressObj.severities;
+  const legacyCategories = genericSuppressObj.categories;
+  let genericRules: readonly GenericReviewSuppressRule[];
+  if (rawRules !== undefined) {
+    if (legacySeverities !== undefined || legacyCategories !== undefined) {
+      warnings.push(
+        "PiAgent.jsonc: limits.genericReview.suppress.severities/categories 已废弃并被 rules 覆盖",
+      );
+    }
+    if (!Array.isArray(rawRules)) {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: limits.genericReview.suppress.rules must be an array`,
+      );
+    }
+    genericRules = rawRules.map((raw, index) => {
+      const path = `limits.genericReview.suppress.rules[${String(index)}]`;
+      const obj = asObject(raw, path, warnings);
+      assertKnownKeys(obj, GENERIC_REVIEW_RULE_KEYS, path, warnings);
+      return {
+        severities: enumListOr(obj.severities, `${path}.severities`, REVIEW_SEVERITIES, []),
+        categories: enumListOr(obj.categories, `${path}.categories`, REVIEW_CATEGORIES, []),
+      };
+    });
+  } else if (legacySeverities !== undefined || legacyCategories !== undefined) {
+    warnings.push(
+      "PiAgent.jsonc: limits.genericReview.suppress.severities/categories 已废弃，请改用 rules",
+    );
+    genericRules = [
+      {
+        severities: enumListOr(
+          legacySeverities,
+          "limits.genericReview.suppress.severities",
+          REVIEW_SEVERITIES,
+          [],
+        ),
+        categories: enumListOr(
+          legacyCategories,
+          "limits.genericReview.suppress.categories",
+          REVIEW_CATEGORIES,
+          [],
+        ),
+      },
+    ];
+  } else {
+    genericRules = DEFAULT_LIMITS.genericReview.suppress.rules;
+  }
   const genericReview: GenericReviewLimits = {
-    suppress: {
-      severities: enumListOr(
-        genericSuppressObj.severities,
-        "limits.genericReview.suppress.severities",
-        REVIEW_SEVERITIES,
-        DEFAULT_LIMITS.genericReview.suppress.severities,
-      ),
-      categories: enumListOr(
-        genericSuppressObj.categories,
-        "limits.genericReview.suppress.categories",
-        REVIEW_CATEGORIES,
-        DEFAULT_LIMITS.genericReview.suppress.categories,
-      ),
-    },
+    suppress: { rules: genericRules },
   };
 
   const boundaryObj = optionalObject(limits.boundary, "limits.boundary", warnings);

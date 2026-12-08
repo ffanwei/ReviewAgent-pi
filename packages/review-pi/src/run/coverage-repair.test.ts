@@ -345,7 +345,7 @@ describe("repairCoverageGaps", () => {
     expect(verifier.messages?.[0]?.content ?? "").toContain("证伪");
   });
 
-  test("通用建议类抑制：P3 可维护候选进全量真源，但不进呈现层", async () => {
+  test("通用建议类抑制：P3 可读性候选进全量真源，但不进呈现层", async () => {
     const ledger = buildCoverageLedger(DIFF_A);
     const fetch: FetchFunction = async (_url, init) => {
       const body = String(init?.body ?? "");
@@ -360,7 +360,7 @@ describe("repairCoverageGaps", () => {
             {
               kind: "candidate",
               hunk: 2,
-              candidate: { ...candidate(11), severity: "P3", category: "可维护" },
+              candidate: { ...candidate(11), severity: "P3", category: "可读性" },
             },
           ],
         }),
@@ -381,7 +381,7 @@ describe("repairCoverageGaps", () => {
     expect(result.genericReview).toMatchObject({
       dropped: 1,
       bySeverity: { P3: 1 },
-      byCategory: { 可维护: 1 },
+      byCategory: { 可读性: 1 },
     });
     const a = result.ledger.files.find((file) => file.file === "src/a.ts");
     expect(a?.hunks[1]?.status).toBe("candidate");

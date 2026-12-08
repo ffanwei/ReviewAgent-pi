@@ -681,7 +681,9 @@ test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保�
     apiKey: "test-key",
     fetch: script.fetch,
     runtime: sixPhaseRuntime(),
-    genericReview: DEFAULT_REVIEW_RUNTIME.limits.genericReview,
+    genericReview: {
+      suppress: { rules: [{ severities: ["P3"], categories: ["可维护"] }] },
+    },
     skillPass: {
       skills: [skill],
       toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
@@ -699,8 +701,7 @@ test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保�
   expect(outcome.suppressedFindingIds).toEqual(["F001"]);
   expect(outcome.audit.genericReview).toEqual({
     policy: {
-      severities: ["P2", "P3"],
-      categories: ["可维护", "可读性", "可测试性"],
+      rules: [{ severities: ["P3"], categories: ["可维护"] }],
     },
     dropped: 1,
     bySeverity: { P3: 1 },

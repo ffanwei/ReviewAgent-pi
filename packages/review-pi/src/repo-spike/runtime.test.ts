@@ -16,7 +16,7 @@ test("buildSpikeRuntime：工具预算取配置 limits.toolBudget（repo 唯一�
 
 test("buildSpikeRuntime：用户配置的 genericReview 覆盖内置缺省", () => {
   const genericReview = {
-    suppress: { severities: [], categories: [] },
+    suppress: { rules: [] },
   } as const;
   const runtime = buildSpikeRuntime(
     1,

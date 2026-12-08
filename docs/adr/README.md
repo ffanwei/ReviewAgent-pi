@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0139）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0140）。
 
 ## 记录纪律
 
@@ -38,6 +38,7 @@
 | ADR-0023（tips 同文件同行去重） | ADR-0106 | 取消同行去重；tips 改为全量 eligible 投影，平台未收到的逐条留痕 |
 | ADR-0014（决策 9 的 `(file, line, category)` 精确键） | ADR-0110 | skill 候选预合并改为同根因语义判定（±5 行 + rule/标题相似度） |
 | ADR-0039 / ADR-0070 / ADR-0112 的片级策略 | ADR-0139 | 增加两维准入、5 文件/片、lite、结构化探索计划、每文件工具预算与分片时间预算 |
+| ADR-0128（二维数组缺省与「P0/P1 不抑制」边界） | ADR-0140 | `genericReview.suppress` 改为规则列表；缺省改为可测试性全等级 + 可读性 P3 |
 
 ## 0037 起的新增决策（不逐条列全，只作导航）
 
@@ -143,6 +144,8 @@
 | [ADR-0136](0136-repo-group-concurrency-cap-16.md) | 全仓组并发 `groupConcurrency` / `--group-concurrency` 上限 5 → 16（含 16）；缺省仍 1，运行时调度不变 |
 | [ADR-0137](0137-tasks-root-config-and-opt-default.md) | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省 `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`；优先级 `--tasks-dir` > 配置 > 缺省；`export` best-effort 读配置 |
 | [ADR-0138](0138-tasks-clean-command.md) | 新增 `review-pi clean`：缺省 dry-run、`--apply` 才删；`--task` / `--older-than` / `--keep-latest` 至少一个边界；多根（`--root` / `--all-known`）、`--only-logs`、running job 与符号链接护栏；调度留在外部 |
+| [ADR-0139](0139-large-mr-admission-sharding-budget.md) | 大 MR 准入、分片、lite、工具预算与时间预算 |
+| [ADR-0140](0140-generic-review-suppress-rules.md) | 通用检视抑制改为 `rules` 规则列表（severity × category 可分别配置） |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

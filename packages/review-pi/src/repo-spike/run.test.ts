@@ -219,7 +219,7 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
   const candidate = {
     id: "F001",
     severity: "P3",
-    category: "可维护",
+    category: "可读性",
     file: "src/a.ts",
     line: 1,
     title: "缺少导出常量注释",
