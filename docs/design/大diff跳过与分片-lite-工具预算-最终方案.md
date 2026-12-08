@@ -619,3 +619,10 @@ Phase 1–3 不产生工具调用；Phase 6 不发起新探索。
 - `shard-two-file` 场景增加 `split.concurrency=1`，让 canned 语料按片序消费（回放工具支持该场景覆盖）。
 - `large-mr` 场景没有 canned corpus，需要真实网关重录；当前环境无 `~/.PiAgent/PiAgent.jsonc` / `REPLAY_UPSTREAM_*` 凭据，暂未重录，`test:replay` 该场景仍失败。
 - `config init` 双向校验、全包测试与 build 已通过；真实 MCP stub e2e 未在本轮重跑。
+
+### 15.4 收口完成（2026-12-08）
+
+- **large-mr 重录**：用旧 trace 的冻结响应搭本地模型 oracle，按请求最后一条 user（含 content 数组文本）分类 Phase / skill / oneshot；重录为 15 interactions（2 片 × 6 阶段 + 2 skill + 1 总结），`once` PASS，findings 42（其中规则 Skill 14）。
+- **片级 MCP 上报去重**：重录时发现多片下同一文件会被多个片各报一次（首片 9 条 + 次片 7 条）。按片归属过滤（仅 `label.total > 1`）后恢复「每文件恰好一条」；单遍保留域外意见上报，`bin.process.test.ts` 的 5 个 MCP 用例恢复通过。
+- **真实 HTTP MCP e2e**：`scripts/e2e-mcp/server.mjs` + `run-e2e.mjs --user-config` 用离线 oracle 配置跑通；9 个变更文件、12 次业务调用（start + 9 × result + summary + end）、2 个空 tips 文件、断言 PASSED。`run-e2e.mjs` 同步修正产物名为 `reviews_all.json`，并把构建命令更新为 `pnpm build:dist`。
+- **回归**：`pnpm test:replay` 6/6；全包 141 files / 1595 passed / 1 skipped；根包 12 passed；`pnpm typecheck` 通过。

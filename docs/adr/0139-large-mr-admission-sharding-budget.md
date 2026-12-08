@@ -31,6 +31,7 @@
 - 装箱单位从「原始 diff 块」升级为「文件单元」：同一路径的多个 `diff --git` 块合并，绝不拆 hunk；
 - 触发条件：字符超 `maxShardChars` **或** `dispatchFiles > maxFilesPerShard`（缺省 5）；
 - 每片文件数、字符数双上限；片数 > `maxShardsWarn`（12）只告警，> `maxShards` 跳过；
+- 多片的片级 MCP 上报按片归属过滤：每片只上报本片文件，避免同一文件被多个片各发一条 `mrReviewResult`（ADR-0061「每文件恰好一条」）；单遍保持原行为，域外意见照常上报；
 - `split.enabled=false` 保持旧单遍路径。
 
 ### 3. lite 阶段档

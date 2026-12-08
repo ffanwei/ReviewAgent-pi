@@ -74,13 +74,46 @@ export async function reportShardFindings(input: {
       log: (line) => process.stderr.write(line),
     });
   try {
+    // 片归属过滤（仅多片）：每个变更文件只属于一个片，本片只上报本片文件。
+    // 分片时模型可能从仓库快照里看到其它片的文件并给出意见（findingScope
+    // 关闭时尤甚），若照单全收，同一文件会被多个片各发一条 `mrReviewResult`，
+    // 违反 ADR-0061 的「每文件恰好一条」契约。单遍保持原行为：模型给出的
+    // 域外意见照常上报（覆盖率补空以 diff 文件为准）。
+    const sharded = input.label.total > 1;
+    const shardFiles = new Set<string>();
+    if (sharded) {
+      for (const raw of input.files) {
+        const normalized = normalizeReportFilePath(raw);
+        if (normalized !== null) {
+          shardFiles.add(normalized);
+        }
+      }
+    }
+    let droppedOutOfShard = 0;
+    const inShard = (finding: Finding): boolean => {
+      if (!sharded || shardFiles.size === 0) {
+        return true;
+      }
+      const file = normalizeReportFilePath(finding.file);
+      return file !== null && shardFiles.has(file);
+    };
     // ADR-0052：置信度过滤先于报文组装——被丢弃的意见不进报文。
     // 严重级过滤同口径（只裁中文 tips / MCP 上报，findings 恒全量）。
-    keptFindings = input.findings.filter(
-      (finding) =>
+    keptFindings = input.findings.filter((finding) => {
+      if (!inShard(finding)) {
+        droppedOutOfShard += 1;
+        return false;
+      }
+      return (
         !isConfidenceBelow(finding.confidence, input.confidenceMin) &&
-        !isSeverityBelow(finding.severity, input.severityMin),
-    );
+        !isSeverityBelow(finding.severity, input.severityMin)
+      );
+    });
+    if (droppedOutOfShard > 0) {
+      process.stderr.write(
+        `review-pi: MCP mrReviewResult${label} 忽略 ${String(droppedOutOfShard)} 条不属于本片的意见\n`,
+      );
+    }
     if (keptFindings.length === 0) {
       // 零 finding（本来就无）或全部被置信度 / 严重级过滤：本片所有文件都没有可发的
       // 中文意见，按文件逐个上报空 tips（ADR-0056 / ADR-0061）。这两类过滤只
