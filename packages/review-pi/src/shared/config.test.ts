@@ -853,6 +853,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
       enabled: true,
       maxShardChars: 120_000,
       maxFilesPerShard: 5,
+      maxFilesPerShardLite: 0,
       maxShards: 15,
       maxShardsWarn: 12,
       contextSummaryChars: 8_000,
@@ -866,7 +867,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     const { config } = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxFilesPerShard":3,"maxShards":4,"maxShardsWarn":3,"contextSummaryChars":1000,"concurrency":3,"shardEstimateMs":600000}}`,
+          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxFilesPerShard":3,"maxFilesPerShardLite":8,"maxShards":4,"maxShardsWarn":3,"contextSummaryChars":1000,"concurrency":3,"shardEstimateMs":600000}}`,
         ),
       ),
     });
@@ -874,6 +875,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
       enabled: false,
       maxShardChars: 10_000,
       maxFilesPerShard: 3,
+      maxFilesPerShardLite: 8,
       maxShards: 4,
       maxShardsWarn: 3,
       contextSummaryChars: 1_000,
@@ -906,6 +908,11 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxFilesPerShard":0}}`)) }),
     ).toThrow(/limits\.split\.maxFilesPerShard/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxFilesPerShardLite":-1}}`)),
+      }),
+    ).toThrow(/limits\.split\.maxFilesPerShardLite/);
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"shardEstimateMs":999}}`)) }),
     ).toThrow(/limits\.split\.shardEstimateMs/);
