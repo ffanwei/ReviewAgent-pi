@@ -21,6 +21,7 @@ import type {
   RunResult,
   ShardAuditRecord,
   ShardTruncationRecord,
+  SkillAttribution,
   TimeBudgetAudit,
   TipsFormatAudit,
 } from "../contracts/run.js";
@@ -147,8 +148,10 @@ export interface ReviewRunInput {
   readonly ruleSkillZip?: string;
   /** 规则 Skill 显式 zip 列表（--rule-skill-zip 可重复；顺序 = 执行顺序） */
   readonly ruleSkillZips?: readonly string[];
-  /** 规则 Skill 显式**已解压目录**列表（--rule-skill / --skill；排在全部 zip 之后） */
+  /** 规则 Skill 显式**已解压目录**列表（--rule-skill；排在全部 zip 之后） */
   readonly ruleSkillDirs?: readonly string[];
+  /** 流程 Skill 显式已解压目录列表（--skill，ADR-0144；排在全部规则 Skill 之前） */
+  readonly skillDirs?: readonly string[];
   /** 规则 Skill 严格模式（--strict-rule-skill）：装载失败抛错而非降级 */
   readonly strictRuleSkill?: boolean;
   /**
@@ -201,10 +204,10 @@ export type ReviewShardFindingsHook = (
   findings: readonly Finding[],
   files: readonly string[],
   /**
-   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
-   * 上报方据此给 skill 产出的意见带 `skillName`；无 skill 时为空 Map。
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属（skillName /
+   * ruleSkillName）。上报方据此给意见带对应字段；无 skill 时为空 Map。
    */
-  skillByMergeKey: ReadonlyMap<string, string>,
+  skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
 ) => Promise<void>;
 
 export interface ReviewRunResult {
@@ -229,10 +232,11 @@ export interface ReviewRunResult {
    */
   readonly presentationFindings?: readonly Finding[];
   /**
-   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一段）。
-   * 键与 `findingMergeKey` 同源，跨分片重编号稳定；无 skill 时为空 Map。
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属（skillName /
+   * ruleSkillName）。键与 `findingMergeKey` 同源，跨分片重编号稳定；无 skill
+   * 时为空 Map。
    */
-  readonly skillByMergeKey?: ReadonlyMap<string, string>;
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   /**
    * 收尾摘要用的观测值（**不进审计 / RunRecord 字节**）：
    * Context Ledger 命中次数（重复读取返回 "Already loaded" 引用的次数，
@@ -926,8 +930,8 @@ async function aggregateShards(
   const presentationFindings = findings.filter(
     (finding) => !suppressedFindingKeySet.has(findingContentKey(finding)),
   );
-  // 来源表按内容键合片（ADR-0133）：合并后的 id 已重编号，键不受影响。
-  const skillByMergeKey = new Map<string, string>();
+  // 来源表按内容键合片（ADR-0133 / ADR-0144）：合并后的 id 已重编号，键不受影响。
+  const skillByMergeKey = new Map<string, SkillAttribution>();
   for (const entry of executed) {
     for (const [key, display] of entry.pass.skillByMergeKey) {
       if (!skillByMergeKey.has(key)) {
@@ -1153,8 +1157,11 @@ async function aggregateShards(
     cacheBreaks: [],
     truncated,
     truncationReasons,
-    // 规则 Skill 装载审计在聚合层记一次（ADR-0039 决策 4 / 7）
+    // 规则/流程 Skill 装载审计在聚合层记一次（ADR-0039 决策 4 / 7）
     ruleSkill: context.ruleSkillAudit,
+    ...(context.flowSkillAudit !== undefined && context.flowSkillAudit.length > 0
+      ? { flowSkill: context.flowSkillAudit }
+      : {}),
     shards: shardAudits,
     coverage,
     ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),

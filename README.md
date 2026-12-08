@@ -12,7 +12,7 @@
 |---|---|
 | 单次检视 | 一条命令一次 run：六阶段循环 + 八个 review 工具 + Context Ledger + 审计投影 |
 | 两种变更集输入 | `--mr-diff`（标准 unified diff）或 `--mr-json`（GitCode/GitLab `/pulls/:number/files` 原样 JSON：数组或 `{diffs:[…]}`；路径取 `new_path` / `filename` / `file_path` / `path`、正文取 `diff` / `patch`，`diff` 为对象时取内层 `diff.diff`） |
-| 规则 Skill | `--rule-skill-zip` / `--rule-skill <dir>` / `--skill <dir>`，一次可传多个（逗号列表或重复旗标），**只认显式输入**（不扫描被检视仓库）；`--strict-rule-skill` 把装载失败改为 fail fast。`--skill` 当前与 `--rule-skill` 同义（同一类 Skill，排在 `--rule-skill` 之后；同名 skill 由 `--skill` 覆盖）。值位置的空串 / 纯空白按未传处理 |
+| 流程 / 规则 Skill | 流程 Skill：`--skill <dir>`（独立检视流程，先执行）；规则 Skill：`--rule-skill-zip` / `--rule-skill <dir>`（项目规则包）。一次可传多个（逗号列表或重复旗标），**只认显式输入**（不扫描被检视仓库）；`--strict-rule-skill` 把装载失败改为 fail fast。两类同名互不覆盖；值位置的空串 / 纯空白按未传处理（ADR-0144） |
 | 中文建议 | 恒产 `reviews_tips_zh.json`（有意见时）：语义随候选直接产出（ADR-0090），与 MCP 上报同源；控制台 stdout 与 `reviews_all.json` 同为中文 |
 | MR 边界护栏 | 过滤后超 `limits.boundary` 只告警不拒检；`maxDiffChars` 是输入体积门（超限直接报错，不发模型） |
 | 大 MR 分片 | 过滤后 diff 超 `limits.split.maxShardChars` 时按 `diff --git` 文件块自动切片（绝不切 hunk）并确定性合并 findings；单片路径逐字节不变（ADR-0039） |
@@ -250,10 +250,10 @@ review-pi clean --apply --older-than 7d --only-logs   # 只删转录/trace，保
 | `--config <path>` | 文件 | 缺省 `~/.PiAgent/PiAgent.jsonc` | 替代配置文件，相对路径按 cwd 解析；**显式给出但文件不存在 = fail fast**（缺省路径缺席只提示、不报错） |
 | `--rule-skill-zip <path[,path…]>` | zip 路径（可重复） | 缺省不装载 | 规则 Skill zip；**顺序 = 执行顺序**；一个包 = 一个 skill；不自动扫描被检视仓库（ADR-0027） |
 | `--rule-skill <dir[,dir…]>` | 目录（可重复） | 缺省不装载 | 已解压规则 Skill 目录；先审计（符号链接 / 越界一律拒绝）→ 按内容哈希复制进 run 缓存 → 同一装载链路；**排在全部 zip 之后**（ADR-0018） |
-| `--skill <dir[,dir…]>` | 目录（可重复） | 缺省不装载 | 当前与 `--rule-skill` **同义**（同一类 Skill、同一装载链路）；装载时排在全部 `--rule-skill` 之后。**同名 skill 只保留后装载者**，故 `--skill` 覆盖同名 `--rule-skill` / zip 的版本；`--skill ""` / 纯空白值按未传处理 |
+| `--skill <dir[,dir…]>` | 目录（可重复） | 缺省不装载 | **流程 Skill**（ADR-0144）：独立检视流程，与规则 Skill 同包格式/同会话机制；**排在全部规则 Skill 之前执行**。与规则 Skill 同名互不覆盖；`--skill ""` / 纯空白值按未传处理 |
 | `--include <regex>` | 正则（可重复，OR） | 缺省用配置 `limits.mrFilter.includeRegex` | 检视范围**白名单**（ADR-0078）：命中者越过 test / lockfile / generated / 配置 `excludeGlobs` 等启发式，`binary` 恒剔；匹配前做 git 引号归一化；CLI 出现即整体替换配置对应维度；传空值 = 本次清空该维度（stderr 一行提示）；**非法正则只忽略该条并提示，不中断** |
 | `--exclude <regex>` | 正则（可重复，OR） | 缺省用配置 `limits.mrFilter.excludeRegex` | 检视范围**黑名单**（ADR-0078）：命中即剔除（`regex-exclude`），优先于 `--include`；CLI 出现即替换配置；传空值 = 清空该维度；非法正则同样只忽略该条 |
-| `--strict-rule-skill` | 无值 | 缺省关 | 规则包装载失败即 `exit 1`（一个包都没给也算）；缺省为「降级该包 + 审计留痕 + run 照常」 |
+| `--strict-rule-skill` | 无值 | 缺省关 | 流程 / 规则 Skill 装载失败即 `exit 1`（一个包都没给也算）；缺省为「降级该包 + 审计留痕 + run 照常」 |
 | `--no-progress` | 无值 | 缺省关（进度事件行**缺省打印**） | 关闭阶段 / 模型请求 / 工具调用 / skill 会话事件行（stderr，批跑收日志用） |
 | `--no-progress` | 无值 | 同上 | 关闭事件行（批跑收日志时显式静音）；**收尾一行总结恒打印**，不受此旗标影响 |
 

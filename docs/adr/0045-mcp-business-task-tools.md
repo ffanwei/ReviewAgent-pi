@@ -33,6 +33,8 @@
 
 **后续修订**（[ADR-0133](0133-mcp-tip-skill-name.md)，2026-12-07）：`reviewTips[]` 增加**可选** `skillName`——规则 Skill 产出的意见携带该 skill 的传入路径最后一段，由候选归并处打标（不解析模型抄写的候选 id）；主会话意见不带，其余字段与顺序不变。
 
+**后续修订**（[ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md)，2026-12-08）：`skillName` 改为流程 Skill（`--skill`）来源；规则 Skill 来源改由新增的可选 `ruleSkillName` 承载；规则意见在有流程 Skill 时同时带第一个流程的 `skillName`。其余字段与顺序不变。
+
 ## Context
 
 ADR-0037 定义的 MCP 上报只有一种形态：把进度事件**批量**塞进单个 tool（`mcp.report.tool`）的 `events` 数组。接入企业检视平台还需要**业务语义**的调用——平台要的不是事件流，而是：

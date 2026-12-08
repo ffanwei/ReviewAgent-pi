@@ -61,6 +61,11 @@ export const DEFAULT_RULE_SKILL_LIMITS: RuleSkillLimits = {
 export interface RuleSkill {
   /** frontmatter name（"xxx skill" 的 xxx） */
   readonly name: string;
+  /**
+   * 会话车道（ADR-0144）：`"flow"` = `--skill` 流程 Skill；缺席 = 规则 Skill。
+   * 两类共用装载/会话机制，只在执行顺序、提示词语义与 MCP 归属上不同。
+   */
+  readonly lane?: "flow" | "rule";
   readonly description: string;
   /** SKILL.md 正文 */
   readonly content: string;
@@ -107,6 +112,12 @@ export interface LoadRuleSkillOptions {
    * 顺序 = CLI 传入顺序；**排在全部 zip 之后**（两种形态共存时的装载序）。
    */
   readonly ruleSkillDirs?: readonly string[];
+  /**
+   * 流程 Skill 已解压目录列表（`--skill`，ADR-0144）：与规则 Skill 同包格式、
+   * 同会话机制，但**排在全部规则 Skill 之前**执行；名字与规则 Skill 分属不同
+   * 命名空间（同名不互相覆盖）。
+   */
+  readonly flowSkillDirs?: readonly string[];
   /** 严格模式（--strict-rule-skill）：失败抛错而非降级 */
   readonly strict?: boolean;
   /** 测试注入缝：子进程执行 */
@@ -117,38 +128,57 @@ export interface LoadRuleSkillOptions {
 }
 
 /**
- * 装载全部规则 Skill（ADR-0014 决策 1：多 zip、CLI 顺序；ADR-0018：追加
- * `--rule-skill` 已解压目录，排在全部 zip 之后）。
+ * 装载全部规则/流程 Skill（ADR-0014 决策 1：多 zip、CLI 顺序；ADR-0018：追加
+ * `--rule-skill` 已解压目录，排在全部 zip 之后；ADR-0144：`--skill` 流程
+ * Skill 目录排在最前，且与规则 Skill 分属不同命名空间）。
  *
+ * - 显式流程目录：逐目录装载（审计 → 内容哈希 → 复制进缓存），顺序 = 传入顺序；
  * - 显式 zip 列表：逐包装载，顺序 = 传入顺序；
- * - 显式目录列表：逐目录装载（审计 → 内容哈希 → 复制进缓存 → 同一装载链路）；
- * - 同名 skill 只保留**后装载**的那个（`--skill` 排在最后，故优先于
- *   `--rule-skill` 与 zip）；降级占位不参与去重；
+ * - 显式规则目录：逐目录装载，排在全部 zip 之后；
+ * - 同名 skill 只保留**同车道内后装载**的那个；流程与规则同名互不覆盖；
+ *   降级占位不参与去重；
  * - 单包失败只降级该包（在后面继续装载），`strict` 下任一失败即抛；
  * - **规则包只认显式输入**（ADR-0027）：不再扫描被检视仓库里的
  *   `.review-rules/*.zip`。规则包会指挥 skill 会话的 bash 工具执行进程，
  *   所以「仓库自带规则」必须由调用方显式授权（传路径），不能由仓库内容
  *   自动取得执行权；
- * - 什么都没给（既无 zip 也无目录）⇒ `[]`（N=0：F 与 E 逐字节相同的前提；
- *   不是降级条目——审计 `ruleSkill: []`），`strict` 下抛错。
+ * - 什么都没给（流程目录 / zip / 规则目录都没有）⇒ `[]`（N=0：F 与 E 逐字节
+ *   相同的前提；不是降级条目——审计 `ruleSkill: []` / `flowSkill` 缺席），
+ *   `strict` 下抛错。
  */
 export async function loadRuleSkills(options: LoadRuleSkillOptions): Promise<readonly RuleSkill[]> {
   const limits = options.limits ?? DEFAULT_RULE_SKILL_LIMITS;
   const spawnFn = options.spawn ?? defaultSpawn;
   const loadSkillsFn = options.loadSkillsFn ?? loadSkills;
+  const flowDirs = options.flowSkillDirs ?? [];
   const dirPaths = options.ruleSkillDirs ?? [];
+
+  // 流程 Skill 先装载（ADR-0144）：与规则 Skill 同包格式、同校验，只是车道与
+  // 执行顺序不同；同名不跨车道覆盖。
+  const flowSkills: RuleSkill[] = [];
+  for (const dirPath of flowDirs) {
+    const attempt = await loadFromDirectory(dirPath, options, limits, loadSkillsFn, "flow");
+    if ("skill" in attempt) {
+      flowSkills.push(attempt.skill);
+      continue;
+    }
+    if (options.strict === true) {
+      throw new Error(`flow skill unavailable: ${attempt.reason}`);
+    }
+    flowSkills.push(degradedRuleSkillForDirectory(dirPath, options, attempt.reason, "flow"));
+  }
 
   const located = await locateZipCandidates(options);
   const zipEntries = "reason" in located ? [] : located.entries;
-  // 只给了显式目录（没有 zip）时，zip 侧的 reason 不是整体失败——目录照常装载
-  if ("reason" in located && dirPaths.length === 0) {
+  // 只给了流程/规则目录（没有 zip）时，zip 侧的 reason 不是整体失败——目录照常装载
+  if ("reason" in located && dirPaths.length === 0 && flowDirs.length === 0) {
     if (options.strict === true) {
       throw new Error(`rule skill unavailable: ${located.reason}`);
     }
     return [];
   }
 
-  const skills: RuleSkill[] = [];
+  const skills: RuleSkill[] = [...flowSkills];
   for (const entry of zipEntries) {
     if (entry.reason !== undefined) {
       if (options.strict === true) {
@@ -170,7 +200,7 @@ export async function loadRuleSkills(options: LoadRuleSkillOptions): Promise<rea
 
   // 目录形态排在全部 zip 之后（ADR-0018：共存时的装载序）
   for (const dirPath of dirPaths) {
-    const attempt = await loadFromDirectory(dirPath, options, limits, loadSkillsFn);
+    const attempt = await loadFromDirectory(dirPath, options, limits, loadSkillsFn, "rule");
     if ("skill" in attempt) {
       skills.push(attempt.skill);
       continue;
@@ -178,29 +208,34 @@ export async function loadRuleSkills(options: LoadRuleSkillOptions): Promise<rea
     if (options.strict === true) {
       throw new Error(`rule skill unavailable: ${attempt.reason}`);
     }
-    skills.push(degradedRuleSkillForDirectory(dirPath, options, attempt.reason));
+    skills.push(degradedRuleSkillForDirectory(dirPath, options, attempt.reason, "rule"));
   }
   return dedupeRuleSkillsByName(skills);
 }
 
 /**
- * 同名 skill 去重（2026-11-09 用户口径）：**后装载者胜出**。
+ * 同名 skill 去重（2026-11-09 用户口径）：**同车道内后装载者胜出**。
  *
- * 装载序固定为 zip → `--rule-skill` 目录 → `--skill` 目录（ADR-0018 / 本轮
- * 新增口径），所以同名时 `--skill` 传入的 skill 覆盖 `--rule-skill` / zip 的
- * 版本——这正是「用 `--skill` 临时替换共享规则包里的某条规则」的用法。
+ * 车道由 `lane` 区分（ADR-0144）：流程 Skill 与规则 Skill 各自独立命名空间，
+ * 同名互不覆盖。规则车道内装载序固定为 zip → `--rule-skill` 目录。
  *
  * 降级占位（`name === ""`）不参与去重：它们没有可比较的名字，各自保留在
- * 审计里（零静默：失败过的包仍在 `ruleSkill[]` 留痕）。
+ * 审计里（零静默：失败过的包仍在 `ruleSkill[]` / `flowSkill[]` 留痕）。
  */
 function dedupeRuleSkillsByName(skills: readonly RuleSkill[]): readonly RuleSkill[] {
-  const winnerByName = new Map<string, RuleSkill>();
+  const winnerByKey = new Map<string, RuleSkill>();
   for (const skill of skills) {
     if (skill.name !== "") {
-      winnerByName.set(skill.name, skill);
+      winnerByKey.set(skillLaneKey(skill), skill);
     }
   }
-  return skills.filter((skill) => skill.name === "" || winnerByName.get(skill.name) === skill);
+  return skills.filter(
+    (skill) => skill.name === "" || winnerByKey.get(skillLaneKey(skill)) === skill,
+  );
+}
+
+function skillLaneKey(skill: RuleSkill): string {
+  return `${skill.lane ?? "rule"}\0${skill.name}`;
 }
 
 /** 降级占位（source 取具体 zip 的稳定来源表示） */
@@ -221,14 +256,16 @@ function degradedRuleSkillForPath(
   };
 }
 
-/** 降级占位（目录形态：source.kind = "dir"） */
+/** 降级占位（目录形态：source.kind = "dir"；lane 仅流程车道显式标出） */
 function degradedRuleSkillForDirectory(
   dirPath: string,
   options: LoadRuleSkillOptions,
   reason: string,
+  lane: "flow" | "rule" = "rule",
 ): RuleSkill {
   return {
     name: "",
+    ...(lane === "flow" ? { lane } : {}),
     description: "",
     content: "",
     filePath: "",
@@ -257,7 +294,7 @@ async function locateZipCandidates(
 ): Promise<{ readonly entries: readonly LocatedZip[] } | { readonly reason: string }> {
   const explicit = options.explicitZipPaths ?? (options.explicitZipPath !== undefined ? [options.explicitZipPath] : []);
   if (explicit.length === 0) {
-    return { reason: "no rule-skill archive given (pass --rule-skill-zip or --rule-skill/--skill <dir>)" };
+    return { reason: "no skill given (pass --skill <dir>, --rule-skill-zip <zip>, or --rule-skill <dir>)" };
   }
   const entries: LocatedZip[] = [];
   for (const zipPath of explicit) {
@@ -356,19 +393,25 @@ async function loadFromDirectory(
   options: LoadRuleSkillOptions,
   limits: RuleSkillLimits,
   loadSkillsFn: typeof loadSkills,
+  lane: "flow" | "rule" = "rule",
 ): Promise<{ readonly skill: RuleSkill } | { readonly reason: string }> {
+  const label = lane === "flow" ? "flow-skill" : "rule-skill";
   let info: Awaited<ReturnType<typeof stat>>;
   try {
     info = await stat(dirPath);
   } catch (error) {
-    return { reason: `rule-skill directory not found: ${dirPath}` };
+    return { reason: `${label} directory not found: ${dirPath}` };
   }
   if (!info.isDirectory()) {
-    return { reason: `rule-skill path is not a directory: ${dirPath}` };
+    return { reason: `${label} path is not a directory: ${dirPath}` };
   }
 
   // 复制前先审：符号链接越界 / 非普通文件 / 总字节超限
-  const auditReason = await verifyExtractedTree(dirPath, limits, "rule skill directory");
+  const auditReason = await verifyExtractedTree(
+    dirPath,
+    limits,
+    lane === "flow" ? "flow skill directory" : "rule skill directory",
+  );
   if (auditReason !== undefined) {
     return { reason: auditReason };
   }
@@ -377,7 +420,7 @@ async function loadFromDirectory(
   try {
     digest = await hashDirectory(dirPath);
   } catch (error) {
-    return { reason: `failed to read rule-skill directory (${errorMessage(error)})` };
+    return { reason: `failed to read ${label} directory (${errorMessage(error)})` };
   }
 
   const cacheDir = path.join(options.cacheRoot, `dir-${digest}`);
@@ -389,9 +432,13 @@ async function loadFromDirectory(
       await cp(dirPath, cacheDir, { recursive: true, force: true });
     } catch (error) {
       await rm(cacheDir, { recursive: true, force: true });
-      return { reason: `failed to copy rule-skill directory (${errorMessage(error)})` };
+      return { reason: `failed to copy ${label} directory (${errorMessage(error)})` };
     }
-    const verifyReason = await verifyExtractedTree(cacheDir, limits);
+    const verifyReason = await verifyExtractedTree(
+      cacheDir,
+      limits,
+      lane === "flow" ? "flow skill directory" : "rule skill directory",
+    );
     if (verifyReason !== undefined) {
       await rm(cacheDir, { recursive: true, force: true });
       return { reason: verifyReason };
@@ -408,6 +455,7 @@ async function loadFromDirectory(
   return {
     skill: {
       name: selected.skill.name,
+      ...(lane === "flow" ? { lane } : {}),
       description: selected.skill.description,
       content: selected.skill.content,
       filePath: selected.skill.filePath,

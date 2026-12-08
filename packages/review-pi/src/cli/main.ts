@@ -7,7 +7,7 @@
  *
  * 命令面：
  * - review：配置 fail fast（缺 reviewer.apiKey / 坏文件）→ 单形态检视
- *   （规则 Skill；无规则包照跑并在 stderr 提示）→ 审计/记录落盘（--out）→
+ *   （流程 / 规则 Skill；无 skill 照跑并在 stderr 提示）→ 审计/记录落盘（--out）→
  *   stdout 单 JSON 文档（render.ts，已测；恒英文，不做任何呈现翻译——ADR-0065）；
  * - smoke：双探针（网关健康 + 模型可达，gateway-probe.ts 已测）→ stdout
  *   人话报告；
@@ -48,6 +48,7 @@ import { calculateCost } from "@earendil-works/pi-ai";
 
 import type { Finding } from "../contracts/finding.js";
 import type { RunProgressSink } from "../contracts/progress.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import { runDirPath } from "../run/run-record.js";
 import { LifecycleCollector } from "../export/lifecycle.js";
 import {
@@ -346,7 +347,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           label: { readonly index: number; readonly total: number },
           findings: readonly Finding[],
           files: readonly string[],
-          skillByMergeKey: ReadonlyMap<string, string>,
+          skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
         ) => {
           // 报文生成 + 逐文件上报都在这个回调里；单独计时，便于和审计拆账。
           const startedAt = Date.now();
@@ -479,11 +480,8 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         runsRoot,
         rep: 1,
         ...(args.ruleSkillZips !== undefined ? { ruleSkillZips: args.ruleSkillZips } : {}),
-        ...(args.ruleSkillDirs !== undefined || args.skillDirs !== undefined
-          ? {
-              ruleSkillDirs: [...(args.ruleSkillDirs ?? []), ...(args.skillDirs ?? [])],
-            }
-          : {}),
+        ...(args.ruleSkillDirs !== undefined ? { ruleSkillDirs: args.ruleSkillDirs } : {}),
+        ...(args.skillDirs !== undefined ? { skillDirs: args.skillDirs } : {}),
         ...(args.strictRuleSkill !== undefined ? { strictRuleSkill: args.strictRuleSkill } : {}),
         ...(includeFilter !== undefined || excludeFilter !== undefined
           ? {

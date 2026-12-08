@@ -4,6 +4,7 @@
 **关联**：ADR-0034（逗号列表多值输入；本 ADR 收窄其所属旗标的缺值口径）、ADR-0027（规则包只认显式输入 / 零静默）、ADR-0016（stderr 运行投影纪律）、ADR-0043（参数回显打印点）
 **范围**：本仓 pi 线 0044。只改 CLI 参数层，不动规则包装载器与任何请求字节。
 **后续修订**（2026-11-09）：值位置**给了空串 / 纯空白 / 纯逗号**也按「未传」处理（不再报 `must be a non-empty path list`）；旗标面追加 `--skill`（初名 `--rule`，同日更名为 `--skill`，见 [ADR-0067](0067-rename-rule-flag-to-skill.md)；与 `--rule-skill` 同义）。理由见决策 3 的修订说明。
+**后续修订**：[ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md)（2026-12-08）——`--skill` 改为流程 Skill 车道；缺值/空值口径不变，三个旗标仍按「未传」处理并提示。
 
 ## Context
 

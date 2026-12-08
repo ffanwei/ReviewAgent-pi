@@ -253,12 +253,14 @@ Every candidate id above must appear in your verdicts array. …
 | 规则 | 行为 |
 |---|---|
 | 去重键 | 同文件 + 同 category + 行号 ±5，且 rule 相同或标题相似度 ≥ 0.5；语义不同不合并 |
-| 主候选优先级 | 规则 Skill 优先（ADR-0143）：skill 先占键，主候选同根因重复被合并；多个 skill 按 CLI 顺序第一个批次胜出，后出现者计入该 skill 的 `mergedCount` |
-| 候选流顺序 | 存活主候选在前、存活 skill 候选追加在后（与旧版一致；ADR-0143 只改冲突胜负，不改顺序） |
-| 跨 skill 顺序 | 先出现的批次胜出（CLI 顺序）；后出现者计入 `mergedCount` |
+| 主候选优先级 | 流程 Skill > 规则 Skill > 主候选（ADR-0144）：批次按执行顺序先占键，主候选同根因重复被合并；同车道内先执行者胜出，后出现者计入该 skill 的 `mergedCount` |
+| 候选流顺序 | 存活主候选在前、流程 Skill 追加、规则 Skill 再追加（无流程 Skill 时与旧版一致） |
+| 跨 skill 顺序 | 流程 Skill（CLI 顺序）先执行；规则 Skill 随后（zip 顺序 → 目录顺序）；先出现的批次胜出 |
+| 车道命名空间 | 流程 Skill 与规则 Skill 同名互不覆盖；同车道内后装载者胜出（ADR-0144） |
+| MCP 归属 | 流程意见带 `skillName`；规则意见带 `ruleSkillName`，有流程时 `skillName` = 第一个流程；主会话都不带 |
 | schema 非法候选 | **不参与去重**（不查键、不占键），交给候选门以 `SCHEMA_INVALID` 留痕 |
 | 账目闭合 | `candidateCount − mergedCount` = 实际并入候选流条数 |
-| 候选 id | `RULE-CHECK@<skill>@<file>:<line>`（不含 round，跨轮稳定 → 可被 `DUPLICATE_ID` 拦截） |
+| 候选 id | 流程 `FLOW-CHECK@<skill>@<file>:<line>`；规则 `RULE-CHECK@<skill>@<file>:<line>`（不含 round，跨轮稳定 → 可被 `DUPLICATE_ID` 拦截） |
 
 ---
 

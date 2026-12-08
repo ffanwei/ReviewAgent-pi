@@ -110,12 +110,18 @@ export function fingerprintConfig(input: {
   });
 }
 
-/** 规则包内容指纹：zip 读字节；目录递归读相对路径 + 内容。 */
+/** 规则/流程 Skill 内容指纹：zip 读字节；目录递归读相对路径 + 内容。 */
 export async function fingerprintRuleSkills(
   zips: readonly string[] | undefined,
   dirs: readonly string[] | undefined,
+  flowDirs?: readonly string[],
 ): Promise<string> {
   const hash = createHash("sha256");
+  for (const dir of flowDirs ?? []) {
+    hash.update(`flow-dir:${dir}\u0000`);
+    await hashDirectory(hash, dir, dir);
+    hash.update("\u0000");
+  }
   for (const zip of zips ?? []) {
     hash.update(`zip:${zip}\u0000`);
     try {

@@ -77,6 +77,8 @@ export interface AuditFileContent {
   readonly mrFilter?: MrFilterRecord;
   /** 规则 Skill 装载留痕（恒为数组，N=0 ⇒ 空数组） */
   readonly ruleSkill?: readonly RuleSkillAudit[];
+  /** 流程 Skill 装载留痕（ADR-0144）：只在传了 --skill 时出现 */
+  readonly flowSkill?: readonly RuleSkillAudit[];
   /** skill 会话执行留痕（round × skill） */
   readonly skillPassLog?: readonly RuleSkillPassRecord[];
   /**
@@ -194,6 +196,7 @@ export function buildAuditFileContent(args: {
     ...(args.mrBoundary !== undefined ? { mrBoundary: args.mrBoundary } : {}),
     ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
     ...(args.audit.ruleSkill !== undefined ? { ruleSkill: args.audit.ruleSkill } : {}),
+    ...(args.audit.flowSkill !== undefined ? { flowSkill: args.audit.flowSkill } : {}),
     ...(args.audit.skillPassLog !== undefined ? { skillPassLog: args.audit.skillPassLog } : {}),
     ...(args.audit.shards !== undefined ? { shards: args.audit.shards } : {}),
     ...(args.audit.lite !== undefined ? { lite: args.audit.lite } : {}),

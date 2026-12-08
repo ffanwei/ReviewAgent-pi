@@ -1,6 +1,7 @@
 import type { CoverageLedger } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 
@@ -63,6 +64,8 @@ export interface RepoSpikeOptions {
   readonly excludeRegexes?: readonly RegExp[];
   readonly ruleSkillZips?: readonly string[];
   readonly ruleSkillDirs?: readonly string[];
+  /** 流程 Skill 目录（`--skill`，ADR-0144）；排在规则 Skill 之前执行 */
+  readonly skillDirs?: readonly string[];
   readonly strictRuleSkill?: boolean;
   readonly onProgress?: (line: string) => void;
 }
@@ -123,8 +126,8 @@ export interface RepoReviewedBatch {
   /** 该组实际送检的文件（仓库相对 POSIX 路径；不含组内跳过） */
   readonly files: readonly string[];
   readonly findings: readonly Finding[];
-  /** 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名 */
-  readonly skillByMergeKey?: ReadonlyMap<string, string>;
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属 */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }
 
 export interface RepoSpikeGroupOutcome {
@@ -141,8 +144,8 @@ export interface RepoSpikeGroupOutcome {
    * `reviews_all` 仍是全量 `findings`。内部用，写结果文件时同样剥掉。
    */
   readonly presentationFindings?: readonly Finding[];
-  /** 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名；内部用，写结果文件时剥掉 */
-  readonly skillByMergeKey?: ReadonlyMap<string, string>;
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属；内部用，写结果文件时剥掉 */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   readonly runId?: string;
   readonly usage?: LlmUsage;
   /** 组账本摘要（含 Agent / 一次性 / 覆盖补漏 / 失败 attempt） */

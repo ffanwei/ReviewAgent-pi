@@ -9,10 +9,11 @@ import { checkTaskId, DEFAULT_TASKS_ROOT_LABEL } from "../shared/tasks-dir.js";
  * 错误是预期路径，不是完整性事故）。
  *
  * pi 线差异（自立决策，不从 DSH 仓导入）：
- * - 检视形态唯一（ADR-0024：A–E 配置矩阵删除，规则 Skill 是唯一形态）；
- * - `--config` 指向用户级 JSONC 配置（ADR-0025）；规则 Skill 由 `--rule-skill-zip` / `--rule-skill` /
- *   `--skill` / `--strict-rule-skill` 显式给出（ADR-0027：仓库内约定目录不再自动扫描；ADR-0034：一次可传多个包，
- *   一个包就是一个 skill，包内消歧用的 `--rule-skill-name` 已移除）；
+ * - 检视形态唯一（ADR-0024：A–E 配置矩阵删除，Skill 是唯一形态）；
+ * - `--config` 指向用户级 JSONC 配置（ADR-0025）；流程 Skill 由 `--skill` 传入，
+ *   规则 Skill 由 `--rule-skill-zip` / `--rule-skill` 传入，`--strict-rule-skill`
+ *   控制装载失败是否 fail fast（ADR-0027：仓库内约定目录不再自动扫描；ADR-0034：一次可传多个包，
+ *   一个包就是一个 skill，包内消歧用的 `--rule-skill-name` 已移除；ADR-0144：流程 / 规则分车道）；
  * - 无 --language 旗标（输出语言是 DSH 线后分家决策，pi 线自立 ADR 前不实装）；
  * - smoke 只认 --model（双探针自检不跑检视，参数面自然更窄）。
  *
@@ -155,10 +156,9 @@ review 旗标：
   --rule-skill-zip  <path[,path…]>  规则 Skill zip 显式路径，一次可传多个（逗号分隔，或重复旗标；
                                     顺序 = 执行顺序）。不自动扫描仓库内目录——不传就不装载规则包，ADR-0027
   --rule-skill      <dir[,dir…]>    规则 Skill 已解压目录，一次可传多个；排在全部
-                                    --rule-skill-zip 之后；目录先审计再按内容哈希复制进 run 缓存，
-                                    符号链接/越界一律拒绝。一个包就是一个 skill（ADR-0034）
-  --skill           <dir[,dir…]>    与 --rule-skill 同义（当前视为同一类 Skill）；一次可传多个，
-                                    装载时排在全部 --rule-skill 之后
+                                    --rule-skill-zip 之后
+  --skill           <dir[,dir…]>    流程 Skill 已解压目录（独立检视流程，ADR-0144）；一次可传多个，
+                                    排在全部规则 Skill 之前执行
   --include         <regex>          检视范围白名单（可重复，OR；大小写敏感）。命中者越过
                                     test / lockfile / generated / 配置 excludeGlobs 等启发式，
                                     binary 恒剔。CLI 出现即整体替换配置
@@ -245,8 +245,8 @@ export interface ReviewCliArgs {
   /** 规则 Skill 已解压目录列表（`--rule-skill`；排在全部 zip 之后；缺席省键） */
   readonly ruleSkillDirs?: readonly string[];
   /**
-   * `--skill` 已解压目录列表：当前与 `--rule-skill` 视为同一类 Skill，
-   * 共用同一装载链路；装载时排在全部 `--rule-skill` 之后（缺席省键）。
+   * 流程 Skill 已解压目录列表（`--skill`，ADR-0144）：独立检视流程，排在全部
+   * 规则 Skill 之前执行（缺席省键）。
    */
   readonly skillDirs?: readonly string[];
   /**
@@ -339,6 +339,8 @@ export interface RepoSpikeCliArgs {
   readonly configPath?: string;
   readonly ruleSkillZips?: readonly string[];
   readonly ruleSkillDirs?: readonly string[];
+  /** 流程 Skill 目录（`--skill`，ADR-0144） */
+  readonly skillDirs?: readonly string[];
   readonly strictRuleSkill?: boolean;
   /** `--no-progress` → false；缺席 = 打印 */
   readonly progress?: boolean;
@@ -994,10 +996,8 @@ function parseRepoSpikeCommand(
   const exclude = parseRegexPatterns("--exclude", excludeRaw);
 
   const ruleSkillZips = splitCommaList(flags.repeated.get("--rule-skill-zip"));
-  const ruleSkillDirs = [
-    ...splitCommaList(flags.repeated.get("--rule-skill")),
-    ...splitCommaList(flags.repeated.get("--skill")),
-  ];
+  const ruleSkillDirs = splitCommaList(flags.repeated.get("--rule-skill"));
+  const skillDirs = splitCommaList(flags.repeated.get("--skill"));
   const pathPrefix = flags.values.get("--path");
   const files = splitCommaList(flags.repeated.get("--files"));
 
@@ -1047,6 +1047,7 @@ function parseRepoSpikeCommand(
       ...(config.configPath !== undefined ? { configPath: config.configPath } : {}),
       ...(ruleSkillZips.length > 0 ? { ruleSkillZips } : {}),
       ...(ruleSkillDirs.length > 0 ? { ruleSkillDirs } : {}),
+      ...(skillDirs.length > 0 ? { skillDirs } : {}),
       ...(stripped.strict ? { strictRuleSkill: true } : {}),
       ...(stripped.progress === false ? { progress: false } : {}),
     },

@@ -5,6 +5,7 @@
 **关联**：ADR-0014（多规则包 = 多个 zip、CLI 顺序）、ADR-0018（`--rule-skill <dir>` 目录形态并列）、ADR-0027（规则包只认显式输入）、ADR-0031（参数回显）
 **跨仓**：本 ADR 为本仓 pi 线序列 0034；引用 DSH 兄弟仓决策须写全限定语「DSH 线 ADR-XXXX」。
 **后续修订**（2026-11-09）：新增 `--skill <dir>`（初名 `--rule`，同日更名为 `--skill`，见 [ADR-0067](0067-rename-rule-flag-to-skill.md)）作为与 `--rule-skill` 同义的逗号列表旗标；装载序在原有「先 zip 后目录」之后追加全部 `--skill` 目录。**同名 skill 只保留后装载者**——`--skill` 排在最后，因此同名时 `--skill` 覆盖 `--rule-skill` / zip 的版本（见 ADR-0018 后续修订）。
+**后续修订**：[ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md)（2026-12-08）——`--skill` 改为独立的**流程 Skill**车道（先于规则 Skill 执行），不再与 `--rule-skill` 同义；逗号列表/重复旗标语义不变，但同名去重只在同车道内生效。
 
 ## Context
 

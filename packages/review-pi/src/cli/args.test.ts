@@ -388,7 +388,7 @@ test("--rule-skill 可重复（目录形态）；与 --rule-skill-zip 共存且�
   ]);
 });
 
-test("--skill 与 --rule-skill 同义（目录形态）：各自可重复，合并时 --rule-skill 在前（ADR-0018 顺序纪律）", () => {
+test("--skill 与 --rule-skill 分车道（ADR-0144）：各自保持 CLI 顺序、互不合并", () => {
   const parsed = parseCliArgs([
     "review",
     "--repo",

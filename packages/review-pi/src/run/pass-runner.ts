@@ -15,6 +15,7 @@ import type {
   MrFilterRecord,
   ReviewPhase,
   RuleSkillAudit,
+  SkillAttribution,
 } from "../contracts/run.js";
 import { runDirPath, type ExperimentSource } from "../run/run-record.js";
 import { loadRuleSkills, type RuleSkill } from "../knowledge/rule-skill.js";
@@ -86,9 +87,11 @@ export interface ReviewRunContext {
   readonly tipsConfidenceMin?: number;
   readonly tipsSeverityMin?: Finding["severity"];
 
-  // 规则包（装载一次，各遍共享）
+  // 规则/流程 Skill（装载一次，各遍共享；顺序 = 流程在前、规则在后）
   readonly ruleSkills: readonly RuleSkill[];
   readonly ruleSkillAudit: readonly RuleSkillAudit[];
+  /** 流程 Skill 装载留痕（ADR-0144）；无流程 Skill 时缺席 */
+  readonly flowSkillAudit?: readonly RuleSkillAudit[];
 
   // 执行缝
   readonly startedAt: Date;
@@ -155,7 +158,8 @@ export async function buildRunContext(
       ? { tipsSeverityMin: input.tipsSeverityMin }
       : {}),
     ruleSkills: loaded.skills,
-    ruleSkillAudit: loaded.audit,
+    ruleSkillAudit: loaded.ruleAudit,
+    ...(loaded.flowAudit.length > 0 ? { flowSkillAudit: loaded.flowAudit } : {}),
     startedAt: resolved.startedAt,
     emit: resolved.emit,
     usageLedger: input.usageLedger ?? createUsageLedger(),
@@ -606,7 +610,7 @@ async function notifyShardFindings(
   label: { readonly index: number; readonly total: number },
   findings: readonly Finding[],
   files: readonly string[],
-  skillByMergeKey: ReadonlyMap<string, string>,
+  skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
 ): Promise<void> {
   if (hook === undefined) {
     return;
@@ -643,6 +647,9 @@ export function buildPass(
     ...(context.baseUrl !== undefined ? { baseUrl: context.baseUrl } : {}),
     ruleSkills: context.ruleSkills,
     ruleSkillAudit: context.ruleSkillAudit,
+    ...(context.flowSkillAudit !== undefined
+      ? { flowSkillAudit: context.flowSkillAudit }
+      : {}),
     startedAt,
     usageScope: createUsageScope(
       context.usageLedger,
@@ -745,9 +752,17 @@ export function withShardLabel(
 async function loadRuleSkillSet(
   input: ReviewRunInput,
   runtime: ReviewRuntime,
-): Promise<{ readonly skills: readonly RuleSkill[]; readonly audit: readonly RuleSkillAudit[] }> {
+): Promise<{
+  readonly skills: readonly RuleSkill[];
+  readonly ruleAudit: readonly RuleSkillAudit[];
+  readonly flowAudit: readonly RuleSkillAudit[];
+}> {
   const skills = await ruleSkillsOf(input, runtime);
-  return { skills, audit: skills.map(toRuleSkillAudit) };
+  return {
+    skills,
+    ruleAudit: skills.filter((skill) => skill.lane !== "flow").map(toRuleSkillAudit),
+    flowAudit: skills.filter((skill) => skill.lane === "flow").map(toRuleSkillAudit),
+  };
 }
 
 /**
@@ -796,6 +811,7 @@ async function ruleSkillsOf(
     cacheRoot: ruleSkillCacheRoot(input.runsRoot),
     ...(explicitZips !== undefined ? { explicitZipPaths: explicitZips } : {}),
     ...(input.ruleSkillDirs !== undefined ? { ruleSkillDirs: input.ruleSkillDirs } : {}),
+    ...(input.skillDirs !== undefined ? { flowSkillDirs: input.skillDirs } : {}),
     ...(input.strictRuleSkill !== undefined ? { strict: input.strictRuleSkill } : {}),
     // ADR-0025：归档上限与解压超时来自配置快照（缺省 = 历史常量）
     limits: {

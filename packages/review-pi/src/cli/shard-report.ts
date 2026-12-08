@@ -1,4 +1,5 @@
 import type { Finding } from "../contracts/finding.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import {
   normalizeReportFilePath,
   type McpReporter,
@@ -26,8 +27,8 @@ export async function reportShardFindings(input: {
   readonly findings: readonly Finding[];
   /** 该片 diff 触碰的文件（repo 相对路径）：没有意见的文件也要按文件上报 */
   readonly files: readonly string[];
-  /** 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名 */
-  readonly skillByMergeKey?: ReadonlyMap<string, string>;
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → skill/ruleSkill 归属 */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   readonly taskId: string;
   readonly repoPath: string;
   readonly reporter: McpReporter;

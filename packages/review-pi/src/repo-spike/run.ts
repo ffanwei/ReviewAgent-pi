@@ -194,7 +194,11 @@ export async function runRepoSpike(
       includeTests: options.includeTests,
       groupBy: options.groupBy,
       ...(deps.toolBudget !== undefined ? { toolBudget: deps.toolBudget } : {}),
-      ruleSkillsHash: await fingerprintRuleSkills(options.ruleSkillZips, options.ruleSkillDirs),
+      ruleSkillsHash: await fingerprintRuleSkills(
+        options.ruleSkillZips,
+        options.ruleSkillDirs,
+        options.skillDirs,
+      ),
       strictRuleSkill: options.strictRuleSkill === true,
     }),
   };
@@ -390,6 +394,7 @@ export async function runRepoSpike(
             ...(options.ruleSkillDirs !== undefined
               ? { ruleSkillDirs: options.ruleSkillDirs }
               : {}),
+            ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
             ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
           }),
         );

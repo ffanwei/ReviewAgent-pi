@@ -253,26 +253,30 @@ _Avoid_: CWE（那是通用公共分类）
 **DTS**:
 缺陷跟踪系统（Jira/Bugzilla 类），Knowledge Engine 的缺陷数据源之一。
 
+**流程 Skill（Flow Skill）**:
+用户通过 `--skill` 显式传入的独立检视流程/方法包：与规则 Skill 同包格式、同独立会话机制，但在规则 Skill **之前**执行，产出候选与规则候选一起交 Phase 6 裁定；与规则 Skill 互不可见，同名不互相覆盖（ADR-0144）。
+_Avoid_: 与规则 Skill 混称（裸称 skill 无法区分两类车道）、主检视流程（六阶段主流程是另一层）
+
 **规则 Skill（Rule Skill）**:
-被检视项目自带的规则技能包，随项目投放并随项目版本化，为该项目提供"按项目规则怎么检视"的指引。
-_Avoid_: 项目规则（Zone B 稳定中层内的规则槽位，另一落点）、C3 Knowledge（规则 Skill 不进入检索语料）、skill（裸称会与开发态技能包及内核 skill 混淆）
+被检视项目自带的规则技能包，随项目投放并随项目版本化，为该项目提供"按项目规则怎么检视"的指引；通过 `--rule-skill-zip` / `--rule-skill` 显式传入，在流程 Skill 之后执行（ADR-0144）。
+_Avoid_: 项目规则（Zone B 稳定中层内的规则槽位，另一落点）、C3 Knowledge（规则 Skill 不进入检索语料）、skill（裸称会与流程 Skill、开发态技能包及内核 skill 混淆）
 
 **规则检索（Rule Retrieval）**:
 依据规则 Skill 的 SKILL.md 指引，把该 skill 的规则库收敛为「本次变更适用的规则集」的过程；其产物是适用规则集，findings 是它的下游。
 _Avoid_: 规则执行（暗示「跑脚本」这一实现手段）、规则包装载（只指 zip / 已解压目录的装载动作）
 
 **规则合并（Rule Merge）**:
-多个规则 Skill 的产出与主会话候选汇入同一条候选流、共用同一套证据纪律的合并语义；按传入先后执行，合并按同根因语义去重（同文件 / 同 category / ±5 行 + rule 或标题相似度），同根因冲突时**规则 Skill 优先**（多个 skill 按传入顺序第一个胜出），但不判定谁对；语义不同的意见并置（ADR-0143）。
+流程 Skill、规则 Skill 与主会话候选汇入同一条候选流、共用同一套证据纪律的合并语义；按执行先后合并，按同根因语义去重（同文件 / 同 category / ±5 行 + rule 或标题相似度），同根因冲突时**流程 Skill > 规则 Skill > 主候选**，同车道内先执行者胜出（ADR-0143 / ADR-0144）；但不判定谁对，语义不同的意见并置。
 _代码面_: `mergeSkillCandidates`（`gate/candidate-merge.ts`），同根因键 = `finding/finding-key.ts`。
 _Avoid_: 结果聚合、取并集（都太泛）、规则裁决（合并不判定谁对）
 
 **规则技能执行器（Rule Skill Executor）**:
-执行规则检索的运行时实体：以检视会话在候选阶段结束时的上下文为种子，按传入顺序逐个 skill 独立运行，把每个规则 Skill 收敛为适用规则集并产出候选 findings，再交回检视会话裁定。
+执行 skill 检视的运行时实体：以检视会话在候选阶段结束时的上下文为种子，按执行顺序（流程 Skill → 规则 Skill）逐个 skill 独立运行，把每个 skill 收敛为检视结论并产出候选 findings，再交回检视会话裁定。
 _代码面_: 一次执行称 **skill pass**（`knowledge/skill-pass.ts`；审计留痕 `skillPassLog[]`）；单个执行器的运行期依赖收在 `tools/skill-bash.ts`。
 _Avoid_: skill 运行（与内核 Session / run 撞名）、脚本运行器（窄化为「只跑脚本」，丢掉「按 SKILL.md 执行」）
 
 **规则包信任边界（Rule-Skill Trust）**:
-规则 Skill 只从**显式输入**装载（`--rule-skill-zip` / `--rule-skill <dir>` / `--skill <dir>`，一次可传多个：逗号列表或重复旗标；`--skill` 当前是 `--rule-skill` 的同义输入）——不扫描被检视仓库的 `.review-rules/`，没有显式输入就没有规则包。**一个包就是一个 skill**（ADR-0034：包内 ≥2 个 skill 一律降级，没有包内消歧旗标）；**同名 skill 后装载者胜出**（装载序 zip → `--rule-skill` → `--skill`，故 `--skill` 覆盖同名版本）；值位置的空串 / 纯空白按未传处理（ADR-0044 后续修订）。理由：规则包会指挥 skill 会话的 `bash` 工具执行进程，默认信任「被检视仓库自带的包」等于允许任意仓库在检视方机器上执行代码（ADR-0027）。
+流程/规则 Skill 只从**显式输入**装载（`--skill <dir>` 流程 Skill；`--rule-skill-zip <zip>` / `--rule-skill <dir>` 规则 Skill；一次可传多个：逗号列表或重复旗标）——不扫描被检视仓库的 `.review-rules/`，没有显式输入就没有规则包。**一个包就是一个 skill**（ADR-0034：包内 ≥2 个 skill 一律降级，没有包内消歧旗标）；**同名 skill 只可能在同一车道内互相覆盖**（流程与规则同名两条都保留；同车道内后装载者胜出，规则车道装载序 zip → `--rule-skill` 目录）；值位置的空串 / 纯空白按未传处理（ADR-0044 后续修订）。理由：规则包会指挥 skill 会话的 `bash` 工具执行进程，默认信任「被检视仓库自带的包」等于允许任意仓库在检视方机器上执行代码（ADR-0027）。
 _Avoid_: 规则包自动发现、约定目录（历史 ADR-0012/0014 的旧口径）、沙箱（当前没有沙箱，这是显式授权而非隔离）
 
 ### 模型接入

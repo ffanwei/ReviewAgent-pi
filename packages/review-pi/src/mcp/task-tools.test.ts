@@ -156,4 +156,28 @@ describe("agentReviewTipFromUnknown", () => {
       agentReviewTipFromUnknown({ ...validTip(), skillName: "a\nb" }).problem,
     ).toContain("single line");
   });
+
+  test("可选 ruleSkillName（ADR-0144）：与 skillName 同口径", () => {
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: " java-review " }).tip
+        ?.ruleSkillName,
+    ).toBe("java-review");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: "" }).tip,
+    ).not.toHaveProperty("ruleSkillName");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: 42 }).problem,
+    ).toContain("ruleSkillName must be a string");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: "a\r\nb" }).problem,
+    ).toContain("single line");
+    // 两个字段可同时出现
+    const both = agentReviewTipFromUnknown({
+      ...validTip(),
+      skillName: "flow-review",
+      ruleSkillName: "java-review",
+    }).tip;
+    expect(both?.skillName).toBe("flow-review");
+    expect(both?.ruleSkillName).toBe("java-review");
+  });
 });

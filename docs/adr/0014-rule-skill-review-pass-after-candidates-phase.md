@@ -13,6 +13,7 @@
 **后续修订**：[ADR-0108](0108-skill-session-parse-retry-and-contract.md)（2026-11-19）——skill 会话解析失败后在同一会话内追加一次严格格式提醒再解析；输出外壳以宿主契约为准，禁止 `findings` / `issues` / `violations` 等其它键。候选合并、Phase 6 统一裁定与工具面不变。
 **后续修订**：[ADR-0110](0110-semantic-aware-skill-candidate-merge.md)（2026-11-19）——决策 9 的预合并键由精确 `(file, line, category)` 改为同根因语义判定（同文件 / 同 category / 行号 ±5，且 rule 相同或标题相似度 ≥ 0.5）；「主候选永不被丢弃、CLI 顺序先到者胜出、schema 非法不参与」不变。
 **后续修订**：[ADR-0143](0143-skill-first-candidate-priority.md)（2026-12-08）——决策 9 的合并优先级改为**规则 Skill 优先**：同根因冲突时 skill 候选胜出，多个 skill 之间按 CLI 顺序第一个批次胜出；主候选与更晚 skill 的重复被合并，不再「主候选永不被丢弃」（`mergeSkillCandidates` 的 phase5-sweep 调用仍用旧的主优先缺省）。
+**后续修订**：[ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md)（2026-12-08）——新增**流程 Skill**车道（`--skill`）：与规则 Skill 同包格式、同独立会话机制，但先于规则 Skill 执行且优先于规则候选；两类 skill 同名不互相覆盖。
 
 ## Context
 

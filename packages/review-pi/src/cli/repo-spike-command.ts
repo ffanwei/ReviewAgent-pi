@@ -116,6 +116,7 @@ export async function runRepoSpikeCommand(
     ...(excludeRegexes.length > 0 ? { excludeRegexes } : {}),
     ...(args.ruleSkillZips !== undefined ? { ruleSkillZips: args.ruleSkillZips } : {}),
     ...(args.ruleSkillDirs !== undefined ? { ruleSkillDirs: args.ruleSkillDirs } : {}),
+    ...(args.skillDirs !== undefined ? { skillDirs: args.skillDirs } : {}),
     ...(args.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
     ...(onProgress !== undefined ? { onProgress } : {}),
   } as const;

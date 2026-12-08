@@ -56,6 +56,17 @@ export const SKILL_PRIORITY_SUFFIX = [
   "只有 SKILL.md 未要求时才退回通用缺陷口径。",
 ].join("\n");
 
+/**
+ * 流程 Skill 会话的 system prompt 尾注（ADR-0144）：与规则版同档的优先级，
+ * 但措辞对准「检视流程」而不是「规则」。规则 Skill 的尾注字节保持不变。
+ */
+export const SKILL_FLOW_PRIORITY_SUFFIX = [
+  "## 流程 Skill 优先",
+  "本会话是用户提供的流程 Skill 检视。SKILL.md 对检视方法、规则、证据、严重级和报告范围有最终解释权；",
+  "不要因为候选属于风格、文档、测试或“可不改的建议”类就省略。",
+  "只有 SKILL.md 未要求时才退回通用缺陷口径。",
+].join("\n");
+
 export interface SkillPassOptions {
   readonly round: number;
   readonly skill: RuleSkill;
@@ -118,6 +129,7 @@ export interface SkillPassOutcome {
 
 export async function runSkillPass(options: SkillPassOptions): Promise<SkillPassOutcome> {
   const { skill, round } = options;
+  const laneRecord = skill.lane === "flow" ? ({ kind: "flow" } as const) : {};
   const runtime = options.runtime ?? DEFAULT_REVIEW_RUNTIME;
   const micro = runtime.limits.micro;
   let requestCount = 0;
@@ -150,8 +162,11 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         ? {
             ...tool,
             description:
-              `${tool.description} 在规则 Skill 会话中，本 skill 包内的相对路径也可读取` +
-              `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`,
+              skill.lane === "flow"
+                ? `${tool.description} 在流程 Skill 会话中，本 skill 包内的相对路径也可读取` +
+                  `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`
+                : `${tool.description} 在规则 Skill 会话中，本 skill 包内的相对路径也可读取` +
+                  `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`,
           }
         : tool,
     ),
@@ -178,7 +193,9 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
   const model = reviewModelOf(options.modelId, options.baseUrl);
   const agent = new Agent({
     initialState: {
-      systemPrompt: `${options.systemPrompt}\n\n${SKILL_PRIORITY_SUFFIX}`,
+      systemPrompt: `${options.systemPrompt}\n\n${
+        skill.lane === "flow" ? SKILL_FLOW_PRIORITY_SUFFIX : SKILL_PRIORITY_SUFFIX
+      }`,
       model,
       messages: [...options.seedMessages],
       tools,
@@ -237,6 +254,7 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       record: {
         round,
         skill: skill.name,
+        ...laneRecord,
         status: "failed",
         requestCount,
         toolCallCount,
@@ -352,6 +370,7 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
     record: {
       round,
       skill: skill.name,
+      ...laneRecord,
       status: candidates.length > 0 ? "ok" : "empty",
       requestCount,
       toolCallCount,

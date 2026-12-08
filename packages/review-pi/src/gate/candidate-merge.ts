@@ -1,12 +1,14 @@
-// 跨 skill 候选合并（ADR-0014 决策 9 / ADR-0110：候选门之前按同根因语义去重）。
+// 跨 skill 候选合并（ADR-0014 决策 9 / ADR-0110 / ADR-0143 / ADR-0144：候选门
+// 之前按同根因语义去重）。
 //
 // 纪律：
 // - 主候选默认不被丢弃（`priority: "primary"`）：主会话（Phase 5）的候选流
 //   原样保留——F 的改造面只止于「追加 skill 候选」，主路径行为与无 skill 时
 //   一致；主候选的同根因键会**占键**，skill 侧重复的那条因此被合并。
-// - **规则 Skill 优先**（`priority: "skill"`）：skill 批次按 CLI 顺序先占键，
-//   主候选与更晚 skill 的同根因重复被合并；多个 skill 之间第一个批次（以及
-//   该批次内最先出现的那条）胜出。候选流顺序不变（主候选在前、skill 追加）。
+// - **Skill 优先**（`priority: "skill"`）：skill 批次按传入顺序先占键，主候选
+//   与更晚 skill 的同根因重复被合并；多个 skill 之间第一个批次（以及该批次内
+//   最先出现的那条）胜出。调用方把流程 Skill 批次排在规则 Skill 之前，即可
+//   得到「流程 > 规则 > 主候选」的优先级（ADR-0144）。
 // - **同根因判定 = 同文件、同 category、行号 ±5，且 rule 相同或标题相似度 ≥ 0.5**
 //   （与 `finding/finding-key.ts` 的候选门跨轮去重同一口径）。同一位置但语义
 //   不同的两条都保留，交给 Phase 6 分别核验。
@@ -25,6 +27,8 @@ import { normalizeCategoryValue } from "./candidate-normalize.js";
 /** 一个 skill 会话的候选批次（顺序 = CLI 传入顺序） */
 export interface SkillCandidateBatch {
   readonly skill: string;
+  /** 车道（ADR-0144）：流程 Skill / 规则 Skill；缺席 = 规则 Skill */
+  readonly lane?: "flow" | "rule";
   /** 该会话原始产出的候选对象（未经 Schema 校验） */
   readonly candidates: readonly unknown[];
 }
@@ -37,7 +41,8 @@ export interface MergeSkillCandidatesInput {
   /**
    * 同根因冲突的优先级：
    * - `"primary"`（缺省）= 主候选先占键，skill 重复被合并（旧行为）；
-   * - `"skill"` = 规则 Skill 先占键（批次按 CLI 顺序），主候选重复被合并。
+   * - `"skill"` = skill 先占键（批次按传入顺序），主候选重复被合并。
+   *   流程 Skill 批次排在规则 Skill 之前时即「流程 > 规则 > 主候选」。
    */
   readonly priority?: "primary" | "skill";
 }
@@ -113,7 +118,11 @@ function mergeWithPrimaryPriority(
       candidates.push(candidate);
     }
     mergedCounts.push(merged);
-    survivingBatches.push({ skill: batch.skill, candidates: surviving });
+    survivingBatches.push({
+      skill: batch.skill,
+      ...(batch.lane !== undefined ? { lane: batch.lane } : {}),
+      candidates: surviving,
+    });
   }
 
   return { candidates, mergedCounts, survivingBatches };
@@ -144,7 +153,11 @@ function mergeWithSkillPriority(
       skillSurvivors.push(candidate);
     }
     mergedCounts.push(merged);
-    survivingBatches.push({ skill: batch.skill, candidates: surviving });
+    survivingBatches.push({
+      skill: batch.skill,
+      ...(batch.lane !== undefined ? { lane: batch.lane } : {}),
+      candidates: surviving,
+    });
   }
 
   let mergedPrimaryCount = 0;

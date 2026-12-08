@@ -15,6 +15,7 @@ import type {
   RuleSkillPassRecord,
   RunAudit,
   ShardTruncationRecord,
+  SkillAttribution,
 } from "../contracts/run.js";
 import { buildReviewsExport, writeReviewsAll } from "../export/reviews.js";
 import { findingContentKey } from "../finding/finding-key.js";
@@ -124,9 +125,11 @@ export interface ReviewPassInput {
   readonly initialDiff: string;
   /** 本片的截取明细（ADR-0070；单遍缺席） */
   readonly shardTruncation?: readonly ShardTruncationRecord[];
-  /** 规则 Skill（编排层只装载一次，各片共享） */
+  /** 规则 / 流程 Skill（编排层只装载一次，各片共享；顺序 = 流程在前、规则在后） */
   readonly ruleSkills: readonly RuleSkill[];
   readonly ruleSkillAudit: readonly RuleSkillAudit[];
+  /** 流程 Skill 装载留痕（ADR-0144）；无流程 Skill 时缺席 */
+  readonly flowSkillAudit?: readonly RuleSkillAudit[];
   /** 本遍产物目录（转录 / reviews_all.json） */
   readonly runDir: string;
   /** 本遍审计目录（<auditDir>/<runId>.json） */
@@ -180,8 +183,8 @@ export interface ReviewPassResult {
   readonly presentationFindings: readonly Finding[];
   /** 被呈现层抑制的 finding 内容键：分片聚合后重新投影用 */
   readonly suppressedFindingKeys: readonly string[];
-  /** 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（路径最后一层） */
-  readonly skillByMergeKey: ReadonlyMap<string, string>;
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → skill/ruleSkill 归属 */
+  readonly skillByMergeKey: ReadonlyMap<string, SkillAttribution>;
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
@@ -743,6 +746,9 @@ async function executeReviewPass(
     ...(repair !== undefined ? { coverageRepair: repair.audit } : {}),
     ...(tipsFormat !== undefined ? { tipsFormat } : {}),
     ruleSkill: input.ruleSkillAudit,
+    ...(input.flowSkillAudit !== undefined && input.flowSkillAudit.length > 0
+      ? { flowSkill: input.flowSkillAudit }
+      : {}),
     ...(outcome.audit.skillPassLog !== undefined ? { skillPassLog: persisted.records } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),

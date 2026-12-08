@@ -99,7 +99,7 @@ test("按文件上报：有意见带 8 字段 tip，无意见文件补空包", a
   expect(logs.join("\n")).toContain("已上报 2 文件 / 1 条意见（补空 1）");
 });
 
-test("ADR-0133：来源表命中的全仓意见带 skillName", async () => {
+test("ADR-0144：来源表命中的全仓规则意见带 ruleSkillName", async () => {
   const repoPath = tempRepo();
   const lifecycle = fakeLifecycle();
   const target = finding();
@@ -112,7 +112,9 @@ test("ADR-0133：来源表命中的全仓意见带 skillName", async () => {
       key: "src",
       files: ["src/a.ts"],
       findings: [target],
-      skillByMergeKey: new Map([[findingMergeKey(target), "java-review"]]),
+      skillByMergeKey: new Map([
+        [findingMergeKey(target), { ruleSkillName: "java-review" }],
+      ]),
     },
     lifecycle,
     log: () => undefined,
@@ -120,8 +122,9 @@ test("ADR-0133：来源表命中的全仓意见带 skillName", async () => {
 
   expect(lifecycle.calls[0]?.reviewTips[0]).toMatchObject({
     lineNum: "2",
-    skillName: "java-review",
+    ruleSkillName: "java-review",
   });
+  expect(lifecycle.calls[0]?.reviewTips[0]).not.toHaveProperty("skillName");
 });
 
 test("零意见组：每个文件各报一次空 tips（不合并成一条）", async () => {

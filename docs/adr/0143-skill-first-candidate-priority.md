@@ -1,5 +1,7 @@
 # 0143. 规则 Skill 候选优先于通用检视候选
 
+**后续修订**（[ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md)，2026-12-08）：优先级扩为「流程 Skill > 规则 Skill > 通用主候选」；本文的「规则 Skill > 通用主候选」与 `priority: "skill"` 机制保留，流程 Skill 批次只是排在规则批次之前。
+
 **状态**：已接受（2026-12-08，用户决策）
 **关联**：[ADR-0014](0014-rule-skill-review-pass-after-candidates-phase.md)（决策 9：候选门之前跨 skill 合并；本文改其优先级）、[ADR-0110](0110-semantic-aware-skill-candidate-merge.md)（同根因判定口径；本文只改胜负方）、[ADR-0140](0140-generic-review-suppress-rules.md)（通用检视抑制）
 **范围**：只改 `gate/candidate-merge.ts` 的合并优先级与规则 Skill 归并调用的入参；同根因判定、候选门、Phase 6 指令、工具面不变。

@@ -177,12 +177,12 @@ export interface RuleSkillAuditDiagnostic {
 }
 
 /**
- * 规则 Skill 装载留痕（ADR-0014 / ADR-0018：审计文件尾键）。
- * 每装载一个 zip 一条，顺序 = CLI 传入顺序（或约定目录的文件名序）。
- * `source` = 归档来源（仓库相对 POSIX）；`digest` = zip 内容 sha256；
- * `name` = 装载的 skill 名（降级时为空串）；`degradedReason` 在场即降级；
- * `diagnostics` = 内核装载 warning（path 已净化为缓存目录相对形态）。
- * 恒为数组（N=0 ⇒ 空数组）。
+ * 流程/规则 Skill 装载留痕（ADR-0014 / ADR-0018 / ADR-0144：审计文件尾键）。
+ * 每个输入一条，顺序 = 装载顺序；规则 Skill 汇总到 `ruleSkill[]`，流程 Skill
+ * 汇总到 `flowSkill[]`。
+ * `source` = 归档/目录来源（仓库相对 POSIX）；`digest` = zip 内容 sha256 或
+ * 目录内容哈希；`name` = 装载的 skill 名（降级时为空串）；`degradedReason`
+ * 在场即降级；`diagnostics` = 内核装载 warning（path 已净化为缓存目录相对形态）。
  */
 export interface RuleSkillAudit {
   readonly source: string;
@@ -194,6 +194,19 @@ export interface RuleSkillAudit {
   readonly diagnostics?: readonly RuleSkillAuditDiagnostic[];
 }
 
+/**
+ * 检视意见的 Skill 归属（ADR-0144）：内容键 → 可选的两个名字。
+ *
+ * - 流程 Skill 发现的意见：`skillName` = 发现者，`ruleSkillName` 缺席；
+ * - 规则 Skill 发现的意见：`ruleSkillName` = 规则 Skill，`skillName` = 本次
+ *   第一个流程 Skill（没有流程 Skill 时缺席）；
+ * - 通用主检视发现的意见：两个字段都缺席（不进入来源表）。
+ */
+export interface SkillAttribution {
+  readonly skillName?: string;
+  readonly ruleSkillName?: string;
+}
+
 /** skill pass 状态三态（ADR-0014：跑通 0 候选是合法 empty，不是降级） */
 export type RuleSkillPassStatus = "ok" | "empty" | "failed";
 
@@ -201,13 +214,15 @@ export type RuleSkillPassStatus = "ok" | "empty" | "failed";
 export type RuleSkillFailureStage = "parse" | "session";
 
 /**
- * 一次 skill 会话的执行留痕（ADR-0014：粒度 = round × skill）。
+ * 一次 skill 会话的执行留痕（ADR-0014 / ADR-0144：粒度 = round × skill）。
+ * 流程 Skill 与规则 Skill 共用本形状，`kind` 区分车道。
  * `phaseLog` 不承载 skill 回合——两者并列，各自单纯。
  *
+ * - `kind` = `"flow"` 流程 Skill；缺席 = 规则 Skill（历史审计字节不变）；
  * - `candidateCount` = 该会话原始产出的候选条数（未去重）；
- * - `mergedCount` = 该会话被去重合并掉的条数（ADR-0143 起 skill 优先：只含
- *   「与更早 skill 批次重复」被合并的；与主候选重复时反而是主候选被合并。
- *   账目闭合：`candidateCount - mergedCount` = 该会话实际并入候选流的条数）；
+ * - `mergedCount` = 该会话被去重合并掉的条数（skill 优先：只含「与更早 skill
+ *   批次重复」被合并的；与主候选重复时反而是主候选被合并。账目闭合：
+ *   `candidateCount - mergedCount` = 该会话实际并入候选流的条数）；
  * - `ruleIds` = 该会话候选引用的规则 id（首见序、去重）；
  * - `transcriptFile` = 独立转录文件名（run 输出目录内，basename）；
  * - `degradedReason` / `failureStage` = 失败或降级的可诊断留痕。
@@ -215,6 +230,11 @@ export type RuleSkillFailureStage = "parse" | "session";
 export interface RuleSkillPassRecord {
   readonly round: number;
   readonly skill: string;
+  /**
+   * 会话车道（ADR-0144）：`"flow"` = `--skill` 流程 Skill；缺席 = 规则 Skill
+   * （历史审计字节不变）。规则 Skill 会话的其它字段语义不变。
+   */
+  readonly kind?: "flow" | "rule";
   readonly status: RuleSkillPassStatus;
   readonly requestCount: number;
   readonly toolCallCount: number;
@@ -554,6 +574,11 @@ export interface RunAudit {
   readonly ledger?: readonly LedgerEntry[];
   /** 规则 Skill 装载留痕（恒为数组：N=0 ⇒ 空数组） */
   readonly ruleSkill?: readonly RuleSkillAudit[];
+  /**
+   * 流程 Skill（`--skill`）装载留痕（ADR-0144）：只在传了流程 Skill 时出现；
+   * 形状与 `ruleSkill[]` 相同，两者分开记录。
+   */
+  readonly flowSkill?: readonly RuleSkillAudit[];
   /** skill 会话执行留痕（粒度 round × skill；恒为数组：N=0 ⇒ 空数组） */
   readonly skillPassLog?: readonly RuleSkillPassRecord[];
   /**

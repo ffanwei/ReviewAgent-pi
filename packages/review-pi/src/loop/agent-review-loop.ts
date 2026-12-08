@@ -21,6 +21,7 @@ import type {
   RejectionStage,
   RuleSkillPassRecord,
   RunAudit,
+  SkillAttribution,
   ToolCallRecord,
   WireRequest,
 } from "../contracts/run.js";
@@ -204,7 +205,10 @@ export interface AgentReviewLoopInputs {
 
 /** skill 会话接线（由 run 层提供 pack 与 toolkit 工厂） */
 export interface SkillPassRequest {
-  /** 已装载的规则 Skill（CLI 顺序；降级包不跑会话） */
+  /**
+   * 已装载的流程/规则 Skill（执行顺序：流程在前、规则在后；降级包不跑会话）。
+   * 车道由 `RuleSkill.lane` 区分。
+   */
   readonly skills: readonly RuleSkill[];
   /**
    * 按 Phase-5 ledger 快照分叉八工具 toolkit。每个 skill 调用一次：skill 之间
@@ -258,11 +262,11 @@ export interface AgentReviewLoopOutcome {
   /** 每轮 × 每 skill 的执行留痕（无 skill 会话时为空数组） */
   readonly skillPassLog: readonly RuleSkillPassRecord[];
   /**
-   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
-   * 只含**存活**的 skill 候选；主会话候选与已被 skill 同根因合并的其它 skill
-   * 候选都不在表里。无 skill 会话时为空 Map。
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属（`skillName` /
+   * `ruleSkillName`）。只含**存活**的 skill 候选；主会话候选不入表。无 skill
+   * 会话时为空 Map。
    */
-  readonly skillByMergeKey: ReadonlyMap<string, string>;
+  readonly skillByMergeKey: ReadonlyMap<string, SkillAttribution>;
   /** 每个 skill 会话的独立转录原料（写盘在 run 层） */
   readonly skillTranscripts: readonly SkillPassTranscript[];
 }
@@ -349,7 +353,7 @@ export async function runAgentReviewLoop(
    * 在 skill 候选归并处按构造打标，不依赖模型抄写的候选 id；MCP 上报据此
    * 给「skill 发现的问题」带上 skillName。主会话候选不入表。
    */
-  const skillByMergeKey = new Map<string, string>();
+  const skillByMergeKey = new Map<string, SkillAttribution>();
   // 首次模型请求时刻（唯一新增内核仪器；不是逐请求/逐工具耗时）
   let firstRequestAt: Date | undefined;
   // 进度投影（ADR-0016）：只读既有留痕，缺省 sink = 空函数（零行为变化）
@@ -918,6 +922,7 @@ export async function runAgentReviewLoop(
     }
 
     // Phase 5 之后、Phase 6 指令之前：顺序跑 skill 检视会话（ADR-0014）。
+    // 执行顺序 = 装载顺序（流程 Skill 在前、规则 Skill 在后，ADR-0144）；
     // 种子 = 主会话此刻的 messages 快照；每个 skill 分叉自己的 history 与 ledger。
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       if (inputs.lite === true) {
@@ -1093,9 +1098,10 @@ export async function runAgentReviewLoop(
   /**
    * 本轮 skill 检视会话（ADR-0014）：
    * 1. 每个 skill 一个独立 `Agent`，种子 = 主会话 Phase-5 末 messages 快照；
-   * 2. 会话候选在候选门之前按 (file,line,category) 跨 skill 去重；
+   * 2. 会话候选在候选门之前按同根因跨 skill 去重；
    * 3. 存活候选并入本轮候选流，Phase 6 一次裁定两批；
-   * 4. 装载降级的包不跑会话（装载事实已在 `ruleSkill[]`，不重复记失败）。
+   * 4. 装载降级的包不跑会话；
+   * 5. 流程 Skill 排在规则 Skill 之前（ADR-0144），同根因冲突时先执行者胜出。
    */
   async function runRoundSkillPasses(seedMessages: readonly AgentMessage[]): Promise<void> {
     const request = inputs.skillPass;
@@ -1104,13 +1110,26 @@ export async function runAgentReviewLoop(
     }
     const ledgerSnapshot = inputs.toolkit.ledger.snapshot();
     // 显示名按 skill 名预建：skill 会话记录只带 name，路径在 RuleSkill 上。
+    // 流程与规则 Skill 允许同名（不同命名空间），键必须带车道。
     const displayNameBySkill = new Map<string, string>();
+    const skillKey = (lane: "flow" | "rule", name: string): string => `${lane}\0${name}`;
     for (const skill of request.skills) {
       const display = skillDisplayNameOf(skill);
       if (display !== "") {
-        displayNameBySkill.set(skill.name, display);
+        displayNameBySkill.set(skillKey(skill.lane ?? "rule", skill.name), display);
       }
     }
+    // 规则 Skill 意见的 `skillName` 取第一个流程 Skill（ADR-0144）；降级/空名
+    // 的流程 Skill 没真正运行，不作为归属。
+    const firstFlowSkillName = (() => {
+      for (const skill of request.skills) {
+        if (skill.lane === "flow" && skill.degradedReason === undefined && skill.name.length > 0) {
+          const display = skillDisplayNameOf(skill);
+          return display !== "" ? display : undefined;
+        }
+      }
+      return undefined;
+    })();
     const outcomes: Awaited<ReturnType<typeof runSkillPass>>[] = [];
     for (const skill of request.skills) {
       if (skill.degradedReason !== undefined || skill.name.length === 0) {
@@ -1164,18 +1183,25 @@ export async function runAgentReviewLoop(
         idPrefix: `round-${String(round)}-skill-${String(index)}-candidate-`,
       });
       candidateNormalizations.push(...normalized.records);
-      return { skill: outcome.record.skill, candidates: normalized.candidates };
+      return {
+        skill: outcome.record.skill,
+        ...(outcome.record.kind !== undefined ? { lane: outcome.record.kind } : {}),
+        candidates: normalized.candidates,
+      };
     });
     // 与 normalizedBatches / survivingBatches 同序：归并只保留候选，不携带
-    // skill 元数据，显示名在这里按批序对齐。
+    // 全部 skill 元数据（车道会保留），显示名在这里按批序对齐。
     const batchDisplayNames = outcomes.map(
-      (outcome) => displayNameBySkill.get(outcome.record.skill) ?? outcome.record.skill,
+      (outcome) =>
+        displayNameBySkill.get(
+          skillKey(outcome.record.kind ?? "rule", outcome.record.skill),
+        ) ?? outcome.record.skill,
     );
 
-    // 规则 Skill 优先（ADR-0143）：同根因冲突时 skill 候选胜出——批次按 CLI
-    // 顺序先占键，主候选与更晚 skill 的重复被合并；多个 skill 之间第一个批次
-    // 胜出。被呈现层抑制的主候选不参与去重，追加到末尾；它们若存活，只进全量
-    // 真源、不进 presentationFindings。
+    // 流程 Skill 优先（ADR-0144）：批次按执行顺序先占键——流程 Skill 在前、
+    // 规则 Skill 在后；同车道内先执行者胜出，主候选重复最后被合并。被呈现层
+    // 抑制的主候选不参与去重，追加到末尾；它们若存活，只进全量真源、不进
+    // presentationFindings。
     const primaryVisible = roundCandidates.filter(
       (candidate) => !suppressedCandidates.has(candidate),
     );
@@ -1189,15 +1215,30 @@ export async function runAgentReviewLoop(
     });
     roundCandidates = [...merged.candidates, ...primarySuppressed];
     roundSkillBatches = merged.survivingBatches;
-    // 来源表（ADR-0133）：存活 skill 候选按内容键登记显示名。被更早 skill 批次
-    // 同根因合并掉的候选不在 survivingBatches 里，因此不会被误标为 skill 产出。
+    // 来源表（ADR-0133 / ADR-0144）：存活 skill 候选按内容键登记归属。
+    // - 流程 Skill 发现的意见：skillName = 发现者；
+    // - 规则 Skill 发现的意见：ruleSkillName = 规则 Skill，skillName = 第一个
+    //   流程 Skill（没有流程 Skill 时缺席）；
+    // - 通用主检视：不入表，两个字段都缺席。
     merged.survivingBatches.forEach((batch, index) => {
       const display = batchDisplayNames[index] ?? batch.skill;
+      const lane = batch.lane ?? "rule";
       for (const candidate of batch.candidates) {
         const key = candidateContentKeyOf(candidate);
-        if (key !== undefined && !skillByMergeKey.has(key)) {
-          skillByMergeKey.set(key, display);
+        if (key === undefined || skillByMergeKey.has(key)) {
+          continue;
         }
+        skillByMergeKey.set(
+          key,
+          lane === "flow"
+            ? { skillName: display }
+            : {
+                ...(firstFlowSkillName !== undefined
+                  ? { skillName: firstFlowSkillName }
+                  : {}),
+                ruleSkillName: display,
+              },
+        );
       }
     });
     outcomes.forEach((outcome, index) => {

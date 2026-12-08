@@ -646,7 +646,9 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", SKILL_CANDIDATE.id]);
   // ADR-0133：来源表按内容键登记 skill 显示名（zip = 压缩包文件名，路径最后一段）。
   expect(outcome.skillByMergeKey.size).toBe(1);
-  expect(outcome.skillByMergeKey.get(findingContentKey(SKILL_CANDIDATE))).toBe("rules.zip");
+  expect(outcome.skillByMergeKey.get(findingContentKey(SKILL_CANDIDATE))).toEqual({
+    ruleSkillName: "rules.zip",
+  });
   expect(outcome.toolCalls).toBe(0);
 });
 
@@ -702,7 +704,181 @@ test("规则 Skill 优先（ADR-0143）：与主候选同根因的重复由 skil
     candidateCount: 1,
     mergedCount: 0,
   });
-  expect(outcome.skillByMergeKey.get(findingContentKey(duplicate))).toBe("rules.zip");
+  expect(outcome.skillByMergeKey.get(findingContentKey(duplicate))).toEqual({
+    ruleSkillName: "rules.zip",
+  });
+});
+
+function skillFixture(overrides: Partial<RuleSkill> = {}): RuleSkill {
+  return {
+    name: "sample-rule",
+    description: "Sample project rule skill",
+    content: "Check every public method for a null guard.",
+    filePath: "C:\\cache\\deadbeef\\sample-rule\\SKILL.md",
+    digest: "deadbeef",
+    source: { kind: "zip", path: ".review-rules/rules.zip" },
+    diagnostics: [],
+    ...overrides,
+  };
+}
+
+test("流程 Skill（ADR-0144）：独立会话先跑，候选带 skillName 归属", async () => {
+  const flowSkill = skillFixture({
+    name: "flow-review",
+    lane: "flow",
+    source: { kind: "dir", path: "packs/flow-pack" },
+  });
+  const flowCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "FLOW-CHECK@flow-review@src/main/java/Foo.java:20",
+    rule: "flow-review",
+  };
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(flowCandidate)}]}`, 5),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"FLOW-CHECK@flow-review@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [flowSkill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 流程会话的候选 id 前缀与规则版不同（契约由 skill-pass-brief 单测覆盖）
+  expect(outcome.skillPassLog[0]).toMatchObject({
+    skill: "flow-review",
+    kind: "flow",
+    status: "ok",
+  });
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", flowCandidate.id]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(flowCandidate))).toEqual({
+    skillName: "flow-pack",
+  });
+});
+
+test("流程 + 规则：流程先跑；规则候选带第一个流程的 skillName 与自己的 ruleSkillName", async () => {
+  const flowSkill = skillFixture({
+    name: "flow-review",
+    lane: "flow",
+    source: { kind: "dir", path: "packs/flow-pack" },
+  });
+  const ruleSkill = skillFixture();
+  const flowCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "FLOW-CHECK@flow-review@src/main/java/Foo.java:60",
+    line: 60,
+    rule: "flow-review",
+  };
+  const ruleCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "RULE-CHECK@sample-rule@src/main/java/Foo.java:20",
+    line: 20,
+  };
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(flowCandidate)}]}`, 5),
+    textReply(`{"candidates":[${JSON.stringify(ruleCandidate)}]}`, 6),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"FLOW-CHECK@flow-review@src/main/java/Foo.java:60","pass":true,"reason":"ok"},{"id":"RULE-CHECK@sample-rule@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      7,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [flowSkill, ruleSkill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 会话顺序 = 流程先、规则后（提示词与候选 id 由 skill-pass-brief 单测覆盖）
+  expect(outcome.skillPassLog.map((record) => record.skill)).toEqual([
+    "flow-review",
+    "sample-rule",
+  ]);
+  expect(outcome.skillPassLog.map((record) => record.kind)).toEqual(["flow", undefined]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(flowCandidate))).toEqual({
+    skillName: "flow-pack",
+  });
+  expect(outcome.skillByMergeKey.get(findingContentKey(ruleCandidate))).toEqual({
+    skillName: "flow-pack",
+    ruleSkillName: "rules.zip",
+  });
+});
+
+test("流程 Skill 优先：与规则 Skill 同根因时流程候选胜出", async () => {
+  const flowSkill = skillFixture({
+    name: "flow-review",
+    lane: "flow",
+    source: { kind: "dir", path: "packs/flow-pack" },
+  });
+  const ruleSkill = skillFixture();
+  const shared = {
+    id: "FLOW-CHECK@flow-review@src/main/java/Foo.java:20",
+    rule: "sample-rule",
+  };
+  const flowCandidate = { ...SKILL_CANDIDATE, ...shared };
+  const ruleCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "RULE-CHECK@sample-rule@src/main/java/Foo.java:20",
+  };
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(flowCandidate)}]}`, 5),
+    textReply(`{"candidates":[${JSON.stringify(ruleCandidate)}]}`, 6),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"FLOW-CHECK@flow-review@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      7,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [flowSkill, ruleSkill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", flowCandidate.id]);
+  expect(outcome.skillPassLog.map((record) => record.mergedCount)).toEqual([0, 1]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(flowCandidate))).toEqual({
+    skillName: "flow-pack",
+  });
 });
 
 test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保留", async () => {
