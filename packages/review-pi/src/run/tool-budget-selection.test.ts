@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import { computeToolBudgetTotal } from "../loop/tool-budget.js";
 import { DEFAULT_LIMITS } from "../shared/config.js";
 import { selectToolBudgetProfile } from "./review-pass.js";
 
@@ -84,4 +85,15 @@ test("repo：repo profile + modeRepo=enforce；runtime 上限只向下收窄", (
       limits,
     }).profile,
   ).toEqual({ ...limits.repo, maxCalls: 30 });
+});
+
+test("repo 1 文件组：统一入口后按 toolBudget.repo 公式得到 16 次", () => {
+  const selection = selectToolBudgetProfile({
+    reviewMode: "repo",
+    lite: false,
+    sharded: false,
+    limits,
+  });
+  expect(computeToolBudgetTotal(selection.profile, 1)).toBe(16);
+  expect(computeToolBudgetTotal(selection.profile, 5)).toBe(40);
 });

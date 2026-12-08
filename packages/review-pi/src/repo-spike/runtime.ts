@@ -1,4 +1,8 @@
-import type { GenericReviewLimits, LanguageRulesLimits } from "../shared/config-limits.js";
+import type {
+  GenericReviewLimits,
+  LanguageRulesLimits,
+  ToolBudgetLimits,
+} from "../shared/config-limits.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 
 /**
@@ -12,48 +16,24 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
  * - findingScope 关闭：合成 diff 里所有行都是 `+`，不应再按 hunk 收窄；
  * - evidence 用 warn：先观察接地率，不直接 drop；
  * - coverage.repair 关闭：避免在合成 diff 上触发补漏；
- * - 工具预算按文件数分配：`min(maxToolCallsPerGroup, maxToolCallsPerFile × 文件数)`；
- *   合成 diff 已含整文件内容，Context Retrieval 的边际收益低，仍保留单组硬上限。
+ * - 工具预算统一取配置 `limits.toolBudget`（repo profile）；不再有第二套
+ *   `limits.repoScan` 调用数配置。
  */
-export interface SpikeToolBudget {
-  readonly maxToolCalls: number;
-  readonly maxToolAttempts: number;
-}
-
-/**
- * 按文件数计算单组工具预算。
- *
- * - 每文件预算 `perFile`（缺省 8）；
- * - 单组硬上限 `maxPerGroup`（缺省 40）；
- * - 尝试预算 = 执行预算 + 10，避免被 retrieval 拒绝的重复请求先耗尽尝试次数。
- */
-export function computeSpikeToolBudget(
-  fileCount: number,
-  perFile: number,
-  maxPerGroup: number,
-): SpikeToolBudget {
-  const files = Math.max(1, Math.floor(fileCount));
-  const per = Math.max(1, Math.floor(perFile));
-  const cap = Math.max(1, Math.floor(maxPerGroup));
-  const maxToolCalls = Math.min(cap, per * files);
-  return { maxToolCalls, maxToolAttempts: maxToolCalls + 10 };
-}
-
 export function buildSpikeRuntime(
   maxRounds: number,
   includeTests: boolean,
   languageRules: LanguageRulesLimits | undefined,
-  toolBudget: SpikeToolBudget,
+  toolBudget: ToolBudgetLimits | undefined,
   genericReview?: GenericReviewLimits,
 ): ReviewRuntime {
   const defaults = DEFAULT_REVIEW_RUNTIME;
   const limits = defaults.limits;
+  const toolBudgetLimits = toolBudget ?? limits.toolBudget;
   return {
     ...defaults,
-    maxToolCalls: toolBudget.maxToolCalls,
-    maxToolAttempts: toolBudget.maxToolAttempts,
     limits: {
       ...limits,
+      toolBudget: toolBudgetLimits,
       languageRules: languageRules ?? limits.languageRules,
       // 通用检视建议类抑制：repo 与 MR 共用用户配置；缺席时沿用内置缺省。
       ...(genericReview !== undefined ? { genericReview } : {}),

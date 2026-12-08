@@ -1,27 +1,17 @@
 import { expect, test } from "vitest";
 
-import { buildSpikeRuntime, computeSpikeToolBudget } from "./runtime.js";
+import { DEFAULT_LIMITS } from "../shared/config-limits.js";
+import { buildSpikeRuntime } from "./runtime.js";
 
-test("computeSpikeToolBudget：8 次/文件，5 文件封顶 40，尝试预算 +10", () => {
-  expect(computeSpikeToolBudget(1, 8, 40)).toEqual({ maxToolCalls: 8, maxToolAttempts: 18 });
-  expect(computeSpikeToolBudget(3, 8, 40)).toEqual({ maxToolCalls: 24, maxToolAttempts: 34 });
-  expect(computeSpikeToolBudget(5, 8, 40)).toEqual({ maxToolCalls: 40, maxToolAttempts: 50 });
-  expect(computeSpikeToolBudget(8, 8, 40)).toEqual({ maxToolCalls: 40, maxToolAttempts: 50 });
-});
-
-test("computeSpikeToolBudget：组上限可低于文件数乘积", () => {
-  expect(computeSpikeToolBudget(5, 8, 30)).toEqual({ maxToolCalls: 30, maxToolAttempts: 40 });
-});
-
-test("buildSpikeRuntime：工具预算进入运行时", () => {
-  const runtime = buildSpikeRuntime(
-    1,
-    false,
-    undefined,
-    computeSpikeToolBudget(5, 8, 40),
-  );
-  expect(runtime.maxToolCalls).toBe(40);
-  expect(runtime.maxToolAttempts).toBe(50);
+test("buildSpikeRuntime：工具预算取配置 limits.toolBudget（repo 唯一入口）", () => {
+  const toolBudget = {
+    ...DEFAULT_LIMITS.toolBudget,
+    repo: { base: 4, perFile: 4, minCalls: 8, maxCalls: 20 },
+  };
+  const runtime = buildSpikeRuntime(1, false, undefined, toolBudget);
+  expect(runtime.limits.toolBudget).toEqual(toolBudget);
+  expect(runtime.maxToolCalls).toBeUndefined();
+  expect(runtime.maxToolAttempts).toBeUndefined();
 });
 
 test("buildSpikeRuntime：用户配置的 genericReview 覆盖内置缺省", () => {
@@ -32,14 +22,14 @@ test("buildSpikeRuntime：用户配置的 genericReview 覆盖内置缺省", () 
     1,
     false,
     undefined,
-    computeSpikeToolBudget(5, 8, 40),
+    DEFAULT_LIMITS.toolBudget,
     genericReview,
   );
   expect(runtime.limits.genericReview).toEqual(genericReview);
 });
 
 test("buildSpikeRuntime：请求级首次 + 3 次重试、流重放 4 次，单请求 90s", () => {
-  const runtime = buildSpikeRuntime(1, false, undefined, computeSpikeToolBudget(5, 8, 40));
+  const runtime = buildSpikeRuntime(1, false, undefined, DEFAULT_LIMITS.toolBudget);
   expect(runtime.limits.retry.reviewTurnAttempts).toBe(4);
   expect(runtime.limits.retry.streamAttempts).toBe(4);
   expect(runtime.limits.retry.streamReplayBudgetMs).toBe(180_000);

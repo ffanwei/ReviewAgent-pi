@@ -6,6 +6,7 @@ import type { LlmUsage } from "../contracts/llm.js";
 import type { Finding } from "../contracts/finding.js";
 import { ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
+import type { ToolBudgetLimits } from "../shared/config-limits.js";
 import { groupSlug } from "./output.js";
 import type {
   RepoSpikeGroupOutcome,
@@ -92,8 +93,8 @@ export function fingerprintConfig(input: {
   readonly maxRounds: number;
   readonly includeTests: boolean;
   readonly groupBy: string;
-  readonly maxToolCallsPerFile: number;
-  readonly maxToolCallsPerGroup: number;
+  /** 工具预算（唯一入口）；内容整体进 hash，配置改动时 resume 会要求放行 */
+  readonly toolBudget?: ToolBudgetLimits;
   readonly ruleSkillsHash: string;
   readonly strictRuleSkill: boolean;
 }): string {
@@ -103,8 +104,7 @@ export function fingerprintConfig(input: {
     maxRounds: input.maxRounds,
     includeTests: input.includeTests,
     groupBy: input.groupBy,
-    maxToolCallsPerFile: input.maxToolCallsPerFile,
-    maxToolCallsPerGroup: input.maxToolCallsPerGroup,
+    toolBudget: input.toolBudget ?? null,
     ruleSkillsHash: input.ruleSkillsHash,
     strictRuleSkill: input.strictRuleSkill,
   });

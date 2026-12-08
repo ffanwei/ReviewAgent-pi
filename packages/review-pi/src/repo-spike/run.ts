@@ -3,7 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
-import type { GenericReviewLimits, LanguageRulesLimits } from "../shared/config-limits.js";
+import type {
+  GenericReviewLimits,
+  LanguageRulesLimits,
+  ToolBudgetLimits,
+} from "../shared/config-limits.js";
 
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import { runWithRequestTimelineScope } from "../observability/request-timeline.js";
@@ -41,7 +45,7 @@ import {
   groupSlug,
   writeJsonFile,
 } from "./output.js";
-import { buildSpikeRuntime, computeSpikeToolBudget } from "./runtime.js";
+import { buildSpikeRuntime } from "./runtime.js";
 import { synthesizeGroupDiff } from "./synthesize-diff.js";
 import type {
   RepoReviewedBatch,
@@ -69,6 +73,11 @@ export interface RepoSpikeDeps {
    * 缺席 = 内置缺省（P3 + 可维护 / 可读性 / 可测试性）。
    */
   readonly genericReview?: GenericReviewLimits;
+  /**
+   * 工具预算：来自配置 `limits.toolBudget`（repo 组用 `repo` profile）。
+   * 缺席 = 内置缺省；repo 预算的唯一入口，不再读 `limits.repoScan`。
+   */
+  readonly toolBudget?: ToolBudgetLimits;
   /**
    * 每批（组）检视完成后的上报缝（ADR-0117）：只在 `status=reviewed` 时、组结果
    * 已落 job 之后触发。回调抛错只留一行进度，绝不影响检视结果与退出码。
@@ -174,8 +183,6 @@ export async function runRepoSpike(
   const maxTotalTokens = Math.max(0, Math.floor(options.maxTotalTokens ?? 0));
   const groupAttempts = Math.max(1, Math.floor(options.groupAttempts ?? 3));
   const groupTimeBudgetMs = Math.max(0, Math.floor(options.groupTimeBudgetMs ?? 600_000));
-  const toolCallsPerFile = Math.max(1, Math.floor(options.maxToolCallsPerFile ?? 8));
-  const maxToolCallsPerGroup = Math.max(1, Math.floor(options.maxToolCallsPerGroup ?? 40));
 
   const hashes = {
     snapshotHash: fingerprintGroups(syntheticGroups),
@@ -186,8 +193,7 @@ export async function runRepoSpike(
       maxRounds: options.maxRounds,
       includeTests: options.includeTests,
       groupBy: options.groupBy,
-      maxToolCallsPerFile: toolCallsPerFile,
-      maxToolCallsPerGroup: maxToolCallsPerGroup,
+      ...(deps.toolBudget !== undefined ? { toolBudget: deps.toolBudget } : {}),
       ruleSkillsHash: await fingerprintRuleSkills(options.ruleSkillZips, options.ruleSkillDirs),
       strictRuleSkill: options.strictRuleSkill === true,
     }),
@@ -345,11 +351,7 @@ export async function runRepoSpike(
       options.maxRounds,
       options.includeTests,
       deps.languageRules,
-      computeSpikeToolBudget(
-        synthetic.files.length,
-        toolCallsPerFile,
-        maxToolCallsPerGroup,
-      ),
+      deps.toolBudget,
       deps.genericReview,
     );
 

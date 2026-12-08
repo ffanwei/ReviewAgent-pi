@@ -43,3 +43,8 @@
 
 - `review.get_call_chain` 当前 schema 没有 `hops` 参数，接入按 1-hop 记账；等后续给工具加 `hops` 参数后，`maxHopDepth=1` 才能实际拒绝 2-hop。
 - 规则 Skill 独立会话不纳入本预算（方案明确排除）。
+
+## 后续修订（2026-12-08）
+
+- repo 工具预算统一到 `limits.toolBudget.repo` 唯一入口；`limits.repoScan.maxToolCallsPerFile/Group` 已删除（旧键装载期给未知键告警）。
+- `buildSpikeRuntime` 不再设置 `runtime.maxToolCalls/maxToolAttempts`，repo 预算由 `ToolBudget` 的 repo profile 计算；1 文件组 16 次、5 文件组 40 次。

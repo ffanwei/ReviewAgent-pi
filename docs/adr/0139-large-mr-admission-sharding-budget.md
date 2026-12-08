@@ -62,6 +62,7 @@ perFileCap = min(capRequested, floor + max(1, ceil(sharedPool / files)))
 ```
 
 - 片内 `get_file` 前 `floor` 次不占 sharedPool；片外文件受 `externalFileCap`；共享检索占 sharedPool；Phase 6 只占 phase6Pool；
+- repo 组预算只来自 `limits.toolBudget.repo`；原 `limits.repoScan.maxToolCallsPerFile/Group` 已删除（1 文件组 16 次、5 文件组 40 次）；
 - lite / repo 缺省 `enforce`，full 缺省 `shadow`；拒绝只增 attempts，不增 executed；
 - Phase 5/6 起始各注入一次静态预算；被拒调用返回动态剩余；审计 `toolBudget`。
 

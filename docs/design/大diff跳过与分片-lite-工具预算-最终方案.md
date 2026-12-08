@@ -626,3 +626,4 @@ Phase 1–3 不产生工具调用；Phase 6 不发起新探索。
 - **片级 MCP 上报去重**：重录时发现多片下同一文件会被多个片各报一次（首片 9 条 + 次片 7 条）。按片归属过滤（仅 `label.total > 1`）后恢复「每文件恰好一条」；单遍保留域外意见上报，`bin.process.test.ts` 的 5 个 MCP 用例恢复通过。
 - **真实 HTTP MCP e2e**：`scripts/e2e-mcp/server.mjs` + `run-e2e.mjs --user-config` 用离线 oracle 配置跑通；9 个变更文件、12 次业务调用（start + 9 × result + summary + end）、2 个空 tips 文件、断言 PASSED。`run-e2e.mjs` 同步修正产物名为 `reviews_all.json`，并把构建命令更新为 `pnpm build:dist`。
 - **回归**：`pnpm test:replay` 6/6；全包 141 files / 1595 passed / 1 skipped；根包 12 passed；`pnpm typecheck` 通过。
+- **配置模板清理（2026-12-08）**：删除已废弃的 `reviewer.modelFallback` 与固定值假开关 `limits.lite.maxRounds`；repo 工具预算收敛到唯一入口 `limits.toolBudget.repo`，删除 `limits.repoScan.maxToolCallsPerFile/Group`（旧键装载期给未知键告警，不静默）。统一后 repo 1 文件组 16 次、5 文件组 40 次，与 §8.1 公式一致；`PiAgent.example.jsonc` 与模板同步，模板词条 137 → 133。

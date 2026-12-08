@@ -100,8 +100,6 @@ export async function runRepoSpikeCommand(
     maxGroups: settings.maxGroups,
     maxFiles: settings.maxFiles,
     maxFileChars: settings.maxFileChars,
-    maxToolCallsPerFile: settings.maxToolCallsPerFile,
-    maxToolCallsPerGroup: settings.maxToolCallsPerGroup,
     maxRounds: settings.maxRounds,
     groupConcurrency: settings.groupConcurrency,
     maxTotalTokens: settings.maxTotalTokens,
@@ -245,6 +243,7 @@ export async function runRepoSpikeCommand(
       now: () => new Date(),
       languageRules: config.limits.languageRules,
       genericReview: config.limits.genericReview,
+      toolBudget: config.limits.toolBudget,
       ...(onGroupReviewed !== undefined ? { onGroupReviewed } : {}),
     });
     if (invalidation !== undefined) {

@@ -820,10 +820,7 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
     // 模型 id 前缀剥离：true = 发往网关的模型 id 剥掉最后一个 / 前的所有
     // （pan/deeseek → deeseek，覆盖 model.default / model.presentation）。
     // 缺省 false = 原样直发（OpenRouter 等网关的合法 id 本身就带斜杠）。
-    "stripModelPrefix": false,
-    // 已废弃（ADR-0093 阶段 1）：本版不生效，保留一个版本以免旧配置突然报错；
-    // 阶段 2 删除。检视模型一律取 model.default。
-    "modelFallback": "off"
+    "stripModelPrefix": false
   },
 
   "model": {
@@ -978,8 +975,8 @@ ${excludeGlobLines}
     // maxGroupChars=80000 约 2,270 行；maxFileChars=120000 约 3,400 行（按 35.2 B/行）。
     // 单文件估算超过 maxGroupChars 但不超过 maxFileChars 时单独成组（大文件例外），
     // 不再整文件跳过；超过 maxFileChars 才在枚举阶段跳过。
-    // 工具预算按文件数分配：min(maxToolCallsPerGroup, maxToolCallsPerFile × 文件数)；
-    // 5 文件组默认 8 × 5 = 40 次。
+    // 工具预算统一由 limits.toolBudget.repo 决定（base 8 / perFile 8 / min 16 / max 40）；
+    // 5 文件组默认 40 次，1 文件组 16 次。
     // includeRegex / excludeRegex 匹配仓库相对 POSIX 路径；exclude 优先。
     "repoScan": {
       "groupBy": "directory",            // 分组维度：directory（按目录）/ files / language / none。
@@ -988,8 +985,6 @@ ${excludeGlobLines}
       "maxGroups": 500,                  // 组数上限；超出直接报错，需收窄 --path 或显式调高。
       "maxFiles": 2000,                  // 参与扫描的文件总数上限；枚举后截断，其余记为 max-files。
       "maxFileChars": 120000,            // 单文件字符上限；超过则在枚举阶段跳过。
-      "maxToolCallsPerFile": 8,          // 每文件工具调用预算。
-      "maxToolCallsPerGroup": 40,        // 每组工具调用总预算（按文件数分配，见上方公式）。
       "maxRounds": 1,                    // 每组检视轮次上限。
       "groupConcurrency": 1,             // 组并发数（1–16，1 = 串行）。
       "maxTotalTokens": 0,               // 整轮 token 上限（0 = 不限）；到达后不再启动新组。
@@ -1076,8 +1071,7 @@ ${excludeGlobLines}
     "lite": {
       "mode": "auto",
       "minFiles": 20,
-      "minChangedLines": 0,
-      "maxRounds": 1
+      "minChangedLines": 0
     },
     // 探索计划：full 用 Phase 3 结构化 neededContext；lite 从 diff 生成确定性计划。
     // maxPlanItems 是每片计划条目上限。

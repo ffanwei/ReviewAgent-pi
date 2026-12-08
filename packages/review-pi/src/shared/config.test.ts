@@ -244,14 +244,12 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/maxReadsPerFile/);
   });
 
-  test("limits.repoScan：缺省 5 文件 / 80k 组 / 120k 文件 / 8·40 工具预算，可配且校验", () => {
+  test("limits.repoScan：缺省 5 文件 / 80k 组 / 120k 文件，工具预算统一走 limits.toolBudget", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.repoScan).toEqual(DEFAULT_LIMITS.repoScan);
     expect(defaults.limits.repoScan.maxFilesPerGroup).toBe(5);
     expect(defaults.limits.repoScan.maxGroupChars).toBe(80_000);
     expect(defaults.limits.repoScan.maxFileChars).toBe(120_000);
-    expect(defaults.limits.repoScan.maxToolCallsPerFile).toBe(8);
-    expect(defaults.limits.repoScan.maxToolCallsPerGroup).toBe(40);
     expect(defaults.limits.repoScan.trackedOnly).toBe(true);
     expect(defaults.limits.repoScan.groupAttempts).toBe(3);
     expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(600_000);
@@ -259,7 +257,7 @@ describe("loadConfig：失败策略", () => {
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"maxToolCallsPerFile":6,"maxToolCallsPerGroup":30,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
+          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
         ),
       ),
     }).config;
@@ -267,8 +265,6 @@ describe("loadConfig：失败策略", () => {
       groupBy: "language",
       maxFilesPerGroup: 8,
       maxGroupChars: 80_000,
-      maxToolCallsPerFile: 6,
-      maxToolCallsPerGroup: 30,
       groupConcurrency: 3,
       groupAttempts: 4,
       groupTimeBudgetMs: 1_200_000,
@@ -289,11 +285,13 @@ describe("loadConfig：失败策略", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxFilesPerGroup":0}}`)),
       }),
     ).toThrow(/maxFilesPerGroup/);
-    expect(() =>
-      loadConfig({
-        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxToolCallsPerFile":0}}`)),
-      }),
-    ).toThrow(/maxToolCallsPerFile/);
+    // 旧键已移除：不报错，但必须留下未知键告警（不静默）。
+    const legacy = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxToolCallsPerFile":6}}`)),
+    });
+    expect(legacy.warnings.some((warning) => warning.includes("maxToolCallsPerFile"))).toBe(
+      true,
+    );
 
     // groupConcurrency：1–16；16 是合法上界，17 拒绝。
     const maxConcurrency = loadConfig({
@@ -1184,6 +1182,24 @@ describe("常量对齐", () => {
     expect(normalizeEol(readFileSync(examplePath, "utf8"))).toBe(
       normalizeEol(DEFAULT_CONFIG_TEMPLATE),
     );
+  });
+
+  test("模板不再生成废弃键 / 假开关 / repo 旧预算键", () => {
+    const { config, warnings } = loadConfig({
+      configPath: writeConfig(DEFAULT_CONFIG_TEMPLATE),
+    });
+    expect(warnings).toEqual([]);
+    for (const key of [
+      "reviewer.modelFallback",
+      "limits.lite.maxRounds",
+      "limits.repoScan.maxToolCallsPerFile",
+      "limits.repoScan.maxToolCallsPerGroup",
+    ]) {
+      expect(config.overridden).not.toContain(key);
+    }
+    for (const key of ["modelFallback", "maxToolCallsPerFile", "maxToolCallsPerGroup"]) {
+      expect(DEFAULT_CONFIG_TEMPLATE).not.toContain(`"${key}"`);
+    }
   });
 
   test("模板不含 $schema（ADR-0026：没有发布过的 schema，写一个 example.invalid 只是噪声；读取侧仍容忍旧文件的 $schema）", () => {
