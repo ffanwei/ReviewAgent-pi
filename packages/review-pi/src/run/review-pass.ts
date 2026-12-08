@@ -18,6 +18,7 @@ import type {
   SkillAttribution,
 } from "../contracts/run.js";
 import { buildReviewsExport, writeReviewsAll } from "../export/reviews.js";
+import { attachSkillAttribution } from "../export/reviews-attribution.js";
 import { findingContentKey } from "../finding/finding-key.js";
 import {
   buildOpenCodeSession,
@@ -814,6 +815,7 @@ async function executeReviewPass(
     finishedAt,
     runDir: input.runDir,
     findings,
+    skillByMergeKey: outcome.skillByMergeKey,
   });
 
   return {
@@ -976,6 +978,8 @@ async function persistReviewsEn(args: {
   readonly runDir: string;
   readonly source: string;
   readonly findings: readonly Finding[];
+  /** skill 来源表（ADR-0145）：只用于 reviews_all 导出附加键，不改 Finding */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }): Promise<string> {
   const envelope = buildReviewsExport({
     generatedAt: args.finishedAt,
@@ -984,7 +988,7 @@ async function persistReviewsEn(args: {
     caseId: args.caseId,
     rep: args.rep,
     model: args.modelId,
-    findings: args.findings,
+    findings: attachSkillAttribution(args.findings, args.skillByMergeKey),
   });
   return writeReviewsAll(args.runDir, envelope);
 }

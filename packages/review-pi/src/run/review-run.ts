@@ -32,6 +32,7 @@ import {
   type ShardRecord,
 } from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
+import { attachSkillAttribution } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
 import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
@@ -1211,7 +1212,8 @@ async function aggregateShards(
       caseId: context.caseId,
       rep: context.rep,
       model: context.modelId,
-      findings,
+      // ADR-0145：只给 reviews_all 附加 skill 归属；findings / baseline 不变。
+      findings: attachSkillAttribution(findings, skillByMergeKey),
     }),
   );
 

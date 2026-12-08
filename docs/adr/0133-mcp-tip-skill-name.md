@@ -2,6 +2,8 @@
 
 **后续修订**（[ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md)，2026-12-08）：`skillName` 的语义改为**流程 Skill**（`--skill`）来源；规则 Skill 来源改由新增的 `ruleSkillName` 承载。字段的构造打标、可选性与校验口径不变。
 
+**后续修订**（[ADR-0145](0145-reviews-all-skill-attribution.md)，2026-12-08）：同口径归属键也写入 `reviews_all.json` 的 findings（导出层附加，`Finding` 契约不变）；原「只进 MCP 报文」的范围收窄为「MCP 与 reviews_all 导出」。
+
 **状态**：已接受（2026-12-07）
 **关联**：[ADR-0045](0045-mcp-business-task-tools.md)（MCP 业务 tool 与 `reviewTips[]` 契约）、[ADR-0117](0117-full-repo-mcp-reporting.md)（全仓同形上报）、[ADR-0014](0014-rule-skill-review-pass-after-candidates-phase.md)（规则 Skill 独立会话）、[ADR-0110](0110-skill-candidate-root-cause-merge.md)（skill 候选同根因合并）
 **范围**：只给 MCP 上报的 tip 增加一个可选字段；`Finding` / `reviews_all.json` / stdout / 审计字节 / `reviews_tips_zh.json` 形态不变。

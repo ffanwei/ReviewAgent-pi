@@ -602,6 +602,20 @@ Phase 6 专用预算剩余 20 次；片外文件每文件最多 2 次。只用�
   expect(run.record.baseline.findings.map((finding) => finding.id)).toEqual([candidate.id]);
   expect(run.record.baseline.findings[0]?.rule).toBe("sample-rule");
   expect(baselineRun.record.baseline.findings).toEqual([]);
+
+  // ADR-0145：reviews_all 在 Finding 上附加 skill 归属；baseline / stdout 不变
+  const reviews = JSON.parse(readFileSync(run.reviewsPath, "utf8")) as {
+    findings: Record<string, unknown>[];
+  };
+  expect(reviews.findings[0]).toMatchObject({
+    id: candidate.id,
+    // 显示名取传入路径最后一段（zip 为文件名，ADR-0133 / ADR-0144）
+    ruleSkillName: "rules.zip",
+    ruleId: "sample-rule",
+  });
+  expect(reviews.findings[0]).not.toHaveProperty("skillName");
+  expect(run.record.baseline.findings[0]).not.toHaveProperty("ruleSkillName");
+  expect(run.record.baseline.findings[0]).not.toHaveProperty("ruleId");
 }, 120_000);
 
 test("--rule-skill 目录形态：入参透传装载器，审计标 kind = dir（ADR-0018）", async () => {

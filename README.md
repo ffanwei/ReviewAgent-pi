@@ -326,7 +326,7 @@ review-pi clean --apply --older-than 7d --only-logs   # 只删转录/trace，保
     run.json                   RunRecord：模型、耗时、findings 计数、usage（分片时多 shards[]）
     session-<ts>.json          检视转录（请求 / 工具 / 相位全留痕）
     session-<ts>-skill-<name>-r<N>.json   规则 Skill 会话转录（每个会话一份）
-    reviews_all.json           全部 findings（中文自然语言 + 结构化英文；分片时为合并去重后的一份，ADR-0090）
+    reviews_all.json           全部 findings（中文自然语言 + 结构化英文；分片时为合并去重后的一份，ADR-0090；skill 来源另带可选 skillName / ruleSkillName / ruleId，ADR-0145）
     reviews_tips_zh.json       中文按行分组建议（有意见且生成成功时产）
     shards/attempt-<ts>/sNN/   仅分片：每片主/skill 转录 + 片内 reviews_all.json
   audit/

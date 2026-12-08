@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0144）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0145）。
 
 ## 记录纪律
 
@@ -42,6 +42,7 @@
 | ADR-0014（决策 9 的主候选优先）/ ADR-0110（决策 3 的占键规则） | ADR-0143 | skill 候选预合并改为规则 Skill 优先（多个 skill 按 CLI 顺序第一个胜出） |
 | ADR-0133（单一 `skillName` 承载规则 Skill 来源） | ADR-0144 | `--skill` 改为流程 Skill 车道，执行顺序流程先于规则；MCP 拆 `skillName` / `ruleSkillName`，优先级扩为流程 > 规则 > 主候选 |
 | ADR-0017（决策 6 的 `source` 二值判定） | ADR-0144 | `source` 扩为 `flow-reviewer` / `rule-reviewer` / `common-reviewer` 三值 |
+| ADR-0133（字段只进 MCP 报文）/ ADR-0144（归属只进 MCP） | ADR-0145 | `reviews_all.json` 的 findings 同步附加可选 `skillName` / `ruleSkillName` / `ruleId`（导出层，无 skill 字节不变） |
 
 ## 0037 起的新增决策（不逐条列全，只作导航）
 
@@ -153,6 +154,7 @@
 | [ADR-0142](0142-shard-concurrency-default-4.md) | 分片并发缺省 2 → 4（`limits.split.concurrency`） |
 | [ADR-0143](0143-skill-first-candidate-priority.md) | 规则 Skill 候选优先于通用检视候选（多 skill 按 CLI 顺序第一个胜出） |
 | [ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md) | 流程 Skill / 规则 Skill 分车道；MCP 拆 `skillName` / `ruleSkillName`；tips `source` 增 `flow-reviewer` |
+| [ADR-0145](0145-reviews-all-skill-attribution.md) | `reviews_all.json` 增加可选 skill 归属字段（`skillName` / `ruleSkillName` / `ruleId`） |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 
