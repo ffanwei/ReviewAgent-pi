@@ -41,6 +41,7 @@ describe("computeToolBudgetTotal", () => {
     ["repo 5 files", { base: 8, perFile: 8, minCalls: 16, maxCalls: 40 }, 5, 40],
     ["lite 1 file", { base: 10, perFile: 8, minCalls: 20, maxCalls: 48 }, 1, 20],
     ["lite 6 files", { base: 10, perFile: 8, minCalls: 20, maxCalls: 48 }, 6, 48],
+    ["lite 10 files (ADR-0146)", { base: 10, perFile: 8, minCalls: 20, maxCalls: 80 }, 10, 80],
     ["fullShard 4 files below min", { base: 24, perFile: 8, minCalls: 32, maxCalls: 64 }, 4, 56],
   ])("%s", (_name, profile, files, expected) => {
     expect(computeToolBudgetTotal(profile, files)).toBe(expected);
@@ -57,6 +58,21 @@ describe("ToolBudget 派生量", () => {
     expect(budget.sharedPool).toBe(17);
     expect(budget.perFileCap).toBe(6);
     expect(budget.attemptCap).toBe(64);
+  });
+
+  test("lite 10 文件 / maxCalls 80：floor 2 / cap 6 与 5 文件档一致（ADR-0146）", () => {
+    const budget = new ToolBudget(
+      options({
+        files: Array.from({ length: 10 }, (_, index) => `f${String(index)}.ts`),
+        profile: { base: 10, perFile: 8, minCalls: 20, maxCalls: 80 },
+      }),
+    );
+    expect(budget.total).toBe(80);
+    expect(budget.floorPerFile).toBe(2);
+    expect(budget.reserve).toBe(20);
+    expect(budget.phase6Pool).toBe(16);
+    expect(budget.sharedPool).toBe(44);
+    expect(budget.perFileCap).toBe(6);
   });
 
   test("每文件 floor 内读取不占 sharedPool，floor 之后才占", () => {

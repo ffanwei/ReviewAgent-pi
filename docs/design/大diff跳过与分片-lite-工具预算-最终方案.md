@@ -1,6 +1,7 @@
 # 大 diff 跳过 / 分片 / lite / 工具预算 · 最终方案
 
 > 状态：已确认（2026-12-07，按推荐方案签收）
+> 后续调整（2026-12-08，ADR-0146）：lite 档缺省 `maxFilesPerShardLite=10`、`toolBudget.lite.maxCalls=80`；非 lite 仍 5 文件/片、full 预算不变。本文其余数字为当时方案。
 > 分支：`exp-repo-review`
 > 参考：`docs/design/工具调用预算-每文件保底方案.md`（2026-12-07 更新版）
 > 本文把「大 diff 跳过、按文件数分片、lite 模式、每文件工具保底、1-hop 上下文策略」合并成一套方案。

@@ -1061,13 +1061,14 @@ ${excludeGlobLines}
     // 单个文件本身超过 maxShardChars 时，只保留文件头 + 前缀若干个完整 hunk（尾部
     // 整 hunk 丢弃并留痕，ADR-0070），不再报错。
     // 注意：maxShardChars 应小于 maxDiffChars，否则体积门先报错、分片永不触发。
-    // maxFilesPerShard 与每文件工具保底模型对齐：5 文件时 lite 总预算 48、floor 2、cap 6。
+    // maxFilesPerShard 与每文件工具保底模型对齐：5 文件 full 分片总预算 64；
+    // lite 档 10 文件、总预算 80（floor 2 / cap 6，ADR-0146）。
     // 片数 > maxShardsWarn 只告警；> maxShards 在发请求前整次跳过。
     "split": {
       "enabled": true,                   // 是否启用自动分片；false = 超预算仍单遍跑（旧行为，窗口风险自负）。
       "maxShardChars": 120000,           // 单片字符目标（约 1900–3500 变更行；峰值上下文约 8 万 tokens）。
       "maxFilesPerShard": 5,             // 每片最多去重文件数。
-      "maxFilesPerShardLite": 0,         // lite 阶段档每片最多去重文件数；0 = 跟随 maxFilesPerShard。
+      "maxFilesPerShardLite": 10,        // lite 阶段档每片最多去重文件数；0 = 跟随 maxFilesPerShard。
       "maxShards": 15,                   // 片数硬上限；超过整次跳过。
       "maxShardsWarn": 12,               // 片数告警线；超过只告警，仍继续检视。
       "contextSummaryChars": 8000,       // 每片附带的「其他文件变更摘要」字符上限（不是证据源）。
@@ -1105,7 +1106,7 @@ ${excludeGlobLines}
       "modeFull": "shadow",
       "modeRepo": "enforce",
       "attemptMultiplier": 2,
-      "lite": { "base": 10, "perFile": 8, "minCalls": 20, "maxCalls": 48 },
+      "lite": { "base": 10, "perFile": 8, "minCalls": 20, "maxCalls": 80 },
       "repo": { "base": 8, "perFile": 8, "minCalls": 16, "maxCalls": 40 },
       "fullShard": { "base": 24, "perFile": 8, "minCalls": 32, "maxCalls": 64 },
       "singlePass": { "maxCalls": 100 },

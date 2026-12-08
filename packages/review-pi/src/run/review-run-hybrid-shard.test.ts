@@ -47,3 +47,12 @@ test("maxFilesPerShardLite=0 时跟随 maxFilesPerShard", () => {
     5, 5, 2,
   ]);
 });
+
+test("缺省 maxFilesPerShardLite=10：11 文件 lite 分 10+1（ADR-0146）", () => {
+  expect(DEFAULT_LIMITS.split.maxFilesPerShardLite).toBe(10);
+  expect(
+    planReviewShards(filesDiff(11), DEFAULT_LIMITS.split, undefined, true)?.map(
+      (shard) => shard.files.length,
+    ),
+  ).toEqual([10, 1]);
+});

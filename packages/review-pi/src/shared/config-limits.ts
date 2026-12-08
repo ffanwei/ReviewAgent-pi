@@ -177,8 +177,9 @@ export interface SplitLimits {
   /** 每片最多去重文件数；5 与每文件工具保底模型对齐 */
   readonly maxFilesPerShard: number;
   /**
-   * lite 阶段档的每片最多去重文件数；0 = 跟随 maxFilesPerShard（默认，保持旧行为）。
-   * 仅当整份 MR 判定为 lite 时生效，用于在大 MR 上减少片数、让每片看到更多上下文。
+   * lite 阶段档的每片最多去重文件数；0 = 跟随 maxFilesPerShard。
+   * 缺省 10：lite 档每片看 10 个文件，配合 `toolBudget.lite.maxCalls=80`
+   * 保持每文件 floor 2 / cap 6；仅当整份 MR 判定为 lite 时生效（ADR-0146）。
    */
   readonly maxFilesPerShardLite: number;
   /** 片数上限（成本护栏）：超过直接整次跳过 */
@@ -532,7 +533,7 @@ export const DEFAULT_LIMITS: Limits = {
     enabled: true,
     maxShardChars: 120_000,
     maxFilesPerShard: 5,
-    maxFilesPerShardLite: 0,
+    maxFilesPerShardLite: 10,
     maxShards: 15,
     maxShardsWarn: 12,
     contextSummaryChars: 8_000,
@@ -552,7 +553,7 @@ export const DEFAULT_LIMITS: Limits = {
     modeFull: "shadow",
     modeRepo: "enforce",
     attemptMultiplier: 2,
-    lite: { base: 10, perFile: 8, minCalls: 20, maxCalls: 48 },
+    lite: { base: 10, perFile: 8, minCalls: 20, maxCalls: 80 },
     repo: { base: 8, perFile: 8, minCalls: 16, maxCalls: 40 },
     fullShard: { base: 24, perFile: 8, minCalls: 32, maxCalls: 64 },
     singlePass: { maxCalls: 100 },

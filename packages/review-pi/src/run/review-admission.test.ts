@@ -288,6 +288,7 @@ test("片数超硬上限：too-many-shards，不调模型", async () => {
         enabled: true,
         maxShardChars: 1_000_000,
         maxFilesPerShard: 1,
+        maxFilesPerShardLite: 1,
         maxShards: 30,
         maxShardsWarn: 12,
       },
@@ -340,13 +341,14 @@ test("正常路径：返回 reviewed 与 RunResult", async () => {
   expect(outcome.result.record.caseId).toBe("ADMISSION-1");
 });
 
-test("lite auto：21 文件 → 5 片，每片只跑 Phase 5/6，审计带触发原因", async () => {
+test("lite auto：21 文件 → 3 片（10/10/1），每片只跑 Phase 5/6，审计带触发原因", async () => {
+  const shardFiles = [
+    Array.from({ length: 10 }, (_, index) => `src/f${String(index)}.ts`),
+    Array.from({ length: 10 }, (_, index) => `src/f${String(10 + index)}.ts`),
+    ["src/f20.ts"],
+  ];
   const replies: FakeReply[] = [];
-  for (let shard = 0; shard < 5; shard += 1) {
-    const files =
-      shard < 4
-        ? Array.from({ length: 5 }, (_, index) => `src/f${String(shard * 5 + index)}.ts`)
-        : ["src/f20.ts"];
+  for (const files of shardFiles) {
     replies.push({
       text: JSON.stringify({
         candidates: [],
@@ -385,8 +387,8 @@ test("lite auto：21 文件 → 5 片，每片只跑 Phase 5/6，审计带触发
     throw new Error("expected reviewed");
   }
   const shards = outcome.result.record.shards ?? [];
-  expect(shards).toHaveLength(5);
-  expect(shards.map((shard) => shard.files)).toEqual([5, 5, 5, 5, 1]);
+  expect(shards).toHaveLength(3);
+  expect(shards.map((shard) => shard.files)).toEqual([10, 10, 1]);
   const firstAudit = JSON.parse(
     readFileSync(path.join(runsRoot, "audit", shards[0]?.auditFile as string), "utf8"),
   ) as {
