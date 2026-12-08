@@ -530,7 +530,7 @@ export const DEFAULT_LIMITS: Limits = {
     maxShards: 15,
     maxShardsWarn: 12,
     contextSummaryChars: 8_000,
-    concurrency: 2,
+    concurrency: 4,
     shardEstimateMs: 1_500_000,
   },
   lite: { mode: "auto", minFiles: 20, minChangedLines: 0, maxRounds: 1 },

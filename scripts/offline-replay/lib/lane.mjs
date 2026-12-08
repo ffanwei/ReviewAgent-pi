@@ -51,14 +51,14 @@ export async function createLane({ runDir, label, scenario, server, index }) {
       streamAttempts: 1,
     },
   };
-  if (scenario.split?.maxShardChars !== undefined) {
-    limits.split = {
-      maxShardChars: scenario.split.maxShardChars,
-      ...(scenario.split.concurrency !== undefined
-        ? { concurrency: scenario.split.concurrency }
-        : {}),
-    };
-  }
+  // 分片并发：产品缺省已改为 4；这些 trace 录制于缺省 2 时期。回放固定
+  // 场景覆盖值，否则用 2，保持多片场景的在飞片数与录制期一致。
+  limits.split = {
+    ...(scenario.split?.maxShardChars !== undefined
+      ? { maxShardChars: scenario.split.maxShardChars }
+      : {}),
+    concurrency: scenario.split?.concurrency ?? 2,
+  };
   // 超时覆盖（大 MR 的报文生成单次输出可达 16k tokens）：产品缺省 300s 在慢
   // 网关下仍可能不够；录制期客户端一旦超时中断读取——代理侧照样收全响应并落盘，
   // 得到一条「录制时从未被接受」的 interaction，回放期按成功命中即与原跑分叉。

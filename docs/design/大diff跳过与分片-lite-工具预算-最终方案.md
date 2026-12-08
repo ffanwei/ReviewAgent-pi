@@ -44,7 +44,7 @@
     "maxFilesPerShard": 5,
     "maxShards": 15,             // 硬上限，超过整次跳过
     "maxShardsWarn": 12,         // 只告警
-    "concurrency": 2,
+    "concurrency": 4,
     "shardEstimateMs": 1500000   // 25 分钟
   },
   "timeouts": {
@@ -628,3 +628,4 @@ Phase 1–3 不产生工具调用；Phase 6 不发起新探索。
 - **回归**：`pnpm test:replay` 6/6；全包 141 files / 1595 passed / 1 skipped；根包 12 passed；`pnpm typecheck` 通过。
 - **配置模板清理（2026-12-08）**：删除已废弃的 `reviewer.modelFallback` 与固定值假开关 `limits.lite.maxRounds`；repo 工具预算收敛到唯一入口 `limits.toolBudget.repo`，删除 `limits.repoScan.maxToolCallsPerFile/Group`（旧键装载期给未知键告警，不静默）。统一后 repo 1 文件组 16 次、5 文件组 40 次，与 §8.1 公式一致；`PiAgent.example.jsonc` 与模板同步，模板词条 137 → 133。
 - **准确率优先缺省（2026-12-08）**：`stripModelPrefix=true`、`confidence.min=0.5`、`repoScan.groupConcurrency=5`、`languageRules={mr:true,repo:true}`、`split.maxShards=15`（`maxShardsWarn` 仍 12）。回放 lane 显式钉住旧值（confidence 0.3、languageRules 全关）以保持历史 trace 字节不变。ADR-0141。
+- **分片并发缺省 2 → 4（2026-12-08）**：`limits.split.concurrency` 缺省改为 4，15 片的 50 文件 MR 从 8 波降到 4 波；1–8 区间与按片序聚合语义不变，回放 lane 钉住旧值 2。ADR-0142。

@@ -847,7 +847,7 @@ describe("loadConfig：limits.evidence（F-04 证据接地）", () => {
 });
 
 describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
-  test("缺省值：enabled=true / 120000 / 5 文件 / 15 片 / 12 告警 / 8000 / concurrency=2", () => {
+  test("缺省值：enabled=true / 120000 / 5 文件 / 15 片 / 12 告警 / 8000 / concurrency=4", () => {
     const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
     expect(config.limits.split).toEqual({
       enabled: true,
@@ -856,7 +856,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
       maxShards: 15,
       maxShardsWarn: 12,
       contextSummaryChars: 8_000,
-      concurrency: 2,
+      concurrency: 4,
       shardEstimateMs: 1_500_000,
     });
     expect(warnings.join("\n")).not.toContain("limits.split");

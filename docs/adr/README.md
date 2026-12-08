@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0141）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0142）。
 
 ## 记录纪律
 
@@ -147,6 +147,7 @@
 | [ADR-0139](0139-large-mr-admission-sharding-budget.md) | 大 MR 准入、分片、lite、工具预算与时间预算 |
 | [ADR-0140](0140-generic-review-suppress-rules.md) | 通用检视抑制改为 `rules` 规则列表（severity × category 可分别配置） |
 | [ADR-0141](0141-accuracy-first-defaults.md) | 准确率优先缺省：stripModelPrefix=true / confidence.min=0.5 / groupConcurrency=5 / languageRules 全开 / maxShards=15 |
+| [ADR-0142](0142-shard-concurrency-default-4.md) | 分片并发缺省 2 → 4（`limits.split.concurrency`） |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

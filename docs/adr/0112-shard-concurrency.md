@@ -1,5 +1,8 @@
 # 0112. 分片检视的有界并行（F-03）
 
+**后续修订**（[ADR-0142](0142-shard-concurrency-default-4.md)，2026-12-08）：
+`limits.split.concurrency` 缺省由 2 改为 4；1–8 区间与调度语义不变。
+
 **状态**：已接受（2026-11-22，F-03 实施中）
 **关联**：[ADR-0039](0039-sharded-review-for-large-mrs.md)（大 MR 分片；原文「第一版串行、并行推迟」由本 ADR 局部修订）、[ADR-0048](0048-offline-trace-replay-and-concurrency-ramp.md)（进程级并发阶梯；本文把「每进程严格串行」限定为默认值）、[ADR-0045](0045-mcp-business-task-tools.md)（片级回调）、[ADR-0076](0076-request-timeline-observability.md)（请求时间线）、[ADR-0037](0037-mcp-run-progress-events.md)（进度事件流）
 **范围**：只改分片调度与配置面；不改分片规划、六阶段、七工具、提示词、findings 合并规则、单遍路径。

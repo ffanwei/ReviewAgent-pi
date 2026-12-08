@@ -165,7 +165,7 @@ _Avoid_: 输入校验（过泛）、分片（那是「分片检视」的另一�
 _Avoid_: 截断（预过滤是整块剔除，不是截行）、静默丢弃（无审计即违规）、把 range regex 说成 glob（两种方言并存，接口文案必须写明）
 
 **分片检视（Sharded Review）**:
-过滤后 diff 超过 `limits.split.maxShardChars`（缺省 12 万字符，ADR-0071）**或可派发文件数超过 `maxFilesPerShard`（缺省 5）**时，按 `diff --git` 文件单元**贪心装箱**拆成 N 片（同一路径多块合并、只切文件块、绝不切 hunk；每块恰好出现一次、顺序 = diff 顺序）。每片按片内文件数 / 字符双上限装箱，缺省 2 并发（ADR-0112）；片数 > `maxShardsWarn`（12）告警，> `maxShards`（15）在派发前整次跳过。单片路径（`split.enabled=false` 或未超预算且无截取）与旧实现**逐字节相同**。**单个文件块**超过 `maxShardChars` 时不报错，而是按整 hunk 截取（保留文件头 + 前缀若干个完整 hunk，尾部整 hunk 丢弃；ADR-0070），留痕写审计尾键 `shardTruncation` 并在 stderr 报一行；唯一一片是截取片时也走分片路径。每片的输入 = 本片 diff + 其他文件的路径/增删摘要（不是证据源）；聚合 `runId` = 第 1 片 `runId`。片内六阶段可按整份 MR 的 `dispatchFiles` 走 lite（只跑 Phase 5/6、固定 1 轮）；每片有每文件工具预算与 Phase 6 独立预留；85 分钟停派、110 分钟尽力中止，未到达片按文件空 tips 并记 `not-reached(budget)`。模型 / 工具错误仍走失败路径；时间预算内的部分完成保留已完成片并明确标覆盖缺口（ADR-0139）。
+过滤后 diff 超过 `limits.split.maxShardChars`（缺省 12 万字符，ADR-0071）**或可派发文件数超过 `maxFilesPerShard`（缺省 5）**时，按 `diff --git` 文件单元**贪心装箱**拆成 N 片（同一路径多块合并、只切文件块、绝不切 hunk；每块恰好出现一次、顺序 = diff 顺序）。每片按片内文件数 / 字符双上限装箱，缺省 4 并发（ADR-0112 / ADR-0142）；片数 > `maxShardsWarn`（12）告警，> `maxShards`（15）在派发前整次跳过。单片路径（`split.enabled=false` 或未超预算且无截取）与旧实现**逐字节相同**。**单个文件块**超过 `maxShardChars` 时不报错，而是按整 hunk 截取（保留文件头 + 前缀若干个完整 hunk，尾部整 hunk 丢弃；ADR-0070），留痕写审计尾键 `shardTruncation` 并在 stderr 报一行；唯一一片是截取片时也走分片路径。每片的输入 = 本片 diff + 其他文件的路径/增删摘要（不是证据源）；聚合 `runId` = 第 1 片 `runId`。片内六阶段可按整份 MR 的 `dispatchFiles` 走 lite（只跑 Phase 5/6、固定 1 轮）；每片有每文件工具预算与 Phase 6 独立预留；85 分钟停派、110 分钟尽力中止，未到达片按文件空 tips 并记 `not-reached(budget)`。模型 / 工具错误仍走失败路径；时间预算内的部分完成保留已完成片并明确标覆盖缺口（ADR-0139）。
 _Avoid_: 切 hunk（破坏行号与证据链）、静默截断（截取必须留痕 `shardTruncation`）、把部分完成写成“未发现缺陷”（必须标覆盖缺口）
 
 **代码智能语言（Code Intelligence Languages）**:
