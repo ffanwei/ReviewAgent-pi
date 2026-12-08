@@ -205,17 +205,24 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    M["主候选（Phase 5）"] --> K["同根因键：file + category + line±5 + rule/标题相似度<br/>（主候选只占键、永不被丢弃）"]
+    K["同根因键：file + category + line±5 + rule/标题相似度<br/>（ADR-0143：skill 按 CLI 顺序先占键，主候选重复被合并）"]
     S1["skill A 候选（净化后）"] --> D1{"键已存在？"}
     S2["skill B 候选（净化后）"] --> D2{"键已存在？"}
+    M["主候选（Phase 5，最后并入）"] --> D3{"键已存在？"}
     K --> D1
+    K --> D2
+    K --> D3
     D1 -->|"是"| X1["mergedCount(A)++<br/>丢弃"]
     D1 -->|"否"| Y1["存活：加入候选流 + 占键"]
-    K --> D2
     D2 -->|"是"| X2["mergedCount(B)++<br/>丢弃"]
     D2 -->|"否"| Y2["存活：加入候选流 + 占键"]
+    Y1 --> D2
+    Y2 --> D3
+    D3 -->|"是"| X3["mergedPrimaryCount++<br/>丢弃"]
+    D3 -->|"否"| Y3["存活：加入候选流 + 占键"]
     Y1 --> BR["Phase 6 追加存活候选清单<br/>（无存活 = 不追加，字节 = E）"]
     Y2 --> BR
+    Y3 --> BR
     BR --> G["候选拦截链（每候选只留首个失败阶段）"]
     G --> G1["SCHEMA_INVALID"]
     G1 --> G2["NON_ENGLISH"]
@@ -246,7 +253,8 @@ Every candidate id above must appear in your verdicts array. …
 | 规则 | 行为 |
 |---|---|
 | 去重键 | 同文件 + 同 category + 行号 ±5，且 rule 相同或标题相似度 ≥ 0.5；语义不同不合并 |
-| 主候选优先级 | 主候选先占键，skill 重复项计入该 skill 的 `mergedCount` |
+| 主候选优先级 | 规则 Skill 优先（ADR-0143）：skill 先占键，主候选同根因重复被合并；多个 skill 按 CLI 顺序第一个批次胜出，后出现者计入该 skill 的 `mergedCount` |
+| 候选流顺序 | 存活主候选在前、存活 skill 候选追加在后（与旧版一致；ADR-0143 只改冲突胜负，不改顺序） |
 | 跨 skill 顺序 | 先出现的批次胜出（CLI 顺序）；后出现者计入 `mergedCount` |
 | schema 非法候选 | **不参与去重**（不查键、不占键），交给候选门以 `SCHEMA_INVALID` 留痕 |
 | 账目闭合 | `candidateCount − mergedCount` = 实际并入候选流条数 |

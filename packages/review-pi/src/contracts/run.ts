@@ -205,8 +205,9 @@ export type RuleSkillFailureStage = "parse" | "session";
  * `phaseLog` 不承载 skill 回合——两者并列，各自单纯。
  *
  * - `candidateCount` = 该会话原始产出的候选条数（未去重）；
- * - `mergedCount` = 被去重合并掉的条数（含「与主候选重复」被合并的；账目闭合：
- *   `candidateCount - mergedCount` = 实际并入候选流的条数）；
+ * - `mergedCount` = 该会话被去重合并掉的条数（ADR-0143 起 skill 优先：只含
+ *   「与更早 skill 批次重复」被合并的；与主候选重复时反而是主候选被合并。
+ *   账目闭合：`candidateCount - mergedCount` = 该会话实际并入候选流的条数）；
  * - `ruleIds` = 该会话候选引用的规则 id（首见序、去重）；
  * - `transcriptFile` = 独立转录文件名（run 输出目录内，basename）；
  * - `degradedReason` / `failureStage` = 失败或降级的可诊断留痕。

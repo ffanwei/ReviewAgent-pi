@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0142）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0143）。
 
 ## 记录纪律
 
@@ -39,6 +39,7 @@
 | ADR-0014（决策 9 的 `(file, line, category)` 精确键） | ADR-0110 | skill 候选预合并改为同根因语义判定（±5 行 + rule/标题相似度） |
 | ADR-0039 / ADR-0070 / ADR-0112 的片级策略 | ADR-0139 | 增加两维准入、5 文件/片、lite、结构化探索计划、每文件工具预算与分片时间预算 |
 | ADR-0128（二维数组缺省与「P0/P1 不抑制」边界） | ADR-0140 | `genericReview.suppress` 改为规则列表；缺省改为可测试性全等级 + 可读性 P3 |
+| ADR-0014（决策 9 的主候选优先）/ ADR-0110（决策 3 的占键规则） | ADR-0143 | skill 候选预合并改为规则 Skill 优先（多个 skill 按 CLI 顺序第一个胜出） |
 
 ## 0037 起的新增决策（不逐条列全，只作导航）
 
@@ -148,6 +149,7 @@
 | [ADR-0140](0140-generic-review-suppress-rules.md) | 通用检视抑制改为 `rules` 规则列表（severity × category 可分别配置） |
 | [ADR-0141](0141-accuracy-first-defaults.md) | 准确率优先缺省：stripModelPrefix=true / confidence.min=0.5 / groupConcurrency=5 / languageRules 全开 / maxShards=15 |
 | [ADR-0142](0142-shard-concurrency-default-4.md) | 分片并发缺省 2 → 4（`limits.split.concurrency`） |
+| [ADR-0143](0143-skill-first-candidate-priority.md) | 规则 Skill 候选优先于通用检视候选（多 skill 按 CLI 顺序第一个胜出） |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

@@ -1,5 +1,7 @@
 # 0110. 规则 Skill 候选预合并改为同根因语义判定
 
+**后续修订**（[ADR-0143](0143-skill-first-candidate-priority.md)，2026-12-08）：决策 3 的「主候选永不被丢弃、其同根因键占键」改为 **规则 Skill 优先**——skill 批次按 CLI 顺序先占键，主候选与更晚 skill 的重复被合并；同根因判定条件不变。
+
 **状态**：已接受（2026-11-19，用户决策）
 **关联**：[ADR-0014](0014-rule-skill-review-pass-after-candidates-phase.md)（决策 9：候选门之前跨 skill 合并）、[ADR-0057](0057-summary-covers-only-reported-findings.md)（上报口径）、[ADR-0106](0106-tips-full-projection-with-unreported-log.md)（tips 取消同行去重）
 **范围**：只改 `gate/candidate-merge.ts` 的预合并条件，以及把同根因键抽到 `finding/finding-key.ts` 供候选门复用。主候选、Phase 6 指令、工具面、审计形状不变；`mergedCount` 的数值语义随匹配条件变化。

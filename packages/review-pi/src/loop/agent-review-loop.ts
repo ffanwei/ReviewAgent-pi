@@ -259,7 +259,7 @@ export interface AgentReviewLoopOutcome {
   readonly skillPassLog: readonly RuleSkillPassRecord[];
   /**
    * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
-   * 只含**存活**的 skill 候选；主会话候选与已被主候选同根因合并的 skill
+   * 只含**存活**的 skill 候选；主会话候选与已被 skill 同根因合并的其它 skill
    * 候选都不在表里。无 skill 会话时为空 Map。
    */
   readonly skillByMergeKey: ReadonlyMap<string, string>;
@@ -1068,7 +1068,8 @@ export async function runAgentReviewLoop(
    *
    * 不在候选阶段丢弃——被抑制的 finding 仍进入全量真源 `reviews_all`；
    * 这里只记录命中集合，候选门之后按 id 分出 presentationFindings。
-   * skill 合并时命中的主候选不占同根因键，避免它遮蔽用户规则 Skill 的候选。
+   * skill 合并时被抑制的主候选不参与去重（不进 primaryVisible），因此不会
+   * 遮蔽用户规则 Skill 的候选。
    */
   function collectGenericReviewSuppression(): void {
     const filtered = filterGenericSuggestions(roundCandidates, inputs.genericReview);
@@ -1171,9 +1172,10 @@ export async function runAgentReviewLoop(
       (outcome) => displayNameBySkill.get(outcome.record.skill) ?? outcome.record.skill,
     );
 
-    // 被呈现层抑制的主候选不占同根因键：skill 候选先合并，抑制候选追加到
-    // 末尾。候选门看到 skill 在前，同根因时 skill 胜出；抑制候选若存活，只
-    // 进全量真源、不进 presentationFindings。
+    // 规则 Skill 优先（ADR-0143）：同根因冲突时 skill 候选胜出——批次按 CLI
+    // 顺序先占键，主候选与更晚 skill 的重复被合并；多个 skill 之间第一个批次
+    // 胜出。被呈现层抑制的主候选不参与去重，追加到末尾；它们若存活，只进全量
+    // 真源、不进 presentationFindings。
     const primaryVisible = roundCandidates.filter(
       (candidate) => !suppressedCandidates.has(candidate),
     );
@@ -1183,11 +1185,12 @@ export async function runAgentReviewLoop(
     const merged = mergeSkillCandidates({
       primary: primaryVisible,
       batches: normalizedBatches,
+      priority: "skill",
     });
     roundCandidates = [...merged.candidates, ...primarySuppressed];
     roundSkillBatches = merged.survivingBatches;
-    // 来源表（ADR-0133）：存活 skill 候选按内容键登记显示名。被主候选同根因
-    // 合并掉的 skill 候选不在 survivingBatches 里，因此不会被误标为 skill 产出。
+    // 来源表（ADR-0133）：存活 skill 候选按内容键登记显示名。被更早 skill 批次
+    // 同根因合并掉的候选不在 survivingBatches 里，因此不会被误标为 skill 产出。
     merged.survivingBatches.forEach((batch, index) => {
       const display = batchDisplayNames[index] ?? batch.skill;
       for (const candidate of batch.candidates) {

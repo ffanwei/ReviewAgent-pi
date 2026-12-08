@@ -633,7 +633,7 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   expect(content.indexOf(PHASE_INSTRUCTIONS[5])).toBe(0);
   expect(content).toContain(SKILL_CANDIDATE.id);
 
-  // 执行留痕 + 两批候选都过 gate（主候选在前）
+  // 执行留痕 + 两批候选都过 gate（候选流顺序仍是主候选在前、skill 追加）
   expect(outcome.skillPassLog).toHaveLength(1);
   expect(outcome.skillPassLog[0]).toMatchObject({
     round: 1,
@@ -648,6 +648,61 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   expect(outcome.skillByMergeKey.size).toBe(1);
   expect(outcome.skillByMergeKey.get(findingContentKey(SKILL_CANDIDATE))).toBe("rules.zip");
   expect(outcome.toolCalls).toBe(0);
+});
+
+test("规则 Skill 优先（ADR-0143）：与主候选同根因的重复由 skill 候选代表", async () => {
+  const skill: RuleSkill = {
+    name: "sample-rule",
+    description: "Sample project rule skill",
+    content: "Check every public method for a null guard.",
+    filePath: "C:\\cache\\deadbeef\\sample-rule\\SKILL.md",
+    digest: "deadbeef",
+    source: { kind: "zip", path: ".review-rules/rules.zip" },
+    diagnostics: [],
+  };
+  // 与 VALID_CANDIDATE 同文件 / 同 category / 行号 ±5 / 同标题 → 同根因。
+  const duplicate = {
+    ...SKILL_CANDIDATE,
+    id: "RULE-CHECK@sample-rule@src/main/java/Foo.java:12",
+    line: 12,
+    title: VALID_CANDIDATE.title,
+    rule: VALID_CANDIDATE.rule,
+    evidence: ["src/main/java/Foo.java:12 private void helper()"],
+  };
+
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(duplicate)}]}`, 5),
+    textReply(
+      '{"verdicts":[{"id":"RULE-CHECK@sample-rule@src/main/java/Foo.java:12","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [skill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 主候选被同根因合并，skill 候选进入候选流并成为唯一 finding。
+  expect(outcome.findings.map((finding) => finding.id)).toEqual([duplicate.id]);
+  expect(outcome.skillPassLog[0]).toMatchObject({
+    candidateCount: 1,
+    mergedCount: 0,
+  });
+  expect(outcome.skillByMergeKey.get(findingContentKey(duplicate))).toBe("rules.zip");
 });
 
 test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保留", async () => {

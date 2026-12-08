@@ -231,3 +231,4 @@
 - 2026-12-08：`limits.genericReview.suppress` 改为 `rules` 规则列表（severity × category 可分别配置），缺省改为「可测试性全等级 + 可读性 P3」；旧 `severities`/`categories` 自动折算为一条规则并告警；审计 `genericReview.policy` 改为 `rules`。ADR-0140；全包 141 files / 1596 passed / 1 skipped，根包 12，replay 6/6。
 - 2026-12-08：准确率优先缺省（ADR-0141）——`stripModelPrefix=true`、`confidence.min=0.5`、`repoScan.groupConcurrency=5`、`languageRules={mr:true,repo:true}`、`split.maxShards=15`；`config init` 模板 / `PiAgent.example.jsonc` 同步，回放 lane 钉住旧值；全包 141 files / 1596 passed / 1 skipped，根包 12，replay 6/6。
 - 2026-12-08：`limits.split.concurrency` 缺省 2 → 4（ADR-0142）；15 片 50 文件 MR 从 8 波降到 4 波；回放 lane 钉住旧值 2；模板 / `PiAgent.example.jsonc` 同步。
+- 2026-12-08：规则 Skill 候选优先（ADR-0143）——`mergeSkillCandidates` 新增 `priority: "primary" | "skill"`，规则 Skill 归并调用传 `skill`：同根因冲突时 skill 候选胜出、多个 skill 按 CLI 顺序第一个批次胜出、主候选重复被合并（`mergedPrimaryCount`）；Phase 5 六镜头扫描仍主优先；候选流顺序不变（主候选在前、skill 追加），冻结 trace 无需重录；全包 141 files / 1603 passed / 1 skipped，根包 12，replay 6/6。
