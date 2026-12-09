@@ -7,6 +7,11 @@
 lite 档新增 `limits.split.maxFilesPerShardLite`，缺省 10；`toolBudget.lite.maxCalls`
 缺省 48 → 80，使 10 文件 lite 片保持 floor 2 / per-file cap 6。非 lite 仍 5 文件/片。
 
+**后续修订**（[ADR-0149](0149-mr-hard-deadline-true-cancel-and-job-timeout-reason.md)，2026-12-09）：
+决策 6 的「尽力中止」升级为真取消——`mrHardMs − mrWrapUpMs` 的 deadline 通过
+`AbortSignal` 传到 Agent / one-shot；单遍路径也套用同一个总截止。已完成的片仍按
+partial 保留。
+
 **状态**：已接受（2026-12-07）
 **关联**：[ADR-0039](0039-sharded-review-for-large-mrs.md)（分片检视）、[ADR-0070](0070-shard-truncation.md)（整 hunk 截取）、[ADR-0112](0112-shard-concurrency.md)（分片并发）、[ADR-0121](0121-repo-review-large-file-solo-and-80k-120k.md)（5 文件 / 80k / 120k）、[ADR-0126](0126-repo-review-retry-budget.md)（组级时间预算）
 **跨仓**：本 ADR 为本仓 pi 线序列 0139；DSH 兄弟仓决策须引用全限定语「DSH 线 ADR-XXXX」。

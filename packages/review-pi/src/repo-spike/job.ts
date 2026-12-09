@@ -30,6 +30,8 @@ export interface RepoJobGroup {
   /** 组账本摘要（resume 时恢复；含一次性调用与失败 attempt） */
   usageLedger?: UsageLedgerSummary | undefined;
   error?: string | undefined;
+  /** 结构化失败原因（ADR-0149）：当前只有硬时限 `timeout`；普通错误仍看 error */
+  failureReason?: "timeout" | undefined;
   skipReason?: string | undefined;
 }
 

@@ -33,6 +33,11 @@ export interface TimeoutLimits {
   readonly probeHealthMs: number;
   readonly probeModelMs: number;
   readonly reviewTurnMs: number;
+  /**
+   * 流级空闲超时（毫秒）：响应头到达后，SSE 连续这么久没有新字节
+   * 即 abort 并按流失败重放；0 = 关闭（ADR-0148）。
+   */
+  readonly reviewTurnIdleMs: number;
   readonly oneShotMs: number;
   /** MR 整体硬截止（毫秒） */
   readonly mrHardMs: number;
@@ -390,6 +395,12 @@ export interface RepoScanLimits {
   readonly groupAttempts: number;
   /** 单组墙钟预算（毫秒；0 = 不限）：超预算后不再做组级重试，直接记 failed */
   readonly groupTimeBudgetMs: number;
+  /**
+   * 单组硬时限（毫秒；缺省 2,400,000 = 40 分钟；0 = 不限）：按组累计（含重试），
+   * 到点中止在飞 Agent 流并记 failed，不重试；其他组照常继续，job 记 partial
+   * （ADR-0148）。
+   */
+  readonly groupMaxMs: number;
   readonly includeTests: boolean;
   /**
    * git 仓库是否只枚举已跟踪文件（缺省 true）。false = 同时纳入未被 ignore 的
@@ -494,6 +505,7 @@ export const DEFAULT_LIMITS: Limits = {
     probeHealthMs: 15_000,
     probeModelMs: 120_000,
     reviewTurnMs: 180_000,
+    reviewTurnIdleMs: 180_000,
     oneShotMs: 300_000,
     mrHardMs: 7_200_000,
     mrWrapUpMs: 600_000,
@@ -612,6 +624,7 @@ export const DEFAULT_LIMITS: Limits = {
     maxTotalTokens: 0,
     groupAttempts: 3,
     groupTimeBudgetMs: 600_000,
+    groupMaxMs: 2_400_000,
     includeTests: false,
     trackedOnly: true,
     historyTips: {
@@ -619,7 +632,7 @@ export const DEFAULT_LIMITS: Limits = {
       semanticVerdict: { enabled: true },
     },
     includeRegex: [],
-    excludeRegex: [],
+    excludeRegex: ["^\\."],
   },
   languageRules: { mr: true, repo: true },
 };
@@ -635,6 +648,7 @@ const TIMEOUT_KEYS = [
   "probeHealthMs",
   "probeModelMs",
   "reviewTurnMs",
+  "reviewTurnIdleMs",
   "oneShotMs",
   "mrHardMs",
   "mrWrapUpMs",
@@ -716,6 +730,7 @@ const REPO_SCAN_KEYS = [
   "maxTotalTokens",
   "groupAttempts",
   "groupTimeBudgetMs",
+  "groupMaxMs",
   "includeTests",
   "trackedOnly",
   "historyTips",
@@ -764,6 +779,13 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     probeHealthMs: intOr(timeoutsObj.probeHealthMs, "limits.timeouts.probeHealthMs", 1_000, 120_000, DEFAULT_LIMITS.timeouts.probeHealthMs),
     probeModelMs: intOr(timeoutsObj.probeModelMs, "limits.timeouts.probeModelMs", 10_000, 600_000, DEFAULT_LIMITS.timeouts.probeModelMs),
     reviewTurnMs: intOr(timeoutsObj.reviewTurnMs, "limits.timeouts.reviewTurnMs", 1_000, 3_600_000, DEFAULT_LIMITS.timeouts.reviewTurnMs),
+    reviewTurnIdleMs: intOr(
+      timeoutsObj.reviewTurnIdleMs,
+      "limits.timeouts.reviewTurnIdleMs",
+      0,
+      3_600_000,
+      DEFAULT_LIMITS.timeouts.reviewTurnIdleMs,
+    ),
     oneShotMs: intOr(timeoutsObj.oneShotMs, "limits.timeouts.oneShotMs", 1_000, 3_600_000, DEFAULT_LIMITS.timeouts.oneShotMs),
     mrHardMs: intOr(timeoutsObj.mrHardMs, "limits.timeouts.mrHardMs", 1_000, 86_400_000, DEFAULT_LIMITS.timeouts.mrHardMs),
     mrWrapUpMs: intOr(timeoutsObj.mrWrapUpMs, "limits.timeouts.mrWrapUpMs", 1_000, 3_600_000, DEFAULT_LIMITS.timeouts.mrWrapUpMs),
@@ -1324,6 +1346,13 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       0,
       86_400_000,
       DEFAULT_LIMITS.repoScan.groupTimeBudgetMs,
+    ),
+    groupMaxMs: intOr(
+      repoScanObj.groupMaxMs,
+      "limits.repoScan.groupMaxMs",
+      0,
+      86_400_000,
+      DEFAULT_LIMITS.repoScan.groupMaxMs,
     ),
     includeTests: boolOr(
       repoScanObj.includeTests,

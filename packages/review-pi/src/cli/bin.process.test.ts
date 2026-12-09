@@ -332,6 +332,8 @@ interface RunBinOptions {
   readonly streamAttempts?: number;
   /** `mcp.report.task`（ADR-0045 业务 tool 开关；缺省 true——只在给了 mcpServerUrl 时写） */
   readonly mcpTask?: boolean;
+  /** `mcp.report.legacySkillNameOnly`（ADR-0151；缺省 true——只在给了 mcpServerUrl 时写） */
+  readonly mcpLegacySkillNameOnly?: boolean;
   /** `limits.boundary.maxDiffChars`（触发 diff 体积门；配置下限 1000） */
   readonly boundaryMaxDiffChars?: number;
   /** 直接指定配置文件全文（覆盖默认最小配置） */
@@ -404,6 +406,9 @@ function minimalConfigText(options: RunBinOptions): string {
                 server: "stub",
                 ...(options.mcpEventTool !== undefined ? { tool: options.mcpEventTool } : {}),
                 ...(options.mcpTask !== undefined ? { task: options.mcpTask } : {}),
+                ...(options.mcpLegacySkillNameOnly !== undefined
+                  ? { legacySkillNameOnly: options.mcpLegacySkillNameOnly }
+                  : {}),
               },
             },
           }
@@ -2955,7 +2960,11 @@ test(
           skillDir,
           "--strict-rule-skill",
         ],
-        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url },
+        {
+          ...stubEnv(stub.baseUrl),
+          mcpServerUrl: mcp.url,
+          mcpLegacySkillNameOnly: false,
+        },
       );
 
       expect(run.status).toBe(0);
@@ -2978,6 +2987,60 @@ test(
       )) {
         expect(call.args.reviewTips).toEqual([]);
       }
+      expectNoKeyLeak([
+        { label: "stdout", text: run.stdout },
+        { label: "stderr", text: run.stderr },
+      ]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0151：默认 legacySkillNameOnly=true，规则 Skill 只发 skillName（规则名回填）",
+  async () => {
+    const stub = await startLoopbackStub([
+      ...skillFindingCorpusForReport(),
+      { text: "summary", usage: ZERO_USAGE_REPLY },
+    ]);
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const skillDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          writeMr(goldenFixture("vul4j-1.diff")),
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--rule-skill",
+          skillDir,
+          "--strict-rule-skill",
+        ],
+        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url },
+      );
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const readme = business.find(
+        (call) => call.name === "mrReviewResult" && call.args.filePath === "README.md",
+      );
+      expect(readme).toBeDefined();
+      const tips = readme?.args.reviewTips as
+        | { readonly skillName?: string; readonly ruleSkillName?: string; readonly ruleId?: string }[]
+        | undefined;
+      expect(tips).toHaveLength(1);
+      expect(tips?.[0]?.skillName).toBe("general-code-review");
+      expect(tips?.[0]).not.toHaveProperty("ruleSkillName");
+      expect(tips?.[0]?.ruleId).toBe("sample-rule");
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },

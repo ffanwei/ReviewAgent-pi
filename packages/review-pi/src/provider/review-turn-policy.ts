@@ -16,6 +16,7 @@ export interface ReviewTurnStreamOptions {
   readonly maxRetries: number;
   readonly maxRetryDelayMs: number;
   readonly timeoutMs: number;
+  readonly idleTimeoutMs: number;
   readonly replay: StreamReplayPolicy;
 }
 
@@ -27,6 +28,7 @@ export function reviewTurnStreamOptions(
     maxRetries: Math.max(0, policy.maxAttempts - 1),
     maxRetryDelayMs: policy.maxRetryAfterMs,
     timeoutMs: runtime.limits.timeouts.reviewTurnMs,
+    idleTimeoutMs: runtime.limits.timeouts.reviewTurnIdleMs,
     replay: {
       attempts: runtime.limits.retry.streamAttempts,
       budgetMs: runtime.limits.retry.streamReplayBudgetMs,

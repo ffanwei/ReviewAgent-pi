@@ -2,6 +2,7 @@
 
 **状态**：已接受（2026-12-08，用户决策）
 **后续修订**：[ADR-0145](0145-reviews-all-skill-attribution.md)（2026-12-08）——归属键 `skillName` / `ruleSkillName`（与 `ruleId`）同步写入 `reviews_all.json` 的 findings（导出层附加，`Finding` / baseline / stdout 不变）。
+**后续修订**：[ADR-0151](0151-mcp-legacy-single-skill-name-switch.md)（2026-12-09，临时）——生产 MCP server 尚未支持 `ruleSkillName`，`mcp.report.legacySkillNameOnly` 缺省 true 时只发 `skillName`（规则名回填）；server 支持后删除该开关并恢复本文双字段。
 **关联**：[ADR-0014](0014-rule-skill-review-pass-after-candidates-phase.md)（skill 独立会话与候选合并）、[ADR-0034](0034-rule-skill-multi-input-and-name-removal.md)（一个包 = 一个 skill）、[ADR-0133](0133-mcp-tip-skill-name.md)（MCP tips 的 `skillName`；本文改其语义并新增字段）、[ADR-0143](0143-skill-first-candidate-priority.md)（规则 Skill 优先于通用候选；本文扩为流程 > 规则 > 主候选）
 **范围**：CLI 旗标语义、skill 装载/执行顺序、候选归并优先级、MCP 上报字段与审计留痕。改为两类 skill 共用同一包格式、同一会话机制与同一候选协议；不改变六阶段主流程、工具面与 Phase 6 裁定形态。
 

@@ -136,6 +136,8 @@ export interface ReviewPassInput {
   /** 本遍审计目录（<auditDir>/<runId>.json） */
   readonly auditDir: string;
   readonly startedAt: Date;
+  /** 外部取消信号（ADR-0148 / ADR-0149）：触发后中止主 / Skill 回合与 one-shot；缺省不取消。 */
+  readonly abortSignal?: AbortSignal;
   /** 边界护栏决策（分片时为全量 diff 的度量结果） */
   readonly boundary: MrBoundaryDecision;
   /** 输入预过滤留痕：只在单遍 / 聚合审计写一次（ADR-0039 验收 9） */
@@ -619,6 +621,7 @@ async function executeReviewPass(
     modelId: input.modelId,
     fetch: input.fetch,
     includeLedgerAudit: true,
+    ...(input.abortSignal !== undefined ? { abortSignal: input.abortSignal } : {}),
     usageScope,
     onProgress: input.emit,
     ...(input.shard !== undefined ? { shard: input.shard } : {}),
@@ -640,6 +643,7 @@ async function executeReviewPass(
       timeoutMs: input.runtime.limits.timeouts.oneShotMs,
       retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
       usageScope,
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
       ...(candidateRepairExtras !== undefined ? { wireExtras: candidateRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     }),
@@ -651,6 +655,7 @@ async function executeReviewPass(
       timeoutMs: input.runtime.limits.timeouts.oneShotMs,
       retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
       usageScope,
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
       ...(tipsFormatRepairExtras !== undefined ? { wireExtras: tipsFormatRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     }),
@@ -692,6 +697,7 @@ async function executeReviewPass(
             timeoutMs: input.runtime.limits.timeouts.oneShotMs,
             retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
             usageScope,
+            ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
             ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
           },
         })

@@ -501,3 +501,30 @@ test("extras 与 response_format 同时被拒：先摘 extras，再降级格式"
   expect(bodies.at(-1)).not.toHaveProperty("chat_template_kwargs");
   expect(bodies.at(-1)).not.toHaveProperty("response_format");
 });
+
+test("外部 signal 取消：在飞请求立即失败且不重试（ADR-0149）", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const fetch: FetchFunction = async (_input, init) => {
+    calls += 1;
+    return new Promise<Response>((_, reject) => {
+      const signal = init?.signal;
+      const onAbort = (): void => reject(new Error("aborted by deadline"));
+      if (signal?.aborted === true) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+  const pending = completeOneShot({
+    ...BASE_INPUT,
+    fetch,
+    signal: controller.signal,
+  });
+  setTimeout(() => controller.abort(new Error("group hard timeout")), 10);
+  const result = await pending;
+  expect(result.ok).toBe(false);
+  expect(result.ok ? "" : result.reason).toContain("request aborted");
+  expect(calls).toBe(1);
+});

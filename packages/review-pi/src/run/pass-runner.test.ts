@@ -501,3 +501,33 @@ test("runPasses 时间预算：在飞片到中止时刻返回 aborted，结果�
     vi.useRealTimers();
   }
 });
+
+test("runPasses 外部取消：在飞分片按 aborted 跳过，不升级为整次失败（ADR-0149）", async () => {
+  const controller = new AbortController();
+  const skipped: Array<{ index: number; reason: string }> = [];
+  const pending = runPasses(
+    context({ abortSignal: controller.signal }),
+    [{ kind: "shard", shard: { ...SHARD, index: 1 }, total: 1 }],
+    {
+      now: () => Date.now(),
+      onSkipped: (descriptor, reason) => {
+        if (descriptor.kind === "shard") {
+          skipped.push({ index: descriptor.shard.index, reason });
+        }
+      },
+      runPass: (input) =>
+        new Promise<ReviewPassResult>((_, reject) => {
+          const onAbort = (): void => reject(new Error("aborted by deadline"));
+          if (input.abortSignal?.aborted === true) {
+            onAbort();
+            return;
+          }
+          input.abortSignal?.addEventListener("abort", onAbort, { once: true });
+        }),
+    },
+  );
+  setTimeout(() => controller.abort(new Error("MR hard deadline")), 10);
+  const executed = await pending;
+  expect(executed).toEqual([]);
+  expect(skipped).toEqual([{ index: 1, reason: "aborted" }]);
+});

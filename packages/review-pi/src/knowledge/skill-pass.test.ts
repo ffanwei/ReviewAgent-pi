@@ -8,7 +8,7 @@ import { reviewToolSchemas } from "../tools/registry.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
 import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import type { RuleSkill } from "./rule-skill.js";
-import { runSkillPass, SKILL_PRIORITY_SUFFIX } from "./skill-pass.js";
+import { runSkillPass, settleWithinGrace, SKILL_PRIORITY_SUFFIX } from "./skill-pass.js";
 
 // 单个 skill 检视会话（ADR-0014 决策 3/4/6/11）：
 // - 独立 Agent，种子 = 主会话 Phase 5 末 messages 快照；
@@ -335,4 +335,14 @@ test("候选文本里的 pack 根被净化成 <rule-skill>（含正斜杠写法�
     .map((block) => block.text ?? "")
     .join("");
   expect(replyText).toContain(PACK_ROOT.replaceAll("\\", "\\\\"));
+});
+
+test("settleWithinGrace：永不 settle 的会话在宽限后返回，rejection 不泄漏（ADR-0150）", async () => {
+  const startedAt = Date.now();
+  await settleWithinGrace(new Promise<never>(() => undefined), 20);
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+  await expect(
+    settleWithinGrace(Promise.reject(new Error("late failure")), 100),
+  ).resolves.toBeUndefined();
 });

@@ -10,6 +10,7 @@ function runtime(
   overrides: {
     readonly retry?: Partial<typeof DEFAULT_LIMITS.retry>;
     readonly reviewTurnMs?: number;
+    readonly reviewTurnIdleMs?: number;
   } = {},
 ) {
   return {
@@ -20,16 +21,19 @@ function runtime(
       timeouts: {
         ...DEFAULT_LIMITS.timeouts,
         reviewTurnMs: overrides.reviewTurnMs ?? DEFAULT_LIMITS.timeouts.reviewTurnMs,
+        reviewTurnIdleMs:
+          overrides.reviewTurnIdleMs ?? DEFAULT_LIMITS.timeouts.reviewTurnIdleMs,
       },
     },
   };
 }
 
-test("缺省映射：总尝试次数 -1、Retry-After 上限、reviewTurnMs、replay 四字段", () => {
+test("缺省映射：总尝试次数 -1、Retry-After 上限、reviewTurnMs、idle、replay 四字段", () => {
   expect(reviewTurnStreamOptions(runtime())).toEqual({
     maxRetries: DEFAULT_LIMITS.retry.reviewTurnAttempts - 1,
     maxRetryDelayMs: DEFAULT_LIMITS.retry.maxRetryAfterMs,
     timeoutMs: DEFAULT_LIMITS.timeouts.reviewTurnMs,
+    idleTimeoutMs: DEFAULT_LIMITS.timeouts.reviewTurnIdleMs,
     replay: {
       attempts: DEFAULT_LIMITS.retry.streamAttempts,
       budgetMs: DEFAULT_LIMITS.retry.streamReplayBudgetMs,
@@ -59,6 +63,7 @@ test("覆盖值逐字段透传", () => {
         maxDelayMs: 22,
       },
       reviewTurnMs: 42,
+      reviewTurnIdleMs: 24,
     }),
   );
 
@@ -66,6 +71,7 @@ test("覆盖值逐字段透传", () => {
     maxRetries: 4,
     maxRetryDelayMs: 1_234,
     timeoutMs: 42,
+    idleTimeoutMs: 24,
     replay: {
       attempts: 7,
       budgetMs: 999,

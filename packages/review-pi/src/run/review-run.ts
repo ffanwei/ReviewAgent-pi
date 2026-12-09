@@ -145,6 +145,17 @@ export interface ReviewRunInput {
   readonly startedAt?: Date;
   /** 时钟注入（R-31 时间预算测试；缺省 `Date.now`） */
   readonly now?: () => number;
+  /**
+   * 外部取消信号（ADR-0148 / ADR-0149）：触发后所有在飞 Agent 回合
+   * （主会话 + Skill 会话）与 one-shot 调用都会停下。
+   * 缺省 = 不取消（CLI / MR 行为不变）。
+   */
+  readonly abortSignal?: AbortSignal;
+  /**
+   * 测试 / 嵌入形状：MR deadline abort 后等待在飞 run 落定的宽限（毫秒）。
+   * CLI 不传，缺省 5,000；repo 组不套用。
+   */
+  readonly deadlineAbortGraceMs?: number;
   /** 规则 Skill 显式 zip 路径（--rule-skill-zip；单数兼容入口） */
   readonly ruleSkillZip?: string;
   /** 规则 Skill 显式 zip 列表（--rule-skill-zip 可重复；顺序 = 执行顺序） */
@@ -551,6 +562,130 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   };
 }
 
+interface RunDeadline {
+  readonly signal?: AbortSignal;
+  /** MR 硬截止时刻（epoch ms）：只有真实 MR deadline 才有 */
+  readonly hardDeadlineAt?: number;
+  readonly budgetMs?: number;
+  dispose(): void;
+}
+
+/** MR deadline abort 后等待单遍落定的缺省宽限（ADR-0150）。 */
+const DEFAULT_DEADLINE_ABORT_GRACE_MS = 5_000;
+
+class MrHardDeadlineError extends Error {
+  constructor(budgetMs: number) {
+    super(`MR hard deadline exceeded after ${String(budgetMs)}ms (mrHardMs - mrWrapUpMs)`);
+    this.name = "MrHardDeadlineError";
+  }
+}
+
+/**
+ * MR 总硬截止（ADR-0149）：`mrHardMs - mrWrapUpMs` 后 abort。
+ *
+ * - repo 模式不套用（组级 `groupMaxMs` 才是全仓的墙）；
+ * - 注入 `now` 的确定性测试沿用 `runPasses` 的预算时钟，不在这里再起真实
+ *   定时器（否则固定的 `startedAt` 会让测试一启动就超时）；
+ * - 定时器 unref，run 正常结束在 `finally` 清掉。
+ */
+function createMrDeadline(
+  input: ReviewRunInput,
+  runtime: ReviewRuntime,
+  startedAt: Date,
+): RunDeadline {
+  if (input.reviewMode === "repo" || input.now !== undefined) {
+    return {
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
+      dispose: () => undefined,
+    };
+  }
+  const budgetMs = Math.max(
+    0,
+    runtime.limits.timeouts.mrHardMs - runtime.limits.timeouts.mrWrapUpMs,
+  );
+  if (budgetMs <= 0) {
+    return {
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
+      dispose: () => undefined,
+    };
+  }
+  const controller = new AbortController();
+  // 与分片路径的 `abortAt` 同源（startedAt + mrHardMs − mrWrapUpMs），
+  // 让取消和“停止派发”落在同一时刻；prepare 已消耗的时间也扣掉。
+  const remainingMs = Math.max(0, startedAt.getTime() + budgetMs - Date.now());
+  const timer =
+    remainingMs <= 0
+      ? undefined
+      : setTimeout(() => {
+          controller.abort(new MrHardDeadlineError(budgetMs));
+        }, remainingMs);
+  (timer as { unref?: () => void } | undefined)?.unref?.();
+  if (remainingMs <= 0) {
+    controller.abort(new MrHardDeadlineError(budgetMs));
+  }
+  const signal =
+    input.abortSignal !== undefined
+      ? AbortSignal.any([input.abortSignal, controller.signal])
+      : controller.signal;
+  return {
+    signal,
+    hardDeadlineAt: startedAt.getTime() + budgetMs,
+    budgetMs,
+    dispose: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+/**
+ * 单遍外层 race（ADR-0150）：deadline 到点后最多等 `graceMs`；底层仍不落定
+ * 就按硬截止失败返回。底层 promise 的 rejection 由 `waited` 吞掉，避免
+ * race 胜出后产生 unhandled rejection。
+ */
+async function executeSinglePassWithDeadline(
+  context: ReviewRunContext,
+  diff: string,
+  deadline: RunDeadline,
+  graceMs: number,
+): Promise<ReviewOutcome> {
+  const pass = executeSinglePass(context, diff);
+  if (deadline.hardDeadlineAt === undefined) {
+    return pass;
+  }
+  const hardDeadlineAt = deadline.hardDeadlineAt;
+  const budgetMs = deadline.budgetMs ?? 0;
+  const waited = pass.then(
+    (value) => ({ kind: "pass" as const, value }),
+    (error: unknown) => ({ kind: "error" as const, error }),
+  );
+  const remainingMs = Math.max(0, hardDeadlineAt + graceMs - Date.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "timeout" }), remainingMs);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  try {
+    const raced = await Promise.race([waited, timeout]);
+    if (raced.kind === "timeout") {
+      throw new MrHardDeadlineError(budgetMs);
+    }
+    if (raced.kind === "error") {
+      throw raced.error;
+    }
+    // deadline 之后才返回的“成功”不算成功：硬截止已经生效。
+    if (Date.now() >= hardDeadlineAt) {
+      throw new MrHardDeadlineError(budgetMs);
+    }
+    return raced.value;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /** 执行已准入的 run：`run.start` / `run.end` 只在这里发 */
 async function executeReview(
   input: ReviewRunInput,
@@ -569,6 +704,10 @@ async function executeReview(
     shards,
     shardTotal,
   } = prepared;
+  // MR 总硬截止（ADR-0149）：单遍与分片共用。分片路径的 `runPasses` 还会在
+  // 同一时刻停止派发；这里额外把 signal 传到 Agent / one-shot，确保在飞请求
+  // 真正停下，而不是只丢弃 Promise。repo 模式由组级 `groupMaxMs` 管，不套用。
+  const deadline = createMrDeadline(input, runtime, startedAt);
   emit({
     kind: "run",
     state: "start",
@@ -596,10 +735,16 @@ async function executeReview(
       ...(lite ? { lite: true } : {}),
       ...(liteTrigger !== undefined ? { liteTrigger } : {}),
       repoSnapshotSide,
+      ...(deadline.signal !== undefined ? { abortSignal: deadline.signal } : {}),
     });
     const outcome =
       shards === null
-        ? await executeSinglePass(context, diff)
+        ? await executeSinglePassWithDeadline(
+            context,
+            diff,
+            deadline,
+            input.deadlineAbortGraceMs ?? DEFAULT_DEADLINE_ABORT_GRACE_MS,
+          )
         : await executeShardedPasses(context, shards, input.now);
     emit({
       kind: "run",
@@ -642,6 +787,8 @@ async function executeReview(
       durationMs: Math.max(0, Date.now() - startedAt.getTime()),
     });
     throw error;
+  } finally {
+    deadline.dispose();
   }
 }
 

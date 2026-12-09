@@ -778,3 +778,37 @@ test("A：持续溢出最多重试两次后失败（ADR-0102）", async () => {
   expect(message.stopReason).toBe("error");
   expect(calls).toBe(3); // 首次 + 两次降预算重试
 });
+
+test("stream idle：200 后 body 静默 → idle 超时并报错（ADR-0148）", async () => {
+  let calls = 0;
+  const fetch: FetchFunction = async () => {
+    calls += 1;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start() {
+          // 永不 enqueue / close：模拟网关返回 200 后 SSE 一个字节都不发。
+        },
+      }),
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  const streamFn = reviewStreamFn({
+    apiKey: API_KEY,
+    fetch,
+    idleTimeoutMs: 25,
+  });
+  const stream = await streamFn(
+    reviewModelOf(undefined, "https://gw.example.com/v1"),
+    BASE_CONTEXT,
+    {},
+  );
+  const message = await Promise.race([
+    stream.result(),
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error("test timeout: stream did not settle")), 2_000);
+    }),
+  ]);
+  expect(calls).toBe(1);
+  expect(message.stopReason).toBe("error");
+  expect(message.errorMessage ?? "").toContain("stream idle timeout");
+});

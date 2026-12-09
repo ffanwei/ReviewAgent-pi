@@ -494,3 +494,76 @@ test("R-31 零片完成：整次转 budget-exhausted 跳过，不产生虚假结
     expect(outcome.skip.totalShards).toBe(2);
   }
 });
+
+test("MR 单遍硬截止：到点 abort 在飞请求并以硬截止错误收尾（ADR-0149）", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
+      timeouts: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
+        mrHardMs: 200,
+        mrWrapUpMs: 100,
+      },
+    },
+  };
+  let sawAbort = false;
+  const hangingFetch: ReviewRunInput["fetch"] = async (_input, init) => {
+    return new Promise<Response>((_, reject) => {
+      const signal = init?.signal;
+      const onAbort = (): void => {
+        sawAbort = true;
+        reject(new Error("request aborted by MR hard deadline"));
+      };
+      if (signal?.aborted === true) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+
+  const outcome = runReviewOutcome(
+    baseInput({ runtime, fetch: hangingFetch }),
+  );
+  await expect(
+    Promise.race([
+      outcome,
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("test timeout: no hard deadline")), 2_000);
+      }),
+    ]),
+  ).rejects.toThrow(/MR hard deadline exceeded/);
+  expect(sawAbort).toBe(true);
+});
+
+test("MR 单遍外层 race：底层不响应 abort 也在宽限后失败（ADR-0150）", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
+      timeouts: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
+        mrHardMs: 200,
+        mrWrapUpMs: 100,
+      },
+    },
+  };
+  const startedAt = Date.now();
+  // 刻意忽略 abort：模拟 provider / 内核不响应取消的病态形态。
+  const neverSettles: ReviewRunInput["fetch"] = async () =>
+    new Promise<Response>(() => undefined);
+
+  await expect(
+    runReviewOutcome(
+      baseInput({
+        runtime,
+        fetch: neverSettles,
+        deadlineAbortGraceMs: 50,
+      }),
+    ),
+  ).rejects.toThrow(/MR hard deadline exceeded/);
+  expect(Date.now() - startedAt).toBeLessThan(2_000);
+});

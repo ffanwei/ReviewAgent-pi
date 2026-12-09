@@ -253,6 +253,9 @@ describe("loadConfig：失败策略", () => {
     expect(defaults.limits.repoScan.trackedOnly).toBe(true);
     expect(defaults.limits.repoScan.groupAttempts).toBe(3);
     expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(600_000);
+    expect(defaults.limits.repoScan.groupMaxMs).toBe(2_400_000);
+    // ADR-0147：缺省跳过仓库根级隐藏路径（.github/**、.vscode/** 等）
+    expect(defaults.limits.repoScan.excludeRegex).toEqual(["^\\."]);
 
     const tuned = loadConfig({
       configPath: writeConfig(
@@ -710,14 +713,16 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/must contain only PENDING, ACCEPTED, REJECTED/);
   });
 
-  test("limits.timeouts 新增 reviewTurnMs / oneShotMs 可配且进 digest", () => {    const { config } = loadConfig({
+  test("limits.timeouts 新增 reviewTurnMs / reviewTurnIdleMs / oneShotMs 可配且进 digest", () => {    const { config } = loadConfig({
       configPath: writeConfig(
-        minimalConfig(`,"limits":{"timeouts":{"reviewTurnMs":120000,"oneShotMs":45000}}`),
+        minimalConfig(`,"limits":{"timeouts":{"reviewTurnMs":120000,"reviewTurnIdleMs":90000,"oneShotMs":45000}}`),
       ),
     });
     expect(config.limits.timeouts.reviewTurnMs).toBe(120_000);
+    expect(config.limits.timeouts.reviewTurnIdleMs).toBe(90_000);
     expect(config.limits.timeouts.oneShotMs).toBe(45_000);
     expect(config.overridden).toContain("limits.timeouts.reviewTurnMs");
+    expect(config.overridden).toContain("limits.timeouts.reviewTurnIdleMs");
     expect(config.overridden).toContain("limits.timeouts.oneShotMs");
     expect(() =>
       loadConfig({
@@ -1327,6 +1332,7 @@ describe("mcp 配置块（ADR-0037）", () => {
       server: "ops",
       tool: "report_events",
       task: true,
+      legacySkillNameOnly: true,
       include: ["run.start", "run.end", "phase", "request.end"],
       batch: { maxEvents: 50, maxDelayMs: 2_000 },
       queue: { maxEvents: 1_000 },
@@ -1344,6 +1350,7 @@ describe("mcp 配置块（ADR-0037）", () => {
     expect(snapshot.secret["mcp.servers.ops.headers"]).toBe("set");
     expect(snapshot.values["mcp.report.tool"]).toBe("report_events");
     expect(snapshot.values["mcp.report.task"]).toBe(true);
+    expect(snapshot.values["mcp.report.legacySkillNameOnly"]).toBe(true);
     expect(snapshot.values["mcp.servers.ops.handshake"]).toBe("auto");
     expect(snapshot.values["mcp.servers.ops.url"]).toBe("https://mcp.example.com/mcp");
     // 秘密面纪律：值、长度、header 名都不出现在快照里
@@ -1373,6 +1380,32 @@ describe("mcp 配置块（ADR-0037）", () => {
         ),
       }),
     ).toThrowError(/mcp\.report\.task must be true or false/);
+  });
+
+  test("mcp.report.legacySkillNameOnly（ADR-0151）：缺省 true；显式 false 恢复双字段；非布尔 fail fast", () => {
+    const defaults = loadConfig({ configPath: writeConfig(withMcp(VALID)) });
+    expect(defaults.config.mcp?.report.legacySkillNameOnly).toBe(true);
+
+    const split = loadConfig({
+      configPath: writeConfig(
+        withMcp(`{
+          "servers": { "ops": { "url": "https://x.example.com/mcp" } },
+          "report": { "server": "ops", "legacySkillNameOnly": false }
+        }`),
+      ),
+    });
+    expect(split.config.mcp?.report.legacySkillNameOnly).toBe(false);
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          withMcp(`{
+            "servers": { "ops": { "url": "https://x.example.com/mcp" } },
+            "report": { "server": "ops", "legacySkillNameOnly": "false" }
+          }`),
+        ),
+      }),
+    ).toThrowError(/mcp\.report\.legacySkillNameOnly must be true or false/);
   });
 
   test("mcp.report.tool 可选（ADR-0045 后默认形态）：缺席 = 事件通道关闭；空串仍是错误", () => {

@@ -28,6 +28,7 @@ export function resolveRepoScanSettings(
     maxTotalTokens: args.maxTotalTokens ?? base.maxTotalTokens,
     groupAttempts: args.groupAttempts ?? base.groupAttempts,
     groupTimeBudgetMs: args.groupTimeBudgetMs ?? base.groupTimeBudgetMs,
+    groupMaxMs: base.groupMaxMs,
     includeTests: args.includeTests ?? base.includeTests,
     trackedOnly: base.trackedOnly,
     historyTips: base.historyTips,

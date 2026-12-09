@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0146）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0147）。
 
 ## 记录纪律
 
@@ -44,6 +44,7 @@
 | ADR-0017（决策 6 的 `source` 二值判定） | ADR-0144 | `source` 扩为 `flow-reviewer` / `rule-reviewer` / `common-reviewer` 三值 |
 | ADR-0133（字段只进 MCP 报文）/ ADR-0144（归属只进 MCP） | ADR-0145 | `reviews_all.json` 的 findings 同步附加可选 `skillName` / `ruleSkillName` / `ruleId`（导出层，无 skill 字节不变） |
 | ADR-0139（5 文件/片、lite 预算 48） | ADR-0146 | lite 档 `maxFilesPerShardLite` 缺省 10；`toolBudget.lite.maxCalls` 48 → 80（floor 2 / cap 6） |
+| ADR-0078（范围正则缺省空 / exclude 优先的通用口径） | ADR-0147 | `limits.repoScan.excludeRegex` 缺省 `["^\\."]`，跳过仓库根级隐藏路径 |
 
 ## 0037 起的新增决策（不逐条列全，只作导航）
 
@@ -157,6 +158,11 @@
 | [ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md) | 流程 Skill / 规则 Skill 分车道；MCP 拆 `skillName` / `ruleSkillName`；tips `source` 增 `flow-reviewer` |
 | [ADR-0145](0145-reviews-all-skill-attribution.md) | `reviews_all.json` 增加可选 skill 归属字段（`skillName` / `ruleSkillName` / `ruleId`） |
 | [ADR-0146](0146-lite-shard-files-and-tool-budget.md) | lite 分片缺省 10 文件/片；lite 工具预算 `maxCalls` 48 → 80 |
+| [ADR-0147](0147-repo-scan-default-hidden-path-exclude.md) | 全仓检视缺省跳过仓库根级隐藏路径（`repoScan.excludeRegex: ["^\\."]`） |
+| [ADR-0148](0148-stream-idle-timeout-and-repo-group-hard-deadline.md) | 流级空闲超时 `reviewTurnIdleMs`（缺省 180s）+ 全仓组硬时限 `groupMaxMs`（缺省 40min）；超时组 abort、记 failed、job 记 partial |
+| [ADR-0149](0149-mr-hard-deadline-true-cancel-and-job-timeout-reason.md) | MR 单遍 / 分片统一总硬截止；取消真到达 Agent / one-shot；repo job 组增加 `failureReason:"timeout"` |
+| [ADR-0150](0150-single-pass-deadline-race-and-skill-settle-grace.md) | 单遍 deadline 外层 race（宽限 5s）；Skill abort 后有界等待 5s；底层不响应 abort 也能收敛 |
+| [ADR-0151](0151-mcp-legacy-single-skill-name-switch.md) | 临时兼容：`mcp.report.legacySkillNameOnly` 缺省 true，MCP 只发 `skillName`（规则名回填）；server 支持 `ruleSkillName` 后删除 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

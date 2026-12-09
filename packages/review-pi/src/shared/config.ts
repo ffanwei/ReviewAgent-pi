@@ -629,6 +629,7 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
     values["mcp.report.queue.maxEvents"] = mcp.report.queue.maxEvents;
     values["mcp.report.server"] = mcp.report.server;
     values["mcp.report.task"] = mcp.report.task;
+    values["mcp.report.legacySkillNameOnly"] = mcp.report.legacySkillNameOnly;
     if (mcp.report.tool !== undefined) {
       values["mcp.report.tool"] = mcp.report.tool;
     }
@@ -879,6 +880,12 @@ ${excludeGlobLines}
   //     "tool": "report_events",
   //     // 业务 tool 开关（ADR-0045）：false = 一个业务 tool 都不调；缺省 true。
   //     "task": true,
+  //     // 临时兼容开关（ADR-0151，缺省 true）：生产 MCP server 目前只认 skillName。
+  //     // true = 只发 skillName：规则 Skill 名回填到 skillName，不发 ruleSkillName；
+  //     // false = 恢复 skillName + ruleSkillName 双字段。
+  //     // 生产 server 支持 ruleSkillName 后，删除本键与 reporter 的 legacy 转换，
+  //     // 固定回双字段；本条仅用于过渡期，不应长期保留。
+  //     "legacySkillNameOnly": true,
   //     // 事件类型收窄（仅事件通道生效）；缺省四类：run.start / run.end / phase / request.end。
   //     "include": ["run.start", "run.end", "phase", "request.end"],
   //     // 批量：积满 maxEvents 条或距首条超过 maxDelayMs 即发（毫秒）。
@@ -914,6 +921,7 @@ ${excludeGlobLines}
       "probeHealthMs": 15000,            // smoke 网关健康探针超时。
       "probeModelMs": 120000,            // smoke 模型 / 流式 / thinking 探针单次请求超时。
       "reviewTurnMs": 180000,            // 主检视回合 / 规则 Skill 会话单次请求的建立超时（流开始前的等待）。
+      "reviewTurnIdleMs": 180000,        // 流级空闲超时：响应头到达后连续无新字节即 abort 并重放；0 = 关闭。
       "oneShotMs": 300000,               // 片级报文 / 收尾总结单次请求超时。
       "mrHardMs": 7200000,               // MR 整体硬截止（2 小时）。
       "mrWrapUpMs": 600000               // 收尾预留（10 分钟）。
@@ -979,6 +987,8 @@ ${excludeGlobLines}
     // 工具预算统一由 limits.toolBudget.repo 决定（base 8 / perFile 8 / min 16 / max 40）；
     // 5 文件组默认 40 次，1 文件组 16 次。
     // includeRegex / excludeRegex 匹配仓库相对 POSIX 路径；exclude 优先。
+    // 缺省 excludeRegex 跳过仓库根级隐藏路径（.github/**、.vscode/**、.eslintrc.json 等）；
+    // 只匹配以 "." 开头的相对路径，嵌套的 src/.foo 仍会检视。[] = 不按隐藏路径过滤。
     "repoScan": {
       "groupBy": "directory",            // 分组维度：directory（按目录）/ files / language / none。
       "maxFilesPerGroup": 5,             // 每组最多文件数。
@@ -990,9 +1000,11 @@ ${excludeGlobLines}
       "groupConcurrency": 5,             // 组并发数（1–16，缺省 5）。
       "maxTotalTokens": 0,               // 整轮 token 上限（0 = 不限）；到达后不再启动新组。
       // groupAttempts：单组最多尝试次数（仅临时错误重试）；groupTimeBudgetMs：
-      // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试。
+      // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试；groupMaxMs：
+      // 单组硬时限（毫秒，0 = 不限），到点直接记 failed，其他组继续。
       "groupAttempts": 3,
       "groupTimeBudgetMs": 600000,
+      "groupMaxMs": 2400000,
       "includeTests": false,             // 是否纳入测试文件（缺省 false = 跳过）。
       // git 仓库默认只检视已跟踪文件；false = 同时纳入未被 .gitignore 排除的
       // untracked 文件（旧行为）。非 git 仓库此开关不生效。
@@ -1009,7 +1021,7 @@ ${excludeGlobLines}
         "semanticVerdict": { "enabled": true }  // 中间地带是否发一次性 LLM 语义裁决；false = 保守保留。
       },
       "includeRegex": [],
-      "excludeRegex": []
+      "excludeRegex": ["^\\\\."]
     },
     // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
     // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。

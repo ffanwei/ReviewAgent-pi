@@ -54,6 +54,8 @@ export interface RepoSpikeOptions {
    * 0 = 不设上限。
    */
   readonly groupTimeBudgetMs?: number;
+  /** 单组硬时限（毫秒；0 = 不限）：按组累计（含重试），到点记 failed 并继续其他组（ADR-0148） */
+  readonly groupMaxMs?: number;
   /** 只检视该仓库相对路径前缀（POSIX，空 = 全仓） */
   readonly pathPrefix?: string;
   /** 只检视这些仓库相对路径（POSIX，精确匹配；用于补跑指定组/文件） */
@@ -156,6 +158,8 @@ export interface RepoSpikeGroupOutcome {
   readonly reviewsPath?: string;
   readonly transcriptPath?: string;
   readonly error?: string;
+  /** 结构化失败原因（ADR-0149）：当前只有硬时限 `timeout`；普通错误仍看 error */
+  readonly failureReason?: "timeout";
   readonly skipReason?: string;
 }
 

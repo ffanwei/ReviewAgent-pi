@@ -81,6 +81,11 @@ export interface SkillPassOptions {
   readonly modelId?: string;
   readonly fetch?: FetchFunction;
   readonly timeoutMs?: number;
+  /**
+   * 外部取消信号（ADR-0148）：触发后 `agent.abort()`，本 Skill 会话的流式
+   * 请求随之停下；`skillPassMs` 仍是独立的会话硬上限。缺省 = 不取消。
+   */
+  readonly abortSignal?: AbortSignal;
   readonly resultBudgetChars?: number;
   /**
    * 本次被检视的 diff 命中 skill / 文档：通用输出契约改用模态中性证据口径
@@ -288,113 +293,130 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         message.role === "assistant" && message.stopReason === "error",
     );
 
-  let session: "done" | "timeout";
-  let sessionError: unknown;
+  // 外部取消（ADR-0148）：组硬时限到点时让本会话真正停下；监听器只覆盖
+  // 本次 Skill 会话，函数返回时解绑。
+  const removeAbortListener = bindSkillAbort(options.abortSignal, agent);
   try {
-    session = await runWithTimeout(
-      agent,
-      buildSkillPassInvocation(
-        skill,
-        {},
-        options.docMode !== undefined ? { docMode: options.docMode } : {},
-      ),
-      timeoutMs,
-    );
-  } catch (error) {
-    session = "done";
-    sessionError = error;
-  }
-
-  if (sessionError !== undefined) {
-    return failure(errorMessage(sessionError), "session");
-  }
-  if (session === "timeout") {
-    return failure(`rule-skill session timed out after ${timeoutMs}ms`, "session");
-  }
-
-  // provider 错误不 reject（pi-ai 语义）：显式扫描错误回合，错误永不静默成成功
-  const errored = providerError();
-  if (errored !== undefined) {
-    return failure(
-      errored.errorMessage ?? "provider returned an error stop reason",
-      "session",
-    );
-  }
-
-  let reply = lastAssistantText(agent.state.messages);
-  let parsed = parseCandidatesReply(reply);
-  let retried = false;
-  if (parsed.note !== undefined) {
-    // 同一会话内追加一次严格的格式提醒再解析（ADR-0108）。总时长仍以
-    // skillPassMs 为硬上限：首轮已用尽预算就不重试。
-    const remainingMs = timeoutMs - (Date.now() - startedAt);
-    if (remainingMs > 0) {
-      retried = true;
-      try {
-        session = await runWithTimeout(agent, skillParseRetryMessage(parsed.note), remainingMs);
-      } catch (error) {
-        return failure(errorMessage(error), "session");
-      }
-      if (session === "timeout") {
-        return failure(
-          `rule-skill session timed out after ${timeoutMs}ms (format retry)`,
-          "session",
-        );
-      }
-      const retryErrored = providerError();
-      if (retryErrored !== undefined) {
-        return failure(
-          retryErrored.errorMessage ?? "provider returned an error stop reason",
-          "session",
-        );
-      }
-      reply = lastAssistantText(agent.state.messages);
-      parsed = parseCandidatesReply(reply);
+    if (isSignalAborted(options.abortSignal)) {
+      return failure(abortMessage(options.abortSignal), "session");
     }
-  }
-  if (parsed.note !== undefined) {
-    return failure(
-      retried ? `${parsed.note}（已重试 1 次）` : `${parsed.note}（剩余时间不足，未重试）`,
-      "parse",
-    );
-  }
 
-  const capture = captureNow();
+    let session: "done" | "timeout";
+    let sessionError: unknown;
+    try {
+      session = await runWithTimeout(
+        agent,
+        buildSkillPassInvocation(
+          skill,
+          {},
+          options.docMode !== undefined ? { docMode: options.docMode } : {},
+        ),
+        timeoutMs,
+      );
+    } catch (error) {
+      session = "done";
+      sessionError = error;
+    }
 
-  // 路径洁净副本（ADR-0014 验收 6：主会话请求不得含宿主绝对路径——skill
-  // 会话里可以有，它的产出不行）。原始措辞留在本会话的独立转录里。
-  const packRoot = packRootOf(skill);
-  const candidates = parsed.candidates.map((candidate) => sanitizePackPaths(candidate, packRoot));
-  const ruleIds = collectRuleIds(candidates);
-  return {
-    record: {
-      round,
-      skill: skill.name,
-      ...laneRecord,
-      status: candidates.length > 0 ? "ok" : "empty",
-      requestCount,
-      toolCallCount,
-      candidateCount: candidates.length,
-      mergedCount: 0,
-      ...(ruleIds.length > 0 ? { ruleIds } : {}),
-    },
-    candidates,
-    usage,
-    ledgerHitCount: options.toolkit.ledger.hitCount(),
-    bashCallCount,
-    ...(capture !== undefined
-      ? {
-          transcript: {
-            round,
-            skill: skill.name,
-            capture,
-            complete: true,
-            truncated: false,
-            seedCount: options.seedMessages.length,
-          },
+    if (sessionError !== undefined) {
+      return failure(errorMessage(sessionError), "session");
+    }
+    if (session === "timeout") {
+      return failure(`rule-skill session timed out after ${timeoutMs}ms`, "session");
+    }
+    if (isSignalAborted(options.abortSignal)) {
+      return failure(abortMessage(options.abortSignal), "session");
+    }
+
+    // provider 错误不 reject（pi-ai 语义）：显式扫描错误回合，错误永不静默成成功
+    const errored = providerError();
+    if (errored !== undefined) {
+      return failure(
+        errored.errorMessage ?? "provider returned an error stop reason",
+        "session",
+      );
+    }
+
+    let reply = lastAssistantText(agent.state.messages);
+    let parsed = parseCandidatesReply(reply);
+    let retried = false;
+    if (parsed.note !== undefined) {
+      if (isSignalAborted(options.abortSignal)) {
+        return failure(abortMessage(options.abortSignal), "session");
+      }
+      // 同一会话内追加一次严格的格式提醒再解析（ADR-0108）。总时长仍以
+      // skillPassMs 为硬上限：首轮已用尽预算就不重试。
+      const remainingMs = timeoutMs - (Date.now() - startedAt);
+      if (remainingMs > 0) {
+        retried = true;
+        try {
+          session = await runWithTimeout(agent, skillParseRetryMessage(parsed.note), remainingMs);
+        } catch (error) {
+          return failure(errorMessage(error), "session");
         }
-      : {}),
-  };
+        if (session === "timeout") {
+          return failure(
+            `rule-skill session timed out after ${timeoutMs}ms (format retry)`,
+            "session",
+          );
+        }
+        const retryErrored = providerError();
+        if (retryErrored !== undefined) {
+          return failure(
+            retryErrored.errorMessage ?? "provider returned an error stop reason",
+            "session",
+          );
+        }
+        reply = lastAssistantText(agent.state.messages);
+        parsed = parseCandidatesReply(reply);
+      }
+    }
+    if (parsed.note !== undefined) {
+      return failure(
+        retried ? `${parsed.note}（已重试 1 次）` : `${parsed.note}（剩余时间不足，未重试）`,
+        "parse",
+      );
+    }
+
+    const capture = captureNow();
+
+    // 路径洁净副本（ADR-0014 验收 6：主会话请求不得含宿主绝对路径——skill
+    // 会话里可以有，它的产出不行）。原始措辞留在本会话的独立转录里。
+    const packRoot = packRootOf(skill);
+    const candidates = parsed.candidates.map((candidate) => sanitizePackPaths(candidate, packRoot));
+    const ruleIds = collectRuleIds(candidates);
+    return {
+      record: {
+        round,
+        skill: skill.name,
+        ...laneRecord,
+        status: candidates.length > 0 ? "ok" : "empty",
+        requestCount,
+        toolCallCount,
+        candidateCount: candidates.length,
+        mergedCount: 0,
+        ...(ruleIds.length > 0 ? { ruleIds } : {}),
+      },
+      candidates,
+      usage,
+      ledgerHitCount: options.toolkit.ledger.hitCount(),
+      bashCallCount,
+      ...(capture !== undefined
+        ? {
+            transcript: {
+              round,
+              skill: skill.name,
+              capture,
+              complete: true,
+              truncated: false,
+              seedCount: options.seedMessages.length,
+            },
+          }
+        : {}),
+    };
+  } finally {
+    removeAbortListener();
+  }
 }
 
 /**
@@ -411,7 +433,10 @@ function countToolCalls(tool: AgentTool, onCall: () => void): AgentTool {
   };
 }
 
-/** 会话首条消息执行 + 超时上界（超时先 abort 再等 prompt 落定，防悬挂） */
+/** abort 后等待会话落定的宽限（ADR-0150）：到点仍未 settle 就放弃等待。 */
+const ABORT_SETTLE_GRACE_MS = 5_000;
+
+/** 会话首条消息执行 + 超时上界（超时先 abort，再最多等一个宽限期） */
 async function runWithTimeout(
   agent: Agent,
   prompt: string,
@@ -426,10 +451,41 @@ async function runWithTimeout(
   try {
     const settled = await Promise.race([running, timeout]);
     if (settled === "timeout") {
-      agent.abort();
-      await running.catch(() => undefined);
+      // 有界宽限：provider 不响应 abort 时不能在这里无限等；abort 自身
+      // 抛错也要先把 running 的 rejection 接住，避免 unhandled。
+      try {
+        agent.abort();
+      } finally {
+        await settleWithinGrace(running, ABORT_SETTLE_GRACE_MS);
+      }
     }
     return settled;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * 等待 promise 落定，最多 `graceMs`（ADR-0150）。原 promise 的 rejection
+ * 在这里被吞掉，调用方已经决定放弃结果，不能再产生 unhandled rejection。
+ */
+export async function settleWithinGrace(
+  promise: Promise<unknown>,
+  graceMs: number,
+): Promise<void> {
+  const settled = promise.then(
+    () => undefined,
+    () => undefined,
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, Math.max(0, graceMs));
+    (timer as { unref?: () => void }).unref?.();
+  });
+  try {
+    await Promise.race([settled, timeout]);
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -534,4 +590,36 @@ function packRootOf(skill: RuleSkill): string {
     throw new Error(`internal error: skill "${skill.name}" has no loaded SKILL.md path`);
   }
   return path.dirname(skill.filePath);
+}
+
+/** 外部取消 → `agent.abort()`（ADR-0148）；返回解绑函数。 */
+function bindSkillAbort(signal: AbortSignal | undefined, agent: Agent): () => void {
+  if (signal === undefined) {
+    return () => undefined;
+  }
+  const onAbort = (): void => {
+    agent.abort();
+  };
+  if (signal.aborted) {
+    onAbort();
+    return () => undefined;
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    signal.removeEventListener("abort", onAbort);
+  };
+}
+
+/** signal 已取消？（拆成函数调用，避免 TS 对属性重复比较的窄化误判） */
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** 取消原因转人话（ADR-0149）：带上 deadline / group timeout 的原始原因。 */
+function abortMessage(signal: AbortSignal | undefined): string {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error && reason.message.length > 0) {
+    return `review run aborted: ${reason.message}`;
+  }
+  return "review run aborted";
 }

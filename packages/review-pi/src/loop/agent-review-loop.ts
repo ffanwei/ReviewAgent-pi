@@ -142,6 +142,11 @@ export interface AgentReviewLoopInputs {
   /** 传输层注入；离线测试恒注入 fake 适配器 */
   readonly fetch?: FetchFunction;
   /**
+   * 外部取消信号（ADR-0148）：触发后调 `agent.abort()`，主会话与 Skill 会话
+   * 的在飞流式请求随之停下。缺省 = 不取消（内核直调 / 测试零行为变化）。
+   */
+  readonly abortSignal?: AbortSignal;
+  /**
    * 检视运行时（ADR-0025）：输出预算 / 模型元数据 / 微限（进度与入参摘要）
    * / skill 会话超时。缺省 = 今天的缺省行为（测试与直调形态）。
    */
@@ -680,8 +685,21 @@ export async function runAgentReviewLoop(
     agent.followUp(message);
   };
 
+  // 外部取消（ADR-0148）：repo 组硬时限到点时 abort 在飞回合，避免组结果
+  // 已记 failed、底层流却继续占用进程。监听器只活在本次 prompt 期间。
+  const removeAbortListener = bindAgentAbort(inputs.abortSignal, agent);
   emitPhase(phaseIndex);
-  await agent.prompt(phaseMessage(phaseIndex));
+  try {
+    if (isSignalAborted(inputs.abortSignal)) {
+      throw new Error(abortMessage(inputs.abortSignal));
+    }
+    await agent.prompt(phaseMessage(phaseIndex));
+  } finally {
+    removeAbortListener();
+  }
+  if (isSignalAborted(inputs.abortSignal)) {
+    throw new Error(abortMessage(inputs.abortSignal));
+  }
 
   // pi-ai 对 provider 错误不 reject（resolve 出 stopReason "error" 的消息后
   // agent 即止）：缝必须显式拦截，错误永不静默成一次"成功" run。
@@ -1148,6 +1166,7 @@ export async function runAgentReviewLoop(
         ...(inputs.modelId !== undefined ? { modelId: inputs.modelId } : {}),
         ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
         runtime,
+        ...(inputs.abortSignal !== undefined ? { abortSignal: inputs.abortSignal } : {}),
         onProgress: emitProgress,
         ...(request.docMode !== undefined ? { docMode: request.docMode } : {}),
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
@@ -1559,6 +1578,7 @@ ${raw}`,
       responseFormat: "json_object",
       purpose: "reply-repair",
       usageScope,
+      ...(inputs.abortSignal !== undefined ? { signal: inputs.abortSignal } : {}),
       ...(replyRepairExtras !== undefined ? { wireExtras: replyRepairExtras } : {}),
       ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     });
@@ -1960,4 +1980,39 @@ function budgetDeniedText(
     `phase6 ${String(audit.phase6Used)}/${String(audit.phase6Pool)}.` +
     `${unread} Proceed with the evidence you already have.`
   );
+}
+
+/**
+ * 外部取消 → `agent.abort()`（ADR-0148）。返回解绑函数；signal 已取消时
+ * 立即 abort。监听器只覆盖本次 prompt，不跨回合泄漏。
+ */
+function bindAgentAbort(signal: AbortSignal | undefined, agent: Agent): () => void {
+  if (signal === undefined) {
+    return () => undefined;
+  }
+  const onAbort = (): void => {
+    agent.abort();
+  };
+  if (signal.aborted) {
+    onAbort();
+    return () => undefined;
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    signal.removeEventListener("abort", onAbort);
+  };
+}
+
+/** signal 已取消？（拆成函数调用，避免 TS 对属性重复比较的窄化误判） */
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** 取消原因转人话（ADR-0149）：带上 deadline / group timeout 的原始原因。 */
+function abortMessage(signal: AbortSignal | undefined): string {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error && reason.message.length > 0) {
+    return `review run aborted: ${reason.message}`;
+  }
+  return "review run aborted";
 }

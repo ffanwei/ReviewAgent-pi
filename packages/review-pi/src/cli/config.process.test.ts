@@ -144,6 +144,8 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.values["reviewer.stripModelPrefix"]).toBe(true);
   expect(snapshot.values["limits.repoScan.trackedOnly"]).toBe(true);
   expect(snapshot.values["limits.repoScan.groupConcurrency"]).toBe(5);
+  expect(snapshot.values["limits.repoScan.groupMaxMs"]).toBe(2_400_000);
+  expect(snapshot.values["limits.repoScan.excludeRegex"]).toEqual(["^\\."]);
   expect(snapshot.values["limits.mrSkip.maxFiles"]).toBe(50);
   expect(snapshot.values["limits.split.maxFilesPerShard"]).toBe(5);
   expect(snapshot.values["limits.split.maxFilesPerShardLite"]).toBe(10);

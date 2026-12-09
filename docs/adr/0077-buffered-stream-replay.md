@@ -10,6 +10,10 @@
 > `aborted` / 无 `start` 的失败仍排除。决策 3 的缺省值同步调整为
 > `streamAttempts: 3` / `streamReplayBudgetMs: 600000`，闸门语义不变。
 
+> **后续修订（[ADR-0148](0148-stream-idle-timeout-and-repo-group-hard-deadline.md)，2026-12-09）**：
+> 新增流级空闲超时（`limits.timeouts.reviewTurnIdleMs`，缺省 180s）。响应头到达后
+> 连续无字节会 abort body，并以 `bodyError` 进入本 ADR 的缓冲重放；正常流不变。
+
 ## Context
 
 2026-11-13 的线上失败：

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { FetchFunction } from "@earendil-works/pi-ai";
 import { afterAll, expect, test } from "vitest";
 
 import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
@@ -737,4 +738,65 @@ test("并发组：request-timeline 按组隔离，各自写满本组请求", asy
     // 六阶段 = 六次逻辑请求；每组的文件只应包含自己的这六条。
     expect(entries.filter((entry) => entry.kind === "request")).toHaveLength(6);
   }
+});
+
+test("groupMaxMs：单组硬超时记 failed，其他组继续，job 记 partial（ADR-0148）", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+  write(root, "src/b.ts", "export const b = 2;\n");
+
+  const script = fakeFetch(sixPhase());
+  let firstSignal: AbortSignal | undefined;
+  const fetch: FetchFunction = async (input, init) => {
+    let body = "";
+    if (input instanceof Request) {
+      body = await input.clone().text();
+    } else if (typeof init?.body === "string") {
+      body = init.body;
+    }
+    // 只让 a 组挂住；b 组照常走六阶段脚本。按请求体分派而不是调用顺序，
+    // 避免全量并发跑时组超时先于首个 fetch 触发、第二组误吃挂起分支。
+    if (body.includes("export const a = 1")) {
+      firstSignal = init?.signal ?? undefined;
+      // 模拟真 fetch：abort 后立即以拒绝收尾（假 SSE 自己不会看信号）。
+      return new Promise<Response>((_, reject) => {
+        firstSignal?.addEventListener(
+          "abort",
+          () => reject(new Error("request aborted")),
+          { once: true },
+        );
+      });
+    }
+    return script.fetch(input, init);
+  };
+  const code = await runRepoSpike(
+    options(root, out, { groupMaxMs: 400, groupConcurrency: 1 }),
+    { apiKey: "offline-test", fetch },
+  );
+
+  expect(code).toBe(2);
+  const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    status: string;
+    groups: { status: string; error?: string; failureReason?: string }[];
+  };
+  expect(job.status).toBe("partial");
+  expect(job.groups.filter((group) => group.status === "failed")).toHaveLength(1);
+  expect(job.groups.find((group) => group.status === "failed")?.error).toContain(
+    "group timed out after 400ms",
+  );
+  expect(job.groups.find((group) => group.status === "failed")?.failureReason).toBe(
+    "timeout",
+  );
+  expect(job.groups.some((group) => group.status === "done")).toBe(true);
+  // 硬时限不是只丢弃结果：底层请求确实收到 abort（ADR-0148）
+  expect(firstSignal?.aborted).toBe(true);
+
+  // 结果文件同样带结构化原因（ADR-0149）：调用方不靠 error 文本区分超时
+  const result = JSON.parse(
+    readFileSync(path.join(out, "repo-review-result.json"), "utf8"),
+  ) as { groups: { status: string; failureReason?: string }[] };
+  expect(
+    result.groups.find((group) => group.status === "failed")?.failureReason,
+  ).toBe("timeout");
 });

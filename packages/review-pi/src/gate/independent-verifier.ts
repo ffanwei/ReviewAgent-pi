@@ -19,6 +19,8 @@ export interface IndependentVerifierLlm {
   readonly timeoutMs: number;
   readonly retry?: Parameters<typeof completeOneShot>[0]["retry"];
   readonly fetch?: Parameters<typeof completeOneShot>[0]["fetch"];
+  /** 外部取消信号（ADR-0149） */
+  readonly signal?: Parameters<typeof completeOneShot>[0]["signal"];
   readonly maxTokens?: number;
 }
 
@@ -166,6 +168,7 @@ async function defaultComplete(llm: IndependentVerifierLlm, user: string): Promi
     timeoutMs: llm.timeoutMs,
     ...(llm.retry !== undefined ? { retry: llm.retry } : {}),
     ...(llm.fetch !== undefined ? { fetch: llm.fetch } : {}),
+    ...(llm.signal !== undefined ? { signal: llm.signal } : {}),
     maxTokens: llm.maxTokens ?? VERIFY_MAX_TOKENS,
     responseFormat: "json_object",
     purpose: "finding-verification" satisfies OneShotPurpose,

@@ -183,6 +183,7 @@ export async function runRepoSpike(
   const maxTotalTokens = Math.max(0, Math.floor(options.maxTotalTokens ?? 0));
   const groupAttempts = Math.max(1, Math.floor(options.groupAttempts ?? 3));
   const groupTimeBudgetMs = Math.max(0, Math.floor(options.groupTimeBudgetMs ?? 600_000));
+  const groupMaxMs = Math.max(0, Math.floor(options.groupMaxMs ?? 2_400_000));
 
   const hashes = {
     snapshotHash: fingerprintGroups(syntheticGroups),
@@ -263,6 +264,7 @@ export async function runRepoSpike(
       delete group.findingsCount;
       delete group.usage;
       delete group.error;
+      delete group.failureReason;
       delete group.skipReason;
     }
     if (
@@ -282,6 +284,7 @@ export async function runRepoSpike(
     delete group.findingsCount;
     delete group.usage;
     delete group.error;
+    delete group.failureReason;
     delete group.skipReason;
   }
   job.spentTokens = spentTokens;
@@ -367,36 +370,53 @@ export async function runRepoSpike(
       jobGroup.startedAt = jobGroup.startedAt ?? now().toISOString();
       delete jobGroup.finishedAt;
       delete jobGroup.error;
+      delete jobGroup.failureReason;
       await persistJob();
       try {
+        // 组硬时限按组累计（含重试），不是每次尝试重新计时：第一次尝试已用掉
+        // 的时间会从后续尝试的余量里扣除（ADR-0148）。
+        if (groupMaxMs > 0 && now().getTime() - groupStartedAt >= groupMaxMs) {
+          throw new GroupTimeoutError(groupMaxMs);
+        }
+        const remainingGroupMs =
+          groupMaxMs > 0 ? Math.max(1, groupMaxMs - (now().getTime() - groupStartedAt)) : 0;
         // 请求时间线 sink 是 AsyncLocalStorage 作用域内的单值（ADR-0076）：
         // repo 组并发走独立 worker 池，不在 runPasses 的 scope 里；每组各包
         // 一层，避免并发组互相覆盖 request-timeline.jsonl。
-        const outcome = await runWithRequestTimelineScope(() =>
-          runReviewOutcome({
-            caseId,
-            repoPath,
-            diff: synthetic.diff,
-            reviewMode: "repo",
-            fileSnapshot: synthetic.snapshot,
-            issueDescription: ISSUE_DESCRIPTION,
-            apiKey,
-            ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
-            ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
-            runtime: groupRuntime,
-            fetch: fetchFn,
-            runsRoot,
-            rep: 1,
-            usageLedger: groupLedger,
-            ...(options.ruleSkillZips !== undefined
-              ? { ruleSkillZips: options.ruleSkillZips }
-              : {}),
-            ...(options.ruleSkillDirs !== undefined
-              ? { ruleSkillDirs: options.ruleSkillDirs }
-              : {}),
-            ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
-            ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
-          }),
+        // 组硬时限到点时 abort：主 / Skill Agent 会话的在飞流式请求真正停下
+        // （ADR-0148）；底层收尾异常由 withGroupTimeout 已挂的 handler 吞掉。
+        const groupAbort = new AbortController();
+        const outcome = await withGroupTimeout(
+          runWithRequestTimelineScope(() =>
+            runReviewOutcome({
+              caseId,
+              repoPath,
+              diff: synthetic.diff,
+              reviewMode: "repo",
+              fileSnapshot: synthetic.snapshot,
+              issueDescription: ISSUE_DESCRIPTION,
+              apiKey,
+              ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
+              ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
+              runtime: groupRuntime,
+              fetch: fetchFn,
+              abortSignal: groupAbort.signal,
+              runsRoot,
+              rep: 1,
+              usageLedger: groupLedger,
+              ...(options.ruleSkillZips !== undefined
+                ? { ruleSkillZips: options.ruleSkillZips }
+                : {}),
+              ...(options.ruleSkillDirs !== undefined
+                ? { ruleSkillDirs: options.ruleSkillDirs }
+                : {}),
+              ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
+              ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
+            }),
+          ),
+          remainingGroupMs,
+          () => groupAbort.abort(new GroupTimeoutError(groupMaxMs)),
+          groupMaxMs,
         );
         if (outcome.kind === "skipped") {
           const skipped = withGroupUsage(
@@ -426,13 +446,20 @@ export async function runRepoSpike(
         return reviewed;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const timedOut = error instanceof GroupTimeoutError;
         const elapsed = now().getTime() - groupStartedAt;
         const withinBudget = groupTimeBudgetMs === 0 || elapsed < groupTimeBudgetMs;
-        const canRetry = attempt + 1 < groupAttempts && withinBudget && isTransientError(error);
+        const canRetry =
+          !timedOut && attempt + 1 < groupAttempts && withinBudget && isTransientError(error);
         if (canRetry) {
           progress(`[repo-review] group ${String(synthetic.group.index)} transient failure, retrying: ${message}`);
           await delay(500 * (attempt + 1));
           continue;
+        }
+        if (timedOut) {
+          progress(
+            `[repo-review] group ${String(synthetic.group.index)} hard timeout (${String(groupMaxMs)}ms), marked failed: ${message}`,
+          );
         }
         if (!withinBudget && isTransientError(error) && attempt + 1 < groupAttempts) {
           progress(
@@ -442,6 +469,9 @@ export async function runRepoSpike(
         progress(`[repo-review] group ${String(synthetic.group.index)} failed: ${message}`);
         jobGroup.status = "failed";
         jobGroup.error = message;
+        if (timedOut) {
+          jobGroup.failureReason = "timeout";
+        }
         jobGroup.finishedAt = now().toISOString();
         const failed = withGroupUsage(
           {
@@ -452,6 +482,7 @@ export async function runRepoSpike(
             status: "failed",
             findingsCount: 0,
             error: message,
+            ...(timedOut ? { failureReason: "timeout" as const } : {}),
           },
           groupLedger,
         );
@@ -734,4 +765,52 @@ function mergeSkipped(
     }
   }
   return out;
+}
+
+/** 单组硬时限错误：不重试，直接记 failed，job 记 partial。 */
+class GroupTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`group timed out after ${String(timeoutMs)}ms`);
+    this.name = "GroupTimeoutError";
+  }
+}
+
+/**
+ * 组级硬时限（ADR-0148）：到点先 `onTimeout()`（abort 在飞 Agent 流），再
+ * reject；不再等待 runReviewOutcome 自然收尾。
+ *
+ * 底层 promise 收尾时由其自身异常/完成路径处理（已挂 then，不会产生
+ * unhandled rejection）；abort 让流式请求尽快释放，避免组已记 failed 进程
+ * 却还被旧连接占着。
+ */
+function withGroupTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+  /** 错误文案里的预算值（按组累计时 = 总预算，不是本次剩量） */
+  reportedTimeoutMs: number = timeoutMs,
+): Promise<T> {
+  if (timeoutMs <= 0) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        onTimeout?.();
+      } finally {
+        reject(new GroupTimeoutError(reportedTimeoutMs));
+      }
+    }, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }

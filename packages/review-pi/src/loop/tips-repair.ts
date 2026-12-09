@@ -59,6 +59,8 @@ export interface TipsFormatRepairLlm {
   /** 用量账本作用域（由 run 层按 pass 注入；缺省不写账） */
   readonly usageScope?: UsageScope;
   readonly wireExtras?: Readonly<Record<string, unknown>>;
+  /** 外部取消信号（ADR-0149） */
+  readonly signal?: AbortSignal;
 }
 
 const REPAIR_MAX_TOKENS = 4_096;

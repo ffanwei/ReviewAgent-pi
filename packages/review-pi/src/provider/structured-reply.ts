@@ -59,6 +59,8 @@ export interface StructuredLlm {
   readonly retry?: RetryPolicy;
   readonly fetch?: FetchFunction;
   readonly usageScope?: UsageScope;
+  /** 外部取消信号（ADR-0149）：透传到每次 one-shot */
+  readonly signal?: AbortSignal;
   /** 供应商专属请求体附加字段（关思考等）；400/422 时 one-shot 层自动摘除重发 */
   readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
@@ -122,6 +124,7 @@ export async function invokeStructured<T>(
         : {}),
       purpose: input.purpose,
       ...(input.llm.usageScope !== undefined ? { usageScope: input.llm.usageScope } : {}),
+      ...(input.llm.signal !== undefined ? { signal: input.llm.signal } : {}),
       ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
       ...(input.llm.wireExtras !== undefined ? { wireExtras: input.llm.wireExtras } : {}),
     });

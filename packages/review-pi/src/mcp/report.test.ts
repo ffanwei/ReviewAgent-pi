@@ -82,6 +82,7 @@ function reportConfig(overrides: Partial<ReportConfig> = {}): ReportConfig {
     server: { transport: "http", handshake: "auto", url: "http://127.0.0.1:1/mcp", headers: {}, timeoutMs: 100 },
     tool: "report_events",
     task: true,
+    legacySkillNameOnly: false,
     include: new Set(MCP_REPORT_EVENT_TYPES),
     batch: { maxEvents: 50, maxDelayMs: 60_000 },
     queue: { maxEvents: 1_000 },
@@ -422,6 +423,52 @@ describe("业务 tool 面（ADR-0045）", () => {
       filePath: "src/Foo.java",
       reviewTips: [{ lineNum: "3", category: "可靠性" }],
     });
+    await reporter.close();
+  });
+
+  test("legacySkillNameOnly（ADR-0151）：PR / 全仓都只发 skillName，规则名回填", async () => {
+    const transport = fakeTransport();
+    const reporter = await createMcpReporter({
+      config: reportConfig({ legacySkillNameOnly: true }),
+      clientVersion: "test",
+      transport,
+      streamId: "s",
+    });
+    const baseTip = {
+      code: "x",
+      review: "review",
+      suggestion: "suggestion",
+      category: "可靠性" as const,
+      subcategory: "sub",
+      level: "Major" as const,
+      ruleId: "R-1",
+      lineNum: "1",
+    };
+    const tips = [
+      { ...baseTip, skillName: "flow-a", ruleSkillName: "rule-a" },
+      { ...baseTip, skillName: "flow-b", lineNum: "2" },
+      { ...baseTip, lineNum: "3" },
+    ];
+    await reporter.task.reportFileResult({ taskId: "t", filePath: "src/a.ts", reviewTips: tips });
+    await reporter.fullRepo.reportFileResult({ taskId: "t", filePath: "src/b.ts", reviewTips: tips });
+
+    const reports = taskCallsOf(transport).filter(
+      (call) =>
+        call.name === "mrReviewResult" || call.name === "fullRepoReportReviewResult",
+    );
+    expect(reports.map((call) => call.name)).toEqual([
+      "mrReviewResult",
+      "fullRepoReportReviewResult",
+    ]);
+    for (const report of reports) {
+      const sent = report.args.reviewTips as Record<string, unknown>[];
+      expect(sent[0]).toMatchObject({ skillName: "rule-a" });
+      expect(sent[0]).not.toHaveProperty("ruleSkillName");
+      expect(sent[1]).toMatchObject({ skillName: "flow-b" });
+      expect(sent[1]).not.toHaveProperty("ruleSkillName");
+      expect(sent[2]).not.toHaveProperty("skillName");
+      expect(sent[2]).not.toHaveProperty("ruleSkillName");
+    }
     await reporter.close();
   });
 

@@ -97,6 +97,11 @@ export interface ReviewRunContext {
   readonly startedAt: Date;
   readonly emit: RunProgressSink;
   readonly onShardFindings?: ReviewShardFindingsHook;
+  /**
+   * 外部取消信号（ADR-0148 / ADR-0149）：透传到每一遍的 Agent 回合；
+   * 缺省不取消。只影响运行期取消，不进审计 / RunRecord / wire 字节。
+   */
+  readonly abortSignal?: AbortSignal;
   /** 本 run 的用量账本：各遍建独立 scope，CLI / repo 汇总只读投影 */
   readonly usageLedger: UsageLedger;
 }
@@ -114,6 +119,8 @@ export interface ResolvedRunSettings {
   readonly liteTrigger?: string;
   /** 仓库快照侧别（旁路观测；不进审计，只透传） */
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
+  /** 外部取消信号（ADR-0149）：MR 总硬截止 / 调用方取消；缺省不取消 */
+  readonly abortSignal?: AbortSignal;
 }
 
 /**
@@ -162,6 +169,11 @@ export async function buildRunContext(
     ...(loaded.flowAudit.length > 0 ? { flowSkillAudit: loaded.flowAudit } : {}),
     startedAt: resolved.startedAt,
     emit: resolved.emit,
+    ...(resolved.abortSignal !== undefined
+      ? { abortSignal: resolved.abortSignal }
+      : input.abortSignal !== undefined
+        ? { abortSignal: input.abortSignal }
+        : {}),
     usageLedger: input.usageLedger ?? createUsageLedger(),
     ...(input.onShardFindings !== undefined
       ? { onShardFindings: input.onShardFindings }
@@ -297,10 +309,22 @@ async function runPassesSerial(
     const built = buildPass(context, descriptor, startedAt);
     const observer = observePassEmit(built.input.emit, now);
     const passPromise = runPass({ ...built.input, emit: observer.emit });
-    const pass =
-      budget === undefined
-        ? await passPromise
-        : await awaitWithAbort(passPromise, budget.abortAt, budget.now);
+    let pass: ReviewPassResult | typeof ABORTED;
+    try {
+      pass =
+        budget === undefined
+          ? await passPromise
+          : await awaitWithAbort(passPromise, budget.abortAt, budget.now);
+    } catch (error) {
+      // 总硬截止 / 外部取消与片内报错可能同时发生：先判定取消，避免把
+      // “已中止的在飞片”升级成整次失败（ADR-0149）。
+      if (descriptor.kind === "shard" && context.abortSignal?.aborted === true) {
+        options.onSkipped?.(descriptor, "aborted");
+        startedAt = new Date(now());
+        continue;
+      }
+      throw error;
+    }
     if (pass === ABORTED) {
       options.onSkipped?.(descriptor, "aborted");
       startedAt = new Date(budget === undefined ? now() : budget.now());
@@ -508,6 +532,13 @@ async function runPassesConcurrent(
           }),
         );
       } catch (error) {
+        // 总硬截止 / 外部取消：在飞片记 aborted，停止派发；不能把取消
+        // 误记成片失败（ADR-0149）。
+        if (descriptor.kind === "shard" && context.abortSignal?.aborted === true) {
+          skipped.set(index, "aborted");
+          dispatchStopped = true;
+          return;
+        }
         failures.push({ index, error });
         if (index < failedIndex) {
           failedIndex = index;
@@ -651,6 +682,7 @@ export function buildPass(
       ? { flowSkillAudit: context.flowSkillAudit }
       : {}),
     startedAt,
+    ...(context.abortSignal !== undefined ? { abortSignal: context.abortSignal } : {}),
     usageScope: createUsageScope(
       context.usageLedger,
       `pass-${context.caseId}-r${String(context.rep)}-${
