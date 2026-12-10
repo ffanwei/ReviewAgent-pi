@@ -378,6 +378,38 @@ export interface ThinkingLimits {
 }
 
 /**
+ * 全仓扫描（A2 慢模型）专用超时：P1–P3 用 fast 档，P4–P6 用 slow 档。
+ *
+ * `slowFromPhase` 用 **1-based** 阶段号（P4 = 4）；运行时把 0-based 的
+ * `phaseIndex` 加 1 后比较。这样配置口径与六阶段编号一致，避免使用者
+ * 在配置里写 0-based 的 3。
+ */
+export interface RepoScanTimeoutLimits {
+  /** P1–P3 响应头等待 */
+  readonly reviewTurnMs: number;
+  /** P1–P3 body 静默 */
+  readonly reviewTurnIdleMs: number;
+  /** P4–P6 响应头等待 */
+  readonly slowPhaseTurnMs: number;
+  /** P4–P6 body 静默 */
+  readonly slowPhaseIdleMs: number;
+  /** 从第几阶段开始用 slow 档（1-based；P4 = 4） */
+  readonly slowFromPhase: number;
+  /** REPO 一次性调用总超时 */
+  readonly oneShotMs: number;
+}
+
+/** 全仓扫描（A2 慢模型）专用重试参数。 */
+export interface RepoScanRetryLimits {
+  /** 流重放总预算（毫秒；0 = 不限） */
+  readonly streamReplayBudgetMs: number;
+  /** 请求级总尝试次数（含首次） */
+  readonly reviewTurnAttempts: number;
+  /** 流重放尝试次数（含首次） */
+  readonly streamAttempts: number;
+}
+
+/**
  * 全仓扫描（`repo-review`）缺省值（ADR-0117 后续修订）。CLI 显式旗标优先；
  * 配置只提供「没传旗标时」的缺省，`--taskId` / `--tasks-dir` / `--out` /
  * `--model` 不在此块（单次身份 / 环境路径 / 废弃旗标）。
@@ -401,6 +433,15 @@ export interface RepoScanLimits {
    * （ADR-0148）。
    */
   readonly groupMaxMs: number;
+  /** REPO 专用分阶段超时（A2）；PR 不读本块 */
+  readonly timeouts: RepoScanTimeoutLimits;
+  /** REPO 专用重试参数（A2）；PR 不读本块 */
+  readonly retry: RepoScanRetryLimits;
+  /**
+   * REPO 单组检索最多读取的字符数（P4 上下文上限；0 = 不限）。
+   * 缺省 120,000；慢模型实验可降到 60,000 控制 P4 上下文。
+   */
+  readonly retrievalMaxReadChars: number;
   readonly includeTests: boolean;
   /**
    * git 仓库是否只枚举已跟踪文件（缺省 true）。false = 同时纳入未被 ignore 的
@@ -622,9 +663,25 @@ export const DEFAULT_LIMITS: Limits = {
     maxRounds: 1,
     groupConcurrency: 5,
     maxTotalTokens: 0,
-    groupAttempts: 3,
-    groupTimeBudgetMs: 600_000,
-    groupMaxMs: 2_400_000,
+    groupAttempts: 1,
+    groupTimeBudgetMs: 1_800_000,
+    groupMaxMs: 3_600_000,
+    // A2：P1–P3 快档；P4–P6 慢档（660s ≈ 600s 首 token + 10% 余量）。
+    // 阶段号 1-based：P4 = 4。PR 路径不读本块，仍走 limits.timeouts。
+    timeouts: {
+      reviewTurnMs: 90_000,
+      reviewTurnIdleMs: 180_000,
+      slowPhaseTurnMs: 660_000,
+      slowPhaseIdleMs: 660_000,
+      slowFromPhase: 4,
+      oneShotMs: 660_000,
+    },
+    retry: {
+      streamReplayBudgetMs: 1_800_000,
+      reviewTurnAttempts: 2,
+      streamAttempts: 2,
+    },
+    retrievalMaxReadChars: 120_000,
     includeTests: false,
     trackedOnly: true,
     historyTips: {
@@ -731,11 +788,27 @@ const REPO_SCAN_KEYS = [
   "groupAttempts",
   "groupTimeBudgetMs",
   "groupMaxMs",
+  "timeouts",
+  "retry",
+  "retrievalMaxReadChars",
   "includeTests",
   "trackedOnly",
   "historyTips",
   "includeRegex",
   "excludeRegex",
+] as const;
+const REPO_SCAN_TIMEOUT_KEYS = [
+  "reviewTurnMs",
+  "reviewTurnIdleMs",
+  "slowPhaseTurnMs",
+  "slowPhaseIdleMs",
+  "slowFromPhase",
+  "oneShotMs",
+] as const;
+const REPO_SCAN_RETRY_KEYS = [
+  "streamReplayBudgetMs",
+  "reviewTurnAttempts",
+  "streamAttempts",
 ] as const;
 const HISTORY_TIPS_KEYS = ["statuses", "semanticVerdict"] as const;
 const HISTORY_TIPS_SEMANTIC_KEYS = ["enabled"] as const;
@@ -1275,6 +1348,18 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       'limits.repoScan.groupBy must be "directory", "files", "language" or "none"',
     );
   }
+  const repoTimeoutsObj = optionalObject(
+    repoScanObj.timeouts,
+    "limits.repoScan.timeouts",
+    warnings,
+  );
+  assertKnownKeys(repoTimeoutsObj, REPO_SCAN_TIMEOUT_KEYS, "limits.repoScan.timeouts", warnings);
+  const repoRetryObj = optionalObject(
+    repoScanObj.retry,
+    "limits.repoScan.retry",
+    warnings,
+  );
+  assertKnownKeys(repoRetryObj, REPO_SCAN_RETRY_KEYS, "limits.repoScan.retry", warnings);
   const repoScan: RepoScanLimits = {
     groupBy: repoGroupBy ?? DEFAULT_LIMITS.repoScan.groupBy,
     maxFilesPerGroup: intOr(
@@ -1353,6 +1438,80 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       0,
       86_400_000,
       DEFAULT_LIMITS.repoScan.groupMaxMs,
+    ),
+    timeouts: {
+      reviewTurnMs: intOr(
+        repoTimeoutsObj.reviewTurnMs,
+        "limits.repoScan.timeouts.reviewTurnMs",
+        1_000,
+        3_600_000,
+        DEFAULT_LIMITS.repoScan.timeouts.reviewTurnMs,
+      ),
+      reviewTurnIdleMs: intOr(
+        repoTimeoutsObj.reviewTurnIdleMs,
+        "limits.repoScan.timeouts.reviewTurnIdleMs",
+        1_000,
+        3_600_000,
+        DEFAULT_LIMITS.repoScan.timeouts.reviewTurnIdleMs,
+      ),
+      slowPhaseTurnMs: intOr(
+        repoTimeoutsObj.slowPhaseTurnMs,
+        "limits.repoScan.timeouts.slowPhaseTurnMs",
+        1_000,
+        3_600_000,
+        DEFAULT_LIMITS.repoScan.timeouts.slowPhaseTurnMs,
+      ),
+      slowPhaseIdleMs: intOr(
+        repoTimeoutsObj.slowPhaseIdleMs,
+        "limits.repoScan.timeouts.slowPhaseIdleMs",
+        1_000,
+        3_600_000,
+        DEFAULT_LIMITS.repoScan.timeouts.slowPhaseIdleMs,
+      ),
+      slowFromPhase: intOr(
+        repoTimeoutsObj.slowFromPhase,
+        "limits.repoScan.timeouts.slowFromPhase",
+        1,
+        6,
+        DEFAULT_LIMITS.repoScan.timeouts.slowFromPhase,
+      ),
+      oneShotMs: intOr(
+        repoTimeoutsObj.oneShotMs,
+        "limits.repoScan.timeouts.oneShotMs",
+        1_000,
+        3_600_000,
+        DEFAULT_LIMITS.repoScan.timeouts.oneShotMs,
+      ),
+    },
+    retry: {
+      streamReplayBudgetMs: intOr(
+        repoRetryObj.streamReplayBudgetMs,
+        "limits.repoScan.retry.streamReplayBudgetMs",
+        0,
+        3_600_000,
+        DEFAULT_LIMITS.repoScan.retry.streamReplayBudgetMs,
+      ),
+      reviewTurnAttempts: intOr(
+        repoRetryObj.reviewTurnAttempts,
+        "limits.repoScan.retry.reviewTurnAttempts",
+        1,
+        10,
+        DEFAULT_LIMITS.repoScan.retry.reviewTurnAttempts,
+      ),
+      streamAttempts: intOr(
+        repoRetryObj.streamAttempts,
+        "limits.repoScan.retry.streamAttempts",
+        1,
+        100,
+        DEFAULT_LIMITS.repoScan.retry.streamAttempts,
+      ),
+    },
+    retrievalMaxReadChars: intOr(
+      repoScanObj.retrievalMaxReadChars,
+      "limits.repoScan.retrievalMaxReadChars",
+      0,
+      10_000_000,
+      DEFAULT_LIMITS.repoScan.retrievalMaxReadChars,
     ),
     includeTests: boolOr(
       repoScanObj.includeTests,

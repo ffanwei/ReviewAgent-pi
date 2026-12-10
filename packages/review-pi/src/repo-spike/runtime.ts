@@ -1,8 +1,11 @@
 import type {
   GenericReviewLimits,
   LanguageRulesLimits,
+  RepoScanRetryLimits,
+  RepoScanTimeoutLimits,
   ToolBudgetLimits,
 } from "../shared/config-limits.js";
+import { DEFAULT_LIMITS } from "../shared/config-limits.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 
 /**
@@ -25,10 +28,15 @@ export function buildSpikeRuntime(
   languageRules: LanguageRulesLimits | undefined,
   toolBudget: ToolBudgetLimits | undefined,
   genericReview?: GenericReviewLimits,
+  repoTimeouts?: RepoScanTimeoutLimits,
+  repoRetry?: RepoScanRetryLimits,
+  retrievalMaxReadChars?: number,
 ): ReviewRuntime {
   const defaults = DEFAULT_REVIEW_RUNTIME;
   const limits = defaults.limits;
   const toolBudgetLimits = toolBudget ?? limits.toolBudget;
+  const timeouts = repoTimeouts ?? DEFAULT_LIMITS.repoScan.timeouts;
+  const retry = repoRetry ?? DEFAULT_LIMITS.repoScan.retry;
   return {
     ...defaults,
     limits: {
@@ -41,19 +49,19 @@ export function buildSpikeRuntime(
         ...limits.loop,
         maxRounds: Math.max(1, Math.floor(maxRounds)),
       },
-      // 全仓组多，固定「180s × 3」会让一个组卡 9 分钟；这里把单请求上界压到
-      // 90s，但恢复请求级重试：首次 + 3 次重试（总尝试 4 次），流断开同样
-      // 重放 4 次，重放预算 180s。组级仍有墙钟预算（run.ts）兜住最坏情况。
+      // A2：REPO 专属分阶段超时。P1–P3 用 fast 档；P4–P6 用 slow 档
+      // （默认 660s，覆盖 600s 首 token + 10% 余量）。PR 路径不读本块。
       timeouts: {
         ...limits.timeouts,
-        reviewTurnMs: 90_000,
-        oneShotMs: 120_000,
+        reviewTurnMs: timeouts.reviewTurnMs,
+        reviewTurnIdleMs: timeouts.reviewTurnIdleMs,
+        oneShotMs: timeouts.oneShotMs,
       },
       retry: {
         ...limits.retry,
-        reviewTurnAttempts: 4,
-        streamAttempts: 4,
-        streamReplayBudgetMs: 180_000,
+        reviewTurnAttempts: retry.reviewTurnAttempts,
+        streamAttempts: retry.streamAttempts,
+        streamReplayBudgetMs: retry.streamReplayBudgetMs,
       },
       testFiles: {
         ...limits.testFiles,
@@ -91,9 +99,16 @@ export function buildSpikeRuntime(
       retrieval: {
         maxReadsPerFile: 1,
         maxConsecutiveEmptySearches: 2,
-        maxReadCharsPerRun: 120_000,
+        maxReadCharsPerRun: retrievalMaxReadChars ?? 120_000,
         diffOnly: false,
       },
+    },
+    phaseTimeouts: {
+      fastTurnMs: timeouts.reviewTurnMs,
+      fastIdleMs: timeouts.reviewTurnIdleMs,
+      slowTurnMs: timeouts.slowPhaseTurnMs,
+      slowIdleMs: timeouts.slowPhaseIdleMs,
+      slowFromPhase: timeouts.slowFromPhase,
     },
   };
 }

@@ -80,3 +80,45 @@ test("覆盖值逐字段透传", () => {
     },
   });
 });
+
+test("REPO A2：P1–P3 取 fast，P4–P6 取 slow，函数在每次请求求值", () => {
+  const rt = {
+    ...runtime(),
+    phaseTimeouts: {
+      fastTurnMs: 90_000,
+      fastIdleMs: 180_000,
+      slowTurnMs: 660_000,
+      slowIdleMs: 660_000,
+      slowFromPhase: 4,
+    },
+  };
+  let phase = 3;
+  const options = reviewTurnStreamOptions(rt, { phase: () => phase });
+  expect(typeof options.timeoutMs).toBe("function");
+  expect(typeof options.idleTimeoutMs).toBe("function");
+  expect((options.timeoutMs as () => number)()).toBe(90_000);
+  expect((options.idleTimeoutMs as () => number)()).toBe(180_000);
+
+  phase = 4;
+  expect((options.timeoutMs as () => number)()).toBe(660_000);
+  expect((options.idleTimeoutMs as () => number)()).toBe(660_000);
+
+  phase = 6;
+  expect((options.timeoutMs as () => number)()).toBe(660_000);
+});
+
+test("REPO A2：Skill 会话固定走 slow", () => {
+  const rt = {
+    ...runtime(),
+    phaseTimeouts: {
+      fastTurnMs: 90_000,
+      fastIdleMs: 180_000,
+      slowTurnMs: 660_000,
+      slowIdleMs: 660_000,
+      slowFromPhase: 4,
+    },
+  };
+  const options = reviewTurnStreamOptions(rt, { slow: true });
+  expect((options.timeoutMs as () => number)()).toBe(660_000);
+  expect((options.idleTimeoutMs as () => number)()).toBe(660_000);
+});

@@ -225,13 +225,13 @@ export function reviewStreamFn(input: {
   readonly maxRetries?: number;
   /** 服务端 Retry-After 上限毫秒数（pi-ai `maxRetryDelayMs`） */
   readonly maxRetryDelayMs?: number;
-  /** 单次请求（流开始前）超时毫秒数 */
-  readonly timeoutMs?: number;
+  /** 单次请求（流开始前）超时毫秒数；函数形式在每次请求发出时求值 */
+  readonly timeoutMs?: number | (() => number);
   /**
    * 流级空闲超时（毫秒）：响应头到达后，body 连续这么久没有新字节即 abort。
-   * 0 / 缺席 = 不启用（ADR-0148）。
+   * 0 / 缺席 = 不启用（ADR-0148）。函数形式在每次请求发出时求值。
    */
-  readonly idleTimeoutMs?: number;
+  readonly idleTimeoutMs?: number | (() => number);
   /**
    * 请求时间线作用域（ADR-0076）。只有装了全局观测器时才真正采集：
    * 未安装 = 不包 body / 不碰流，零行为变化。
@@ -250,6 +250,7 @@ export function reviewStreamFn(input: {
     // model.baseUrl 由 reviewModelOf 落值（目录缺省 = 官方直连），网关档在此
     // 注入显式输出预算——两类会话共用本构造，改一处即覆盖两会话。
     const requestedMaxTokens = maxTokensFor(model.baseUrl, input.maxOutputTokens);
+    const resolvedTimeoutMs = resolveMaybeDynamic(input.timeoutMs);
     // B（ADR-0102）：发送前按窗口余量收窄输出预算。窗口优先取显式配置，
     // 否则用模型目录画像（目录外 id 借用 flash 的 1M，可能不准；A 兜底）。
     const maxTokens = clampOutputBudgetToWindow({
@@ -268,15 +269,18 @@ export function reviewStreamFn(input: {
       ...(input.maxRetryDelayMs !== undefined
         ? { maxRetryDelayMs: input.maxRetryDelayMs }
         : {}),
-      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(resolvedTimeoutMs !== undefined ? { timeoutMs: resolvedTimeoutMs } : {}),
     };
 
     const replay = normalizeReplayPolicy(input.replay);
     const observing = input.timeline !== undefined && hasRequestTimelineSink();
     const typedModel = model as Model<"openai-completions">;
     const baseFetch = input.fetch ?? (globalThis.fetch as FetchFunction);
+    const resolvedIdleTimeoutMs = resolveMaybeDynamic(input.idleTimeoutMs);
     const idleTimeoutMs =
-      input.idleTimeoutMs !== undefined ? Math.max(0, Math.floor(input.idleTimeoutMs)) : 0;
+      resolvedIdleTimeoutMs !== undefined
+        ? Math.max(0, Math.floor(resolvedIdleTimeoutMs))
+        : 0;
 
     const params: StreamDriveParams = {
       model: typedModel,
@@ -311,6 +315,10 @@ interface StreamDriveParams {
   readonly scope: StreamTimelineScope | undefined;
   readonly baseFetch: FetchFunction;
   readonly idleTimeoutMs: number;
+}
+
+function resolveMaybeDynamic(value: number | (() => number) | undefined): number | undefined {
+  return typeof value === "function" ? value() : value;
 }
 
 function normalizeReplayPolicy(policy: StreamReplayPolicy | undefined): StreamReplayPolicy {

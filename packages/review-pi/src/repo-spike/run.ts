@@ -6,6 +6,8 @@ import type { FetchFunction } from "@earendil-works/pi-ai";
 import type {
   GenericReviewLimits,
   LanguageRulesLimits,
+  RepoScanRetryLimits,
+  RepoScanTimeoutLimits,
   ToolBudgetLimits,
 } from "../shared/config-limits.js";
 
@@ -78,6 +80,12 @@ export interface RepoSpikeDeps {
    * 缺席 = 内置缺省；repo 预算的唯一入口，不再读 `limits.repoScan`。
    */
   readonly toolBudget?: ToolBudgetLimits;
+  /** REPO A2 分阶段超时；缺席 = 内置 A2 缺省。 */
+  readonly repoScanTimeouts?: RepoScanTimeoutLimits;
+  /** REPO A2 重试参数；缺席 = 内置 A2 缺省。 */
+  readonly repoScanRetry?: RepoScanRetryLimits;
+  /** REPO 单组检索字符上限；缺席 = 120,000。 */
+  readonly repoScanRetrievalMaxReadChars?: number;
   /**
    * 每批（组）检视完成后的上报缝（ADR-0117）：只在 `status=reviewed` 时、组结果
    * 已落 job 之后触发。回调抛错只留一行进度，绝不影响检视结果与退出码。
@@ -181,9 +189,9 @@ export async function runRepoSpike(
   }
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const maxTotalTokens = Math.max(0, Math.floor(options.maxTotalTokens ?? 0));
-  const groupAttempts = Math.max(1, Math.floor(options.groupAttempts ?? 3));
-  const groupTimeBudgetMs = Math.max(0, Math.floor(options.groupTimeBudgetMs ?? 600_000));
-  const groupMaxMs = Math.max(0, Math.floor(options.groupMaxMs ?? 2_400_000));
+  const groupAttempts = Math.max(1, Math.floor(options.groupAttempts ?? 1));
+  const groupTimeBudgetMs = Math.max(0, Math.floor(options.groupTimeBudgetMs ?? 1_800_000));
+  const groupMaxMs = Math.max(0, Math.floor(options.groupMaxMs ?? 3_600_000));
 
   const hashes = {
     snapshotHash: fingerprintGroups(syntheticGroups),
@@ -360,6 +368,9 @@ export async function runRepoSpike(
       deps.languageRules,
       deps.toolBudget,
       deps.genericReview,
+      deps.repoScanTimeouts,
+      deps.repoScanRetry,
+      deps.repoScanRetrievalMaxReadChars,
     );
 
     // 组墙钟预算：从本组第一次尝试开始计时；超预算后不再做组级重试。

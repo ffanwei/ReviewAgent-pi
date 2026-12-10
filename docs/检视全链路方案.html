@@ -1150,7 +1150,7 @@
             <tr><td><code>--max-rounds</code></td><td>1</td><td>每组最大轮次；repo 默认不续轮。</td></tr>
             <tr><td><code>--max-total-tokens</code></td><td>0</td><td>总 token 预算（含缓存）；达到后停止派发新组。</td></tr>
             <tr><td><code>--group-attempts</code></td><td>3</td><td>单组尝试次数；只对瞬时错误重试。</td></tr>
-            <tr><td><code>--group-time-budget</code> / <code>--group-max</code></td><td>10 分钟 / 40 分钟</td><td>前者是“还值不值得重试”，后者是“这一组最多活多久”；后者按组累计，含重试。</td></tr>
+            <tr><td><code>--group-time-budget</code> / <code>--group-max</code></td><td>30 分钟 / 60 分钟</td><td>前者是“还值不值得重试”，后者是“这一组最多活多久”；后者按组累计，含重试。</td></tr>
             <tr><td><code>--include-tests</code></td><td>false</td><td>REPO 缺省不扫测试文件；PR 的 <code>testFiles.skip</code> 缺省 false（保留测试）。</td></tr>
             <tr><td><code>--path</code> / <code>--files</code> / <code>--include</code> / <code>--exclude</code></td><td>无</td><td>路径前缀 / 精确文件清单 / 正则白名单 / 正则黑名单；后两者可重复。</td></tr>
           </tbody>
@@ -2560,10 +2560,10 @@ new file mode 100644
         <div class="card">
           <div class="tag">重试与超时</div>
           <ul>
-            <li><code>groupAttempts=3</code>：只对 429 / 5xx / 超时 / 网络类错误重试；401/403/400/404/配置/上下文超限不重试。</li>
+            <li><code>groupAttempts=1</code>：单组只跑一次，不做组级重试；临时错误由请求级重试消化。</li>
             <li>重试退避 <code>500ms × attempt</code>。</li>
-            <li><code>groupTimeBudgetMs=10m</code>：从第一次 attempt 起算；超预算后即使临时错误也不再重试，直接 failed。</li>
-            <li><code>groupMaxMs=40m</code>：按组累计（含重试）；到点 abort 在飞流，记 failed + <code>failureReason=timeout</code>，不重试。</li>
+            <li><code>groupTimeBudgetMs=30m</code>：从第一次 attempt 起算；超预算后即使临时错误也不再重试，直接 failed。</li>
+            <li><code>groupMaxMs=60m</code>：按组累计（含重试）；到点 abort 在飞流，记 failed + <code>failureReason=timeout</code>，不重试。</li>
             <li>普通失败只写 <code>error</code>；硬时限额外写结构化 <code>failureReason</code>，调用方不用解析文案。</li>
           </ul>
         </div>
@@ -2729,8 +2729,8 @@ new file mode 100644
             <tr><td><code>timeouts.skillBashMs</code></td><td>120,000 ms</td><td>Skill 包内 bash 命令</td><td>子进程超时终止。</td></tr>
             <tr><td><code>timeouts.mrHardMs</code> / <code>mrWrapUpMs</code></td><td>7,200,000 / 600,000 ms</td><td>MR 总硬截止 / 收尾预留</td><td>110m 中止在飞片，120m 硬截止。</td></tr>
             <tr><td><code>split.shardEstimateMs</code></td><td>1,500,000 ms</td><td>单波分片耗时预估</td><td>85m 停止派发新片。</td></tr>
-            <tr><td><code>repoScan.groupTimeBudgetMs</code></td><td>600,000 ms</td><td>组级重试预算（从第一次 attempt 起算）</td><td>超预算不再重试，直接 failed。</td></tr>
-            <tr><td><code>repoScan.groupMaxMs</code></td><td>2,400,000 ms（40m）</td><td>组硬时限（按组累计，含重试）</td><td>abort 在飞流；记 failed + <code>failureReason=timeout</code>；不重试。</td></tr>
+            <tr><td><code>repoScan.groupTimeBudgetMs</code></td><td>1,800,000 ms（30m）</td><td>组级重试预算（从第一次 attempt 起算）</td><td>超预算不再重试，直接 failed。</td></tr>
+            <tr><td><code>repoScan.groupMaxMs</code></td><td>3,600,000 ms（60m）</td><td>组硬时限（按组累计，含重试）</td><td>abort 在飞流；记 failed + <code>failureReason=timeout</code>；不重试。</td></tr>
             <tr><td><code>timeouts.ripgrepMs</code></td><td>30,000 ms</td><td>ripgrep 子进程</td><td>工具调用返回错误，不拖垮整遍。</td></tr>
             <tr><td><code>timeouts.ruleSkillExtractMs</code></td><td>30,000 ms</td><td>规则包解压子进程</td><td>该包降级（strict 下抛错）。</td></tr>
             <tr><td><code>timeouts.probeHealthMs</code> / <code>probeModelMs</code></td><td>15,000 / 120,000 ms</td><td>smoke 探针</td><td>诊断失败，exit 1。</td></tr>
@@ -2745,8 +2745,8 @@ new file mode 100644
       <ol class="num-list">
         <li><b>流空闲超时先触发。</b><code>reviewTurnIdleMs=180s</code> 在响应头到达后计时；180 秒无新字节 → abort 当前流，按流失败处理。</li>
         <li><b>流重放与请求重试。</b><code>streamAttempts=3</code>、<code>reviewTurnAttempts=4</code>（REPO 运行时）在组预算内重试；不是无限重试。</li>
-        <li><b>组重试预算兜底。</b><code>groupTimeBudgetMs=10m</code> 从该组第一次 attempt 起算；超预算后即使还是临时错误也不再重试。</li>
-        <li><b>组硬时限兜底。</b><code>groupMaxMs=40m</code> 到点 abort 在飞 Agent 流，组记 <code>failed</code> + <code>failureReason=timeout</code>，其他组继续。</li>
+        <li><b>组重试预算兜底。</b><code>groupTimeBudgetMs=30m</code> 从该组第一次 attempt 起算；超预算后即使还是临时错误也不再重试。</li>
+        <li><b>组硬时限兜底。</b><code>groupMaxMs=60m</code> 到点 abort 在飞 Agent 流，组记 <code>failed</code> + <code>failureReason=timeout</code>，其他组继续。</li>
         <li><b>job 终态落定。</b>失败组让 job 变 <code>partial</code>，退出码 2；不会永远停在 <code>running</code>。失败组的文件在 coverage 里记 <code>not-reached(failed-group)</code>。</li>
       </ol>
       <p>如果底层 provider 完全不响应 abort，<code>withGroupTimeout</code> 已经先 reject，上层结果可以落定；底层流可能还会占用连接，但不会再阻塞 job 的终态与退出码。这是“有界等待 + 放弃结果”的取舍，不是“保证底层 socket 立刻关闭”。</p>
@@ -2968,13 +2968,17 @@ new file mode 100644
             <tr><td>toolBudget</td><td><code>mode</code> / <code>modeFull</code> / <code>modeRepo</code></td><td><code>enforce</code> / <code>shadow</code> / <code>enforce</code></td><td>lite / full / repo 的拦截模式。</td></tr>
             <tr><td>toolBudget</td><td><code>lite</code> / <code>repo</code> / <code>fullShard</code> / <code>singlePass</code></td><td>10+8N/20–80 · 8+8N/16–40 · 24+8N/32–64 · 100</td><td>total 公式的 base + perFile / min–max。</td></tr>
             <tr><td>toolBudget</td><td><code>disabledTools</code></td><td><code>search_rule</code> / <code>search_history</code></td><td>缺省禁止；空语料时 schema 也不可见。</td></tr>
-            <tr><td>retrieval</td><td><code>maxReadsPerFile</code> / <code>maxConsecutiveEmptySearches</code> / <code>maxReadCharsPerRun</code></td><td>0 / 0 / 0</td><td>全 0 = 关闭；REPO 运行时 1 / 2 / 120,000。</td></tr>
+            <tr><td>retrieval</td><td><code>maxReadsPerFile</code> / <code>maxConsecutiveEmptySearches</code> / <code>maxReadCharsPerRun</code></td><td>0 / 0 / 0</td><td>全 0 = 关闭；REPO 运行时 1 / 2 / 120,000，读取上限由 <code>repoScan.retrievalMaxReadChars</code> 覆盖。</td></tr>
             <tr><td>coverage.repair</td><td><code>enabled</code> / <code>maxRequests</code> / <code>maxChars</code> / <code>maxHunksPerRequest</code></td><td>false / 8 / 24,000 / 12</td><td>补漏默认关闭。</td></tr>
             <tr><td>thinking</td><td><code>categories</code></td><td>五类全 <code>off</code></td><td>coverage-repair / candidate-repair / reply-repair / summary / history-verdict。</td></tr>
             <tr><td>repoScan</td><td><code>groupBy</code> / <code>maxFilesPerGroup</code> / <code>maxGroupChars</code></td><td><code>directory</code> / 5 / 80,000</td><td>组级双上限。</td></tr>
             <tr><td>repoScan</td><td><code>maxGroups</code> / <code>maxFiles</code> / <code>maxFileChars</code></td><td>500 / 2000 / 120,000</td><td>组数 / 全局文件数 / 单文件字节。</td></tr>
             <tr><td>repoScan</td><td><code>maxRounds</code> / <code>groupConcurrency</code> / <code>maxTotalTokens</code></td><td>1 / 5 / 0</td><td>每组轮次 / 并发 / 总 token（0 = 不限）。</td></tr>
-            <tr><td>repoScan</td><td><code>groupAttempts</code> / <code>groupTimeBudgetMs</code> / <code>groupMaxMs</code></td><td>3 / 10m / 40m</td><td>重试次数 / 重试预算 / 硬时限。</td></tr>
+            <tr><td>repoScan</td><td><code>groupAttempts</code> / <code>groupTimeBudgetMs</code> / <code>groupMaxMs</code></td><td>1 / 30m / 60m</td><td>重试次数 / 重试预算 / 硬时限。</td></tr>
+            <tr><td>repoScan</td><td><code>timeouts.reviewTurnMs</code> / <code>reviewTurnIdleMs</code> / <code>slowPhaseTurnMs</code> / <code>slowPhaseIdleMs</code></td><td>90s / 180s / 660s / 660s</td><td>A2：P1–P3 快档；P4–P6 慢档。</td></tr>
+            <tr><td>repoScan</td><td><code>timeouts.slowFromPhase</code> / <code>oneShotMs</code></td><td>4 / 660s</td><td>1-based 阶段号；REPO 一次性调用。</td></tr>
+            <tr><td>repoScan</td><td><code>retry.streamReplayBudgetMs</code> / <code>reviewTurnAttempts</code> / <code>streamAttempts</code></td><td>30m / 2 / 2</td><td>REPO 流重放与请求尝试。</td></tr>
+            <tr><td>repoScan</td><td><code>retrievalMaxReadChars</code></td><td>120,000</td><td>P4 单组检索上限；慢模型可降到 60,000。</td></tr>
             <tr><td>repoScan</td><td><code>includeTests</code> / <code>trackedOnly</code></td><td>false / true</td><td>是否扫测试 / 是否只枚举 tracked。</td></tr>
             <tr><td>repoScan</td><td><code>historyTips.statuses</code> / <code>semanticVerdict.enabled</code></td><td><code>["PENDING"]</code> / true</td><td>历史意见失效检查。</td></tr>
             <tr><td>languageRules</td><td><code>mr</code> / <code>repo</code></td><td>true / true</td><td>当前代码默认开启；只追加到 Phase 5。</td></tr>

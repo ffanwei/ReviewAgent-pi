@@ -246,6 +246,9 @@ export async function runRepoSpikeCommand(
       languageRules: config.limits.languageRules,
       genericReview: config.limits.genericReview,
       toolBudget: config.limits.toolBudget,
+      repoScanTimeouts: settings.timeouts,
+      repoScanRetry: settings.retry,
+      repoScanRetrievalMaxReadChars: settings.retrievalMaxReadChars,
       ...(onGroupReviewed !== undefined ? { onGroupReviewed } : {}),
     });
     if (invalidation !== undefined) {
@@ -340,7 +343,7 @@ async function prepareHistoryInvalidation(input: {
       baseUrl: input.baseUrl,
       apiKey: input.apiKey,
       modelId: input.modelId,
-      timeoutMs: input.config.limits.timeouts.oneShotMs,
+      timeoutMs: input.config.limits.repoScan.timeouts.oneShotMs,
       retry: retryPolicyFor(input.config.limits.retry, "oneShot"),
       fetch: globalThis.fetch,
       ...(historyThinking !== undefined ? { wireExtras: historyThinking } : {}),

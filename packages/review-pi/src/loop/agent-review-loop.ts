@@ -618,7 +618,7 @@ export async function runAgentReviewLoop(
     ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     maxOutputTokens: runtime.maxOutputTokens,
     ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
-    ...reviewTurnStreamOptions(runtime),
+    ...reviewTurnStreamOptions(runtime, { phase: () => phaseIndex + 1 }),
     // ADR-0076：请求时间线作用域（阶段 / 轮次在请求发出时求值）
     timeline: {
       scope: () => ({

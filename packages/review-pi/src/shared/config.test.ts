@@ -251,16 +251,32 @@ describe("loadConfig：失败策略", () => {
     expect(defaults.limits.repoScan.maxGroupChars).toBe(80_000);
     expect(defaults.limits.repoScan.maxFileChars).toBe(120_000);
     expect(defaults.limits.repoScan.trackedOnly).toBe(true);
-    expect(defaults.limits.repoScan.groupAttempts).toBe(3);
-    expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(600_000);
-    expect(defaults.limits.repoScan.groupMaxMs).toBe(2_400_000);
+    expect(defaults.limits.repoScan.groupConcurrency).toBe(5);
+    expect(defaults.limits.repoScan.groupAttempts).toBe(1);
+    expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(1_800_000);
+    expect(defaults.limits.repoScan.groupMaxMs).toBe(3_600_000);
+    // A2：P1–P3 快档 90/180；P4–P6 慢档 660/660；一次性 660；重试 2 次。
+    expect(defaults.limits.repoScan.timeouts).toEqual({
+      reviewTurnMs: 90_000,
+      reviewTurnIdleMs: 180_000,
+      slowPhaseTurnMs: 660_000,
+      slowPhaseIdleMs: 660_000,
+      slowFromPhase: 4,
+      oneShotMs: 660_000,
+    });
+    expect(defaults.limits.repoScan.retry).toEqual({
+      streamReplayBudgetMs: 1_800_000,
+      reviewTurnAttempts: 2,
+      streamAttempts: 2,
+    });
+    expect(defaults.limits.repoScan.retrievalMaxReadChars).toBe(120_000);
     // ADR-0147：缺省跳过仓库根级隐藏路径（.github/**、.vscode/** 等）
     expect(defaults.limits.repoScan.excludeRegex).toEqual(["^\\."]);
 
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
+          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"timeouts":{"reviewTurnMs":120000,"slowPhaseTurnMs":720000,"slowFromPhase":5},"retry":{"reviewTurnAttempts":3},"retrievalMaxReadChars":60000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
         ),
       ),
     }).config;
@@ -271,6 +287,13 @@ describe("loadConfig：失败策略", () => {
       groupConcurrency: 3,
       groupAttempts: 4,
       groupTimeBudgetMs: 1_200_000,
+      timeouts: {
+        reviewTurnMs: 120_000,
+        slowPhaseTurnMs: 720_000,
+        slowFromPhase: 5,
+      },
+      retry: { reviewTurnAttempts: 3 },
+      retrievalMaxReadChars: 60_000,
       includeTests: true,
       trackedOnly: false,
       includeRegex: ["^src/"],
@@ -306,6 +329,22 @@ describe("loadConfig：失败策略", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"groupConcurrency":17}}`)),
       }),
     ).toThrow(/repoScan\.groupConcurrency/);
+
+    // A2 慢阶段：slowFromPhase 1–6；0 与 7 拒绝。
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"repoScan":{"timeouts":{"slowFromPhase":7}}}`),
+        ),
+      }),
+    ).toThrow(/slowFromPhase/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"repoScan":{"timeouts":{"slowPhaseTurnMs":0}}}`),
+        ),
+      }),
+    ).toThrow(/slowPhaseTurnMs/);
   });
 
   test("limits.languageRules：mr / repo 独立开关，缺省全开", () => {
