@@ -15,8 +15,10 @@ import type {
   RuleSkillPassRecord,
   RunAudit,
   ShardTruncationRecord,
+  SkillAttribution,
 } from "../contracts/run.js";
 import { buildReviewsExport, writeReviewsAll } from "../export/reviews.js";
+import { attachSkillAttribution } from "../export/reviews-attribution.js";
 import { findingContentKey } from "../finding/finding-key.js";
 import {
   buildOpenCodeSession,
@@ -31,6 +33,8 @@ import { buildLanguageRulesText } from "../knowledge/language-rules.js";
 import type { SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { runAgentReviewLoop } from "../loop/agent-review-loop.js";
 import { createCandidateRepair } from "../loop/candidate-repair.js";
+import { createTipsFormatRepair } from "../loop/tips-repair.js";
+import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
 import { TRUNCATION_MODEL_LENGTH, TRUNCATION_TOOL_BUDGET } from "../loop/constants.js";
 import { buildInitialUserMessage, buildRepoInitialUserMessage, type RepoSnapshotFile } from "../loop/messages.js";
 import {
@@ -41,6 +45,7 @@ import {
 import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
+import type { ToolBudgetLimits } from "../shared/config-limits.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
@@ -48,6 +53,7 @@ import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { buildReviewToolkit } from "../tools/toolkit.js";
 import { createContextLedger } from "../tools/ledger.js";
+import { ToolBudget } from "../loop/tool-budget.js";
 import {
   backfillCandidates,
   buildCoverageLedger,
@@ -68,6 +74,7 @@ import {
   detectSkillReview,
   type SkillReviewProfile,
 } from "./skill-review.js";
+import { buildLiteExplorationPlan, formatLitePlanBrief } from "./lite-exploration-plan.js";
 
 /**
  * 单遍检视执行（ADR-0039 实施拆分第 2 步）。
@@ -79,6 +86,19 @@ import {
  * - 本函数**不发** `run.start` / `run.end`（外层编排独占，ADR-0039 决策 9）。
  */
 
+/**
+ * lite 模式说明（只追加到 MR 系统提示；full 路径字节不变）。
+ * 系统提示正文仍写「六阶段固定顺序」，这里明确 Phase 1–4 已跳过。
+ */
+const LITE_SYSTEM_PROMPT_NOTE = `## lite 模式
+
+本次检视运行在 lite 模式：Phase 1–4 已跳过，直接从 Phase 5 开始。
+系统不会提供变更摘要、风险分级、上下文决策或检索记录；请基于会话中的 diff 与确定性探索计划完成任务。
+工具仍然可用，但受本片工具预算约束；Phase 6 只做证据核验，不发起新探索。
+Phase 5 的 JSON 还要包含 explorationCoverage：本片每个文件恰好一条 {file,status,reason}。`;
+
+const LITE_PHASE5_NOTE = `lite 模式：Phase 1–4 已跳过。请直接基于本片 diff 与确定性探索计划产出候选；计划是起点，不是白名单，可按 diff 证据做 1-hop 补充。`;
+
 export interface ReviewPassInput {
   readonly caseId: string;
   readonly repoPath: string;
@@ -88,6 +108,10 @@ export interface ReviewPassInput {
    * 不改 `diff` 字段——它仍是工具 / 证据门的底稿。
    */
   readonly reviewMode?: "diff" | "repo";
+  /** lite 阶段档：从 Phase 5 开始、固定 1 轮；缺省 false = 六阶段。 */
+  readonly lite?: boolean;
+  /** lite 触发原因（审计用；不进 wire 以外的任何契约） */
+  readonly liteTrigger?: string;
   /** repo 模式的文件快照；在场时初始消息不走 `buildInitialUserMessage`。 */
   readonly fileSnapshot?: readonly RepoSnapshotFile[];
   readonly apiKey: string;
@@ -102,14 +126,18 @@ export interface ReviewPassInput {
   readonly initialDiff: string;
   /** 本片的截取明细（ADR-0070；单遍缺席） */
   readonly shardTruncation?: readonly ShardTruncationRecord[];
-  /** 规则 Skill（编排层只装载一次，各片共享） */
+  /** 规则 / 流程 Skill（编排层只装载一次，各片共享；顺序 = 流程在前、规则在后） */
   readonly ruleSkills: readonly RuleSkill[];
   readonly ruleSkillAudit: readonly RuleSkillAudit[];
+  /** 流程 Skill 装载留痕（ADR-0144）；无流程 Skill 时缺席 */
+  readonly flowSkillAudit?: readonly RuleSkillAudit[];
   /** 本遍产物目录（转录 / reviews_all.json） */
   readonly runDir: string;
   /** 本遍审计目录（<auditDir>/<runId>.json） */
   readonly auditDir: string;
   readonly startedAt: Date;
+  /** 外部取消信号（ADR-0148 / ADR-0149）：触发后中止主 / Skill 回合与 one-shot；缺省不取消。 */
+  readonly abortSignal?: AbortSignal;
   /** 边界护栏决策（分片时为全量 diff 的度量结果） */
   readonly boundary: MrBoundaryDecision;
   /** 输入预过滤留痕：只在单遍 / 聚合审计写一次（ADR-0039 验收 9） */
@@ -158,6 +186,8 @@ export interface ReviewPassResult {
   readonly presentationFindings: readonly Finding[];
   /** 被呈现层抑制的 finding 内容键：分片聚合后重新投影用 */
   readonly suppressedFindingKeys: readonly string[];
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → skill/ruleSkill 归属 */
+  readonly skillByMergeKey: ReadonlyMap<string, SkillAttribution>;
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
@@ -308,6 +338,113 @@ function skillReviewAuditFacts(profile: SkillReviewProfile): {
   };
 }
 
+/** 预算档选择结果：profile 决定 total，cap 决定每文件上限，mode 决定是否拦截。 */
+export interface ToolBudgetSelection {
+  readonly profile: { readonly base: number; readonly perFile: number; readonly minCalls: number; readonly maxCalls: number };
+  readonly mode: "off" | "shadow" | "enforce";
+  readonly perFileCap: number;
+}
+
+/**
+ * PR / repo 的预算档（方案 §8.1）：
+ * - repo 组 → repo profile + modeRepo；
+ * - PR lite → lite profile + mode；
+ * - PR full 分片 → fullShard profile + modeFull；
+ * - PR full 单遍 → singlePass.maxCalls（现有 100 次上限）+ modeFull。
+ *
+ * `runtime.maxToolCalls` 只对 repo 继续生效，作为用户配置的更低上界；
+ * PR 分片此前没有 group 预算，统一按 profile 派生。
+ */
+export function selectToolBudgetProfile(args: {
+  readonly reviewMode: "diff" | "repo";
+  readonly lite: boolean;
+  readonly sharded: boolean;
+  readonly maxToolCalls?: number;
+  readonly limits: ToolBudgetLimits;
+}): ToolBudgetSelection {
+  const limits = args.limits;
+  if (args.reviewMode === "repo") {
+    return {
+      profile: {
+        ...limits.repo,
+        maxCalls: Math.min(limits.repo.maxCalls, args.maxToolCalls ?? limits.repo.maxCalls),
+      },
+      mode: limits.modeRepo,
+      perFileCap: limits.perFileCap,
+    };
+  }
+  if (args.lite) {
+    return { profile: limits.lite, mode: limits.mode, perFileCap: limits.perFileCap };
+  }
+  if (args.sharded) {
+    return { profile: limits.fullShard, mode: limits.modeFull, perFileCap: limits.perFileCapFull };
+  }
+  const total = Math.min(limits.singlePass.maxCalls, args.maxToolCalls ?? limits.singlePass.maxCalls);
+  return {
+    profile: { base: 0, perFile: 0, minCalls: total, maxCalls: total },
+    mode: limits.modeFull,
+    perFileCap: limits.perFileCapFull,
+  };
+}
+
+/** 本遍预算文件集：repo 用送检快照，MR 用本遍 diff（分片即片内文件）。 */
+export function toolBudgetFilesOf(input: ReviewPassInput): readonly string[] {
+  if (input.reviewMode === "repo") {
+    return input.fileSnapshot?.map((file) => file.path) ?? listChangedFilePaths(input.diff);
+  }
+  return listChangedFilePaths(input.diff);
+}
+
+/** 构造本遍工具预算；所有 PR / repo 路径恒有预算（mode=off 仍只观测）。 */
+export function buildReviewToolBudget(input: ReviewPassInput): ToolBudget {
+  const limits = input.runtime.limits.toolBudget;
+  const selection = selectToolBudgetProfile({
+    reviewMode: input.reviewMode === "repo" ? "repo" : "diff",
+    lite: input.lite === true && input.reviewMode !== "repo",
+    sharded: input.shard !== undefined,
+    ...(input.runtime.maxToolCalls !== undefined
+      ? { maxToolCalls: input.runtime.maxToolCalls }
+      : {}),
+    limits,
+  });
+  return new ToolBudget({
+    files: toolBudgetFilesOf(input),
+    profile: selection.profile,
+    perFileFloor: limits.perFileFloor,
+    perFileCapRequested: selection.perFileCap,
+    phase6ReserveRatio: limits.phase6ReserveRatio,
+    externalFileCap: limits.externalFileCap,
+    maxHopDepth: limits.maxHopDepth,
+    attemptMultiplier: limits.attemptMultiplier,
+    mode: selection.mode,
+    disabledTools: limits.disabledTools,
+  });
+}
+
+/**
+ * Phase 5 / Phase 6 起始的静态预算告知（只注入一次；成功调用不追加）。
+ * 文件进度仍以 Phase 5 的 explorationCoverage 为准，这里只给可用池与未读提示。
+ */
+function toolBudgetBrief(budget: ToolBudget, index: number): string {
+  const snapshot = budget.snapshot();
+  if (index === 4) {
+    const unread =
+      snapshot.unreadFiles.length > 0
+        ? `优先读未读文件：${snapshot.unreadFiles.slice(0, 8).join(", ")}${
+            snapshot.unreadFiles.length > 8 ? " …" : ""
+          }`
+        : "本片文件都已有读取记录。";
+    return `## 工具预算
+本片总预算 ${String(snapshot.total)} 次，已用 ${String(snapshot.executed)} 次；每文件保底 ${String(snapshot.floorPerFile)} 次、上限 ${String(snapshot.perFileCap)} 次；共享池剩余 ${String(Math.max(0, snapshot.sharedPool - snapshot.sharedUsed))} 次。Phase 6 另预留 ${String(snapshot.phase6Pool)} 次，本阶段不可占用。
+${unread}`;
+  }
+  if (index === 5) {
+    return `## 工具预算（Phase 6）
+Phase 6 专用预算剩余 ${String(Math.max(0, snapshot.phase6Pool - snapshot.phase6Used))} 次；片外文件每文件最多 ${String(budget.externalFileCap)} 次。只用于证据核验，不发起新探索。`;
+  }
+  return "";
+}
+
 async function executeReviewPass(
   input: ReviewPassInput,
   coverage: CoverageLedger,
@@ -315,7 +452,12 @@ async function executeReviewPass(
 ): Promise<ReviewPassResult> {
   // Zone A 按输入语义二选一：MR 缺省仍是 SYSTEM_PROMPT（逐字节不变）；
   // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
-  const systemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  // lite 只在 MR 路径启用：追加一段模式说明，不改六阶段正文（full 字节不变）。
+  const baseSystemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  const systemPrompt =
+    input.lite === true && input.reviewMode !== "repo"
+      ? `${baseSystemPrompt}\n\n${LITE_SYSTEM_PROMPT_NOTE}`
+      : baseSystemPrompt;
   // Skill 包识别（确定性）：只在本次 diff 命中 skill 根时追加清单；
   // 未命中 = undefined，初始消息、阶段消息与位置门都与全代码路径逐字节一致。
   const skillReview = detectSkillReview(input.diff, input.repoPath);
@@ -341,23 +483,45 @@ async function executeReviewPass(
   const languageRulesText = languageRulesEnabled
     ? buildLanguageRulesText(languageRuleFiles, languageRulesMode)
     : undefined;
+  // 工具预算（大 diff 方案 §8）：按本遍片 / 组与 lite / repo 档派生。
+  const toolBudget = buildReviewToolBudget(input);
+  // lite 确定性计划（R-30）：从本片 diff 生成；`off` 不生成。
+  const litePlan =
+    input.lite === true &&
+    input.reviewMode !== "repo" &&
+    input.runtime.limits.exploration.litePlanMode !== "off"
+      ? buildLiteExplorationPlan(
+          input.diff,
+          input.runtime.limits.exploration.maxPlanItems,
+        )
+      : undefined;
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
-  const phaseBrief =
-    skillReview === undefined && languageRulesText === undefined
-      ? undefined
-      : (index: number): string | undefined => {
-          const parts: string[] = [];
-          if (skillReview !== undefined && index === 4) {
-            parts.push(buildSkillPhase5Override(skillReview, { ruleSkillLoaded }));
-          }
-          if (skillReview !== undefined && index === 5) {
-            parts.push(buildSkillPhase6VerificationNote());
-          }
-          if (index === 4 && languageRulesText !== undefined) {
-            parts.push(languageRulesText);
-          }
-          return parts.length > 0 ? parts.join("\n\n") : undefined;
-        };
+  const phaseBrief = (index: number): string | undefined => {
+    const parts: string[] = [];
+    if (skillReview !== undefined && index === 4) {
+      parts.push(buildSkillPhase5Override(skillReview, { ruleSkillLoaded }));
+    }
+    if (skillReview !== undefined && index === 5) {
+      parts.push(buildSkillPhase6VerificationNote());
+    }
+    if (index === 4 && languageRulesText !== undefined) {
+      parts.push(languageRulesText);
+    }
+    if (input.lite === true && index === 4) {
+      parts.push(LITE_PHASE5_NOTE);
+    }
+    if (
+      index === 4 &&
+      litePlan !== undefined &&
+      input.runtime.limits.retrieval.diffOnly !== true
+    ) {
+      parts.push(formatLitePlanBrief(litePlan));
+    }
+    if ((index === 4 || index === 5) && toolBudget.mode !== "off") {
+      parts.push(toolBudgetBrief(toolBudget, index));
+    }
+    return parts.length > 0 ? parts.join("\n\n") : undefined;
+  };
   // ADR-0109：只有 --repo 停在 base / mixed 侧时才追加可执行提示；head 是大多数
   // 情况，保持初始消息逐字节不变。提示放在 extra section 末尾，模型最后看到。
   const extraSections = [
@@ -436,11 +600,20 @@ async function executeReviewPass(
     input.modelId,
     input.runtime.limits.thinking,
   );
+  const tipsFormatRepairExtras = thinkingExtrasFor(
+    "reply-repair",
+    input.modelId,
+    input.runtime.limits.thinking,
+  );
   const outcome = await runAgentReviewLoop({
     systemPrompt,
     ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
+    ...(input.lite === true ? { lite: true } : {}),
+    ...(input.liteTrigger !== undefined ? { liteTrigger: input.liteTrigger } : {}),
+    ...(litePlan !== undefined ? { litePlan: litePlan.items } : {}),
     initialContextMessages,
     toolkit,
+    toolBudget,
     apiKey: input.apiKey,
     runtime: input.runtime,
     genericReview: input.runtime.limits.genericReview,
@@ -448,6 +621,7 @@ async function executeReviewPass(
     modelId: input.modelId,
     fetch: input.fetch,
     includeLedgerAudit: true,
+    ...(input.abortSignal !== undefined ? { abortSignal: input.abortSignal } : {}),
     usageScope,
     onProgress: input.emit,
     ...(input.shard !== undefined ? { shard: input.shard } : {}),
@@ -469,7 +643,20 @@ async function executeReviewPass(
       timeoutMs: input.runtime.limits.timeouts.oneShotMs,
       retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
       usageScope,
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
       ...(candidateRepairExtras !== undefined ? { wireExtras: candidateRepairExtras } : {}),
+      ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+    }),
+    // tips 四段式格式：确定性修复后仍缺小节时，整个 run 至多一次短修复。
+    tipsFormatRepair: createTipsFormatRepair({
+      baseUrl: repairModel.baseUrl,
+      apiKey: input.apiKey,
+      modelId: input.modelId,
+      timeoutMs: input.runtime.limits.timeouts.oneShotMs,
+      retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
+      usageScope,
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
+      ...(tipsFormatRepairExtras !== undefined ? { wireExtras: tipsFormatRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     }),
   });
@@ -510,6 +697,7 @@ async function executeReviewPass(
             timeoutMs: input.runtime.limits.timeouts.oneShotMs,
             retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
             usageScope,
+            ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
             ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
           },
         })
@@ -558,11 +746,16 @@ async function executeReviewPass(
   const tipsFilter = summarizeTipsFilter(findings, input.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(findings, input.tipsSeverityMin);
   const usageLedger = summarizeUsage(usageScope.ledger, { scope: usageScope.id });
+  const tipsFormat = mergeTipsFormatAudits(outcome.audit.tipsFormat, repair?.audit.tipsFormat);
   const audit: RunAudit = {
     ...outcome.audit,
     coverage: closedCoverage,
     ...(repair !== undefined ? { coverageRepair: repair.audit } : {}),
+    ...(tipsFormat !== undefined ? { tipsFormat } : {}),
     ruleSkill: input.ruleSkillAudit,
+    ...(input.flowSkillAudit !== undefined && input.flowSkillAudit.length > 0
+      ? { flowSkill: input.flowSkillAudit }
+      : {}),
     ...(outcome.audit.skillPassLog !== undefined ? { skillPassLog: persisted.records } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
@@ -628,6 +821,7 @@ async function executeReviewPass(
     finishedAt,
     runDir: input.runDir,
     findings,
+    skillByMergeKey: outcome.skillByMergeKey,
   });
 
   return {
@@ -637,6 +831,7 @@ async function executeReviewPass(
     findings,
     presentationFindings,
     suppressedFindingKeys,
+    skillByMergeKey: outcome.skillByMergeKey,
     usage,
     rounds: outcome.rounds,
     toolCalls: outcome.toolCalls,
@@ -789,6 +984,8 @@ async function persistReviewsEn(args: {
   readonly runDir: string;
   readonly source: string;
   readonly findings: readonly Finding[];
+  /** skill 来源表（ADR-0145）：只用于 reviews_all 导出附加键，不改 Finding */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }): Promise<string> {
   const envelope = buildReviewsExport({
     generatedAt: args.finishedAt,
@@ -797,7 +994,7 @@ async function persistReviewsEn(args: {
     caseId: args.caseId,
     rep: args.rep,
     model: args.modelId,
-    findings: args.findings,
+    findings: attachSkillAttribution(args.findings, args.skillByMergeKey),
   });
   return writeReviewsAll(args.runDir, envelope);
 }

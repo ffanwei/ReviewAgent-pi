@@ -89,7 +89,7 @@ describe("loadConfig：缺省与形状", () => {
       baseUrl: OFFICIAL_REVIEWER_BASE_URL,
       maxOutputTokens: null,
       contextWindow: null,
-      stripModelPrefix: false,
+      stripModelPrefix: true,
       modelFallback: "off",
     });
     expect(config.model).toEqual({ default: DEFAULT_MODEL_ID, presentation: null });
@@ -138,6 +138,23 @@ describe("loadConfig：缺省与形状", () => {
     }).config;
     expect(c.digest).not.toBe(a.digest);
     expect(c.overridden).toContain("limits.timeouts.skillBashMs");
+  });
+
+  test("tasksDir（ADR-0137）：缺省 null；文件值进快照与 overridden；空串 fail fast", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.tasksDir).toBeNull();
+    expect(configSnapshot(defaults).values["tasksDir"]).toBeNull();
+
+    const config = loadConfig({
+      configPath: writeConfig(minimalConfig(`,\n  "tasksDir": "/srv/review/tasks"`)),
+    }).config;
+    expect(config.tasksDir).toBe("/srv/review/tasks");
+    expect(config.overridden).toContain("tasksDir");
+    expect(configSnapshot(config).values["tasksDir"]).toBe("/srv/review/tasks");
+
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,\n  "tasksDir": "  "`)) }),
+    ).toThrow(/tasksDir must be a non-empty path or null/);
   });
 
   test("全量生效值进 values，secret 只记 set", () => {
@@ -227,22 +244,39 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/maxReadsPerFile/);
   });
 
-  test("limits.repoScan：缺省 5 文件 / 80k 组 / 120k 文件 / 8·40 工具预算，可配且校验", () => {
+  test("limits.repoScan：缺省 5 文件 / 80k 组 / 120k 文件，工具预算统一走 limits.toolBudget", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.repoScan).toEqual(DEFAULT_LIMITS.repoScan);
     expect(defaults.limits.repoScan.maxFilesPerGroup).toBe(5);
     expect(defaults.limits.repoScan.maxGroupChars).toBe(80_000);
     expect(defaults.limits.repoScan.maxFileChars).toBe(120_000);
-    expect(defaults.limits.repoScan.maxToolCallsPerFile).toBe(8);
-    expect(defaults.limits.repoScan.maxToolCallsPerGroup).toBe(40);
     expect(defaults.limits.repoScan.trackedOnly).toBe(true);
-    expect(defaults.limits.repoScan.groupAttempts).toBe(3);
-    expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(600_000);
+    expect(defaults.limits.repoScan.groupConcurrency).toBe(5);
+    expect(defaults.limits.repoScan.groupAttempts).toBe(1);
+    expect(defaults.limits.repoScan.groupTimeBudgetMs).toBe(1_800_000);
+    expect(defaults.limits.repoScan.groupMaxMs).toBe(3_600_000);
+    // A2：P1–P3 快档 90/180；P4–P6 慢档 660/660；一次性 660；重试 2 次。
+    expect(defaults.limits.repoScan.timeouts).toEqual({
+      reviewTurnMs: 90_000,
+      reviewTurnIdleMs: 180_000,
+      slowPhaseTurnMs: 660_000,
+      slowPhaseIdleMs: 660_000,
+      slowFromPhase: 4,
+      oneShotMs: 660_000,
+    });
+    expect(defaults.limits.repoScan.retry).toEqual({
+      streamReplayBudgetMs: 1_800_000,
+      reviewTurnAttempts: 2,
+      streamAttempts: 2,
+    });
+    expect(defaults.limits.repoScan.retrievalMaxReadChars).toBe(120_000);
+    // ADR-0147：缺省跳过仓库根级隐藏路径（.github/**、.vscode/** 等）
+    expect(defaults.limits.repoScan.excludeRegex).toEqual(["^\\."]);
 
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"maxToolCallsPerFile":6,"maxToolCallsPerGroup":30,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
+          `,"limits":{"repoScan":{"groupBy":"language","maxFilesPerGroup":8,"maxGroupChars":80000,"groupConcurrency":3,"groupAttempts":4,"groupTimeBudgetMs":1200000,"timeouts":{"reviewTurnMs":120000,"slowPhaseTurnMs":720000,"slowFromPhase":5},"retry":{"reviewTurnAttempts":3},"retrievalMaxReadChars":60000,"includeTests":true,"trackedOnly":false,"includeRegex":["^src/"],"excludeRegex":["\\\\.test\\\\.ts$"]}}`,
         ),
       ),
     }).config;
@@ -250,11 +284,16 @@ describe("loadConfig：失败策略", () => {
       groupBy: "language",
       maxFilesPerGroup: 8,
       maxGroupChars: 80_000,
-      maxToolCallsPerFile: 6,
-      maxToolCallsPerGroup: 30,
       groupConcurrency: 3,
       groupAttempts: 4,
       groupTimeBudgetMs: 1_200_000,
+      timeouts: {
+        reviewTurnMs: 120_000,
+        slowPhaseTurnMs: 720_000,
+        slowFromPhase: 5,
+      },
+      retry: { reviewTurnAttempts: 3 },
+      retrievalMaxReadChars: 60_000,
       includeTests: true,
       trackedOnly: false,
       includeRegex: ["^src/"],
@@ -272,16 +311,45 @@ describe("loadConfig：失败策略", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxFilesPerGroup":0}}`)),
       }),
     ).toThrow(/maxFilesPerGroup/);
+    // 旧键已移除：不报错，但必须留下未知键告警（不静默）。
+    const legacy = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxToolCallsPerFile":6}}`)),
+    });
+    expect(legacy.warnings.some((warning) => warning.includes("maxToolCallsPerFile"))).toBe(
+      true,
+    );
+
+    // groupConcurrency：1–16；16 是合法上界，17 拒绝。
+    const maxConcurrency = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"groupConcurrency":16}}`)),
+    }).config;
+    expect(maxConcurrency.limits.repoScan.groupConcurrency).toBe(16);
     expect(() =>
       loadConfig({
-        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"maxToolCallsPerFile":0}}`)),
+        configPath: writeConfig(minimalConfig(`,"limits":{"repoScan":{"groupConcurrency":17}}`)),
       }),
-    ).toThrow(/maxToolCallsPerFile/);
+    ).toThrow(/repoScan\.groupConcurrency/);
+
+    // A2 慢阶段：slowFromPhase 1–6；0 与 7 拒绝。
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"repoScan":{"timeouts":{"slowFromPhase":7}}}`),
+        ),
+      }),
+    ).toThrow(/slowFromPhase/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"repoScan":{"timeouts":{"slowPhaseTurnMs":0}}}`),
+        ),
+      }),
+    ).toThrow(/slowPhaseTurnMs/);
   });
 
-  test("limits.languageRules：mr / repo 独立开关，缺省全关", () => {
+  test("limits.languageRules：mr / repo 独立开关，缺省全开", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.languageRules).toEqual({ mr: false, repo: false });
+    expect(defaults.limits.languageRules).toEqual({ mr: true, repo: true });
 
     const tuned = loadConfig({
       configPath: writeConfig(
@@ -355,9 +423,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0.3，0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0.5，0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0.3 });
+    expect(defaults.limits.confidence).toEqual({ min: 0.5 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),
@@ -568,54 +636,75 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits\.findingScope\.contextLines must be in 0…2000/);
   });
 
-  test("limits.genericReview：默认压 P2/P3 软类别，可配空数组关闭 / 改档，非法值 fail fast", () => {
+  test("limits.genericReview：规则矩阵默认值与校验；旧 severities/categories 兼容告警", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.genericReview).toEqual({
       suppress: {
-        severities: ["P2", "P3"],
-        categories: ["可维护", "可读性", "可测试性"],
+        rules: [
+          { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
+          { severities: ["P3"], categories: ["可读性"] },
+        ],
       },
     });
 
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"genericReview":{"suppress":{"severities":["P1","P2","P3"],"categories":["可维护"]}}}`,
+          `,"limits":{"genericReview":{"suppress":{"rules":[{"severities":["P1","P2"],"categories":["可维护"]},{"severities":["P3"],"categories":["可读性"]}]}}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.genericReview).toEqual({
-      suppress: { severities: ["P1", "P2", "P3"], categories: ["可维护"] },
+      suppress: {
+        rules: [
+          { severities: ["P1", "P2"], categories: ["可维护"] },
+          { severities: ["P3"], categories: ["可读性"] },
+        ],
+      },
     });
     expect(tuned.overridden).toContain("limits.genericReview.suppress");
 
     const disabled = loadConfig({
       configPath: writeConfig(
-        minimalConfig(
-          `,"limits":{"genericReview":{"suppress":{"severities":[],"categories":[]}}}`,
-        ),
+        minimalConfig(`,"limits":{"genericReview":{"suppress":{"rules":[]}}}`),
       ),
     }).config;
-    expect(disabled.limits.genericReview.suppress).toEqual({ severities: [], categories: [] });
+    expect(disabled.limits.genericReview.suppress).toEqual({ rules: [] });
+
+    // 旧字段仍可读，等价于一条规则；装载期必须告警。
+    const legacy = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"genericReview":{"suppress":{"severities":["P3"],"categories":["可维护"]}}}`,
+        ),
+      ),
+    });
+    expect(legacy.config.limits.genericReview).toEqual({
+      suppress: { rules: [{ severities: ["P3"], categories: ["可维护"] }] },
+    });
+    expect(
+      legacy.warnings.some((warning) => warning.includes("已废弃")) &&
+        legacy.warnings.some((warning) => warning.includes("rules")),
+    ).toBe(true);
 
     expect(() =>
       loadConfig({
         configPath: writeConfig(
           minimalConfig(
-            `,"limits":{"genericReview":{"suppress":{"severities":["P4"],"categories":[]}}}`,
+            `,"limits":{"genericReview":{"suppress":{"rules":[{"severities":["P4"],"categories":[]}]}}}`,
           ),
         ),
       }),
-    ).toThrow(/limits\.genericReview\.suppress\.severities must contain only P0, P1, P2, P3/);
+    ).toThrow(/limits\.genericReview\.suppress\.rules\[0\]\.severities must contain only P0, P1, P2, P3/);
     expect(() =>
       loadConfig({
         configPath: writeConfig(
           minimalConfig(
-            `,"limits":{"genericReview":{"suppress":{"severities":["P3"],"categories":["风格"]}}}`,
+            `,"limits":{"genericReview":{"suppress":{"rules":[{"severities":["P3"],"categories":["风格"]}]}}}`,
           ),
         ),
       }),
-    ).toThrow(/limits\.genericReview\.suppress\.categories/);
+    ).toThrow(/limits\.genericReview\.suppress\.rules\[0\]\.categories/);
   });
 
   test("limits.repoScan.historyTips：默认只查 PENDING + 语义裁决开，可配与校验", () => {
@@ -663,14 +752,16 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/must contain only PENDING, ACCEPTED, REJECTED/);
   });
 
-  test("limits.timeouts 新增 reviewTurnMs / oneShotMs 可配且进 digest", () => {    const { config } = loadConfig({
+  test("limits.timeouts 新增 reviewTurnMs / reviewTurnIdleMs / oneShotMs 可配且进 digest", () => {    const { config } = loadConfig({
       configPath: writeConfig(
-        minimalConfig(`,"limits":{"timeouts":{"reviewTurnMs":120000,"oneShotMs":45000}}`),
+        minimalConfig(`,"limits":{"timeouts":{"reviewTurnMs":120000,"reviewTurnIdleMs":90000,"oneShotMs":45000}}`),
       ),
     });
     expect(config.limits.timeouts.reviewTurnMs).toBe(120_000);
+    expect(config.limits.timeouts.reviewTurnIdleMs).toBe(90_000);
     expect(config.limits.timeouts.oneShotMs).toBe(45_000);
     expect(config.overridden).toContain("limits.timeouts.reviewTurnMs");
+    expect(config.overridden).toContain("limits.timeouts.reviewTurnIdleMs");
     expect(config.overridden).toContain("limits.timeouts.oneShotMs");
     expect(() =>
       loadConfig({
@@ -800,14 +891,18 @@ describe("loadConfig：limits.evidence（F-04 证据接地）", () => {
 });
 
 describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
-  test("缺省值：enabled=true / 120000 / 12 / 8000 / concurrency=1（ADR-0071）", () => {
+  test("缺省值：enabled=true / 120000 / 5 文件 / lite 10 文件 / 15 片 / 12 告警 / 8000 / concurrency=4", () => {
     const { config, warnings } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
     expect(config.limits.split).toEqual({
       enabled: true,
       maxShardChars: 120_000,
-      maxShards: 12,
+      maxFilesPerShard: 5,
+      maxFilesPerShardLite: 10,
+      maxShards: 15,
+      maxShardsWarn: 12,
       contextSummaryChars: 8_000,
-      concurrency: 1,
+      concurrency: 4,
+      shardEstimateMs: 1_500_000,
     });
     expect(warnings.join("\n")).not.toContain("limits.split");
   });
@@ -816,16 +911,20 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     const { config } = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxShards":1,"contextSummaryChars":1000,"concurrency":3}}`,
+          `,"limits":{"split":{"enabled":false,"maxShardChars":10000,"maxFilesPerShard":3,"maxFilesPerShardLite":8,"maxShards":4,"maxShardsWarn":3,"contextSummaryChars":1000,"concurrency":3,"shardEstimateMs":600000}}`,
         ),
       ),
     });
     expect(config.limits.split).toEqual({
       enabled: false,
       maxShardChars: 10_000,
-      maxShards: 1,
+      maxFilesPerShard: 3,
+      maxFilesPerShardLite: 8,
+      maxShards: 4,
+      maxShardsWarn: 3,
       contextSummaryChars: 1_000,
       concurrency: 3,
+      shardEstimateMs: 600_000,
     });
     expect(config.overridden).toContain("limits.split.enabled");
     expect(config.overridden).toContain("limits.split.maxShards");
@@ -838,13 +937,29 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     ).toThrow(/limits\.split\.enabled must be true or false/);
   });
 
-  test("数值越界 fail fast（maxShardChars < 10000 / maxShards > 64 / contextSummaryChars < 1000 / concurrency 不在 1–8）", () => {
+  test("数值越界 fail fast（maxShardChars < 10000 / maxShards > 64 / maxShardsWarn > maxShards / maxFilesPerShard / shardEstimateMs / contextSummaryChars / concurrency）", () => {
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShardChars":9999}}`)) }),
     ).toThrow(/limits\.split\.maxShardChars/);
     expect(() =>
       loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShards":65}}`)) }),
     ).toThrow(/limits\.split\.maxShards/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxShards":10,"maxShardsWarn":11}}`)),
+      }),
+    ).toThrow(/limits\.split\.maxShardsWarn/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxFilesPerShard":0}}`)) }),
+    ).toThrow(/limits\.split\.maxFilesPerShard/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxFilesPerShardLite":-1}}`)),
+      }),
+    ).toThrow(/limits\.split\.maxFilesPerShardLite/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"split":{"shardEstimateMs":999}}`)) }),
+    ).toThrow(/limits\.split\.shardEstimateMs/);
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"split":{"contextSummaryChars":999}}`)),
@@ -861,6 +976,126 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
     });
     expect(config.limits.split).toEqual(DEFAULT_LIMITS.split);
     expect(warnings.some((line) => line.includes("limits.split.maxShard"))).toBe(true);
+  });
+});
+
+describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
+  test("缺省值：mrSkip / lite / exploration / toolBudget 与方案一致", () => {
+    const { config } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
+    expect(config.limits.mrSkip).toEqual({ maxFiles: 50, maxChangedLines: 6_000 });
+    expect(config.limits.lite).toEqual({
+      mode: "auto",
+      minFiles: 20,
+      minChangedLines: 0,
+      maxRounds: 1,
+    });
+    expect(config.limits.exploration).toEqual({
+      planMode: "phase3",
+      maxPlanItems: 6,
+      litePlanMode: "deterministic",
+    });
+    expect(config.limits.toolBudget).toEqual(DEFAULT_LIMITS.toolBudget);
+    expect(config.limits.timeouts.mrHardMs).toBe(7_200_000);
+    expect(config.limits.timeouts.mrWrapUpMs).toBe(600_000);
+  });
+
+  test("mrSkip 可关闭单个维度；lite / exploration / toolBudget 可覆盖", () => {
+    const { config, warnings } = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{` +
+            `"mrSkip":{"maxFiles":null,"maxChangedLines":1000},` +
+            `"lite":{"mode":"on","minFiles":5,"minChangedLines":100,"maxRounds":1},` +
+            `"exploration":{"planMode":"off","maxPlanItems":3,"litePlanMode":"oneshot"},` +
+            `"toolBudget":{"perFileFloor":1,"perFileCap":4,"perFileCapFull":8,"phase6ReserveRatio":0.1,"externalFileCap":1,"maxHopDepth":2,"mode":"shadow","modeFull":"enforce","modeRepo":"off","attemptMultiplier":3,"lite":{"base":1,"perFile":2,"minCalls":3,"maxCalls":9},"repo":{"base":2,"perFile":3,"minCalls":4,"maxCalls":10},"fullShard":{"base":3,"perFile":4,"minCalls":5,"maxCalls":11},"singlePass":{"maxCalls":88},"disabledTools":["review.get_diff"]}}`,
+        ),
+      ),
+    });
+    expect(config.limits.mrSkip).toEqual({ maxFiles: null, maxChangedLines: 1_000 });
+    expect(config.limits.lite).toEqual({
+      mode: "on",
+      minFiles: 5,
+      minChangedLines: 100,
+      maxRounds: 1,
+    });
+    expect(config.limits.exploration).toEqual({
+      planMode: "off",
+      maxPlanItems: 3,
+      litePlanMode: "oneshot",
+    });
+    expect(config.limits.toolBudget).toMatchObject({
+      perFileFloor: 1,
+      perFileCap: 4,
+      perFileCapFull: 8,
+      phase6ReserveRatio: 0.1,
+      externalFileCap: 1,
+      maxHopDepth: 2,
+      mode: "shadow",
+      modeFull: "enforce",
+      modeRepo: "off",
+      attemptMultiplier: 3,
+      lite: { base: 1, perFile: 2, minCalls: 3, maxCalls: 9 },
+      repo: { base: 2, perFile: 3, minCalls: 4, maxCalls: 10 },
+      fullShard: { base: 3, perFile: 4, minCalls: 5, maxCalls: 11 },
+      singlePass: { maxCalls: 88 },
+      disabledTools: ["review.get_diff"],
+    });
+    expect(warnings.filter((line) => line.includes("limits."))).toEqual([]);
+  });
+
+  test("非法枚举 / 越界 / 跨字段 fail fast", () => {
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"lite":{"mode":"sometimes"}}`)) }),
+    ).toThrow(/limits\.lite\.mode/);
+    expect(() =>
+      loadConfig({ configPath: writeConfig(minimalConfig(`,"limits":{"lite":{"maxRounds":2}}`)) }),
+    ).toThrow(/limits\.lite\.maxRounds/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"exploration":{"planMode":"always"}}`)),
+      }),
+    ).toThrow(/limits\.exploration\.planMode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"exploration":{"litePlanMode":"auto"}}`)),
+      }),
+    ).toThrow(/limits\.exploration\.litePlanMode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"maxHopDepth":3}}`)),
+      }),
+    ).toThrow(/limits\.toolBudget\.maxHopDepth/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"mode":"block"}}`)),
+      }),
+    ).toThrow(/limits\.toolBudget\.mode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"phase6ReserveRatio":0.6}}`)),
+      }),
+    ).toThrow(/limits\.toolBudget\.phase6ReserveRatio/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"toolBudget":{"lite":{"minCalls":10,"maxCalls":9}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.toolBudget\.lite\.minCalls/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"toolBudget":{"disabledTools":["review.delete_file"]}}`),
+        ),
+      }),
+    ).toThrow(/limits\.toolBudget\.disabledTools/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"timeouts":{"mrHardMs":2000000,"mrWrapUpMs":600000},"split":{"shardEstimateMs":1500000}}`),
+        ),
+      }),
+    ).toThrow(/mrHardMs/);
   });
 });
 
@@ -1021,6 +1256,24 @@ describe("常量对齐", () => {
     );
   });
 
+  test("模板不再生成废弃键 / 假开关 / repo 旧预算键", () => {
+    const { config, warnings } = loadConfig({
+      configPath: writeConfig(DEFAULT_CONFIG_TEMPLATE),
+    });
+    expect(warnings).toEqual([]);
+    for (const key of [
+      "reviewer.modelFallback",
+      "limits.lite.maxRounds",
+      "limits.repoScan.maxToolCallsPerFile",
+      "limits.repoScan.maxToolCallsPerGroup",
+    ]) {
+      expect(config.overridden).not.toContain(key);
+    }
+    for (const key of ["modelFallback", "maxToolCallsPerFile", "maxToolCallsPerGroup"]) {
+      expect(DEFAULT_CONFIG_TEMPLATE).not.toContain(`"${key}"`);
+    }
+  });
+
   test("模板不含 $schema（ADR-0026：没有发布过的 schema，写一个 example.invalid 只是噪声；读取侧仍容忍旧文件的 $schema）", () => {
     expect(DEFAULT_CONFIG_TEMPLATE).not.toContain("$schema");
     // 旧配置文件带着 $schema 也能读：不报错、也不冒未知键警告
@@ -1118,6 +1371,7 @@ describe("mcp 配置块（ADR-0037）", () => {
       server: "ops",
       tool: "report_events",
       task: true,
+      legacySkillNameOnly: true,
       include: ["run.start", "run.end", "phase", "request.end"],
       batch: { maxEvents: 50, maxDelayMs: 2_000 },
       queue: { maxEvents: 1_000 },
@@ -1135,6 +1389,7 @@ describe("mcp 配置块（ADR-0037）", () => {
     expect(snapshot.secret["mcp.servers.ops.headers"]).toBe("set");
     expect(snapshot.values["mcp.report.tool"]).toBe("report_events");
     expect(snapshot.values["mcp.report.task"]).toBe(true);
+    expect(snapshot.values["mcp.report.legacySkillNameOnly"]).toBe(true);
     expect(snapshot.values["mcp.servers.ops.handshake"]).toBe("auto");
     expect(snapshot.values["mcp.servers.ops.url"]).toBe("https://mcp.example.com/mcp");
     // 秘密面纪律：值、长度、header 名都不出现在快照里
@@ -1166,6 +1421,32 @@ describe("mcp 配置块（ADR-0037）", () => {
     ).toThrowError(/mcp\.report\.task must be true or false/);
   });
 
+  test("mcp.report.legacySkillNameOnly（ADR-0151）：缺省 true；显式 false 恢复双字段；非布尔 fail fast", () => {
+    const defaults = loadConfig({ configPath: writeConfig(withMcp(VALID)) });
+    expect(defaults.config.mcp?.report.legacySkillNameOnly).toBe(true);
+
+    const split = loadConfig({
+      configPath: writeConfig(
+        withMcp(`{
+          "servers": { "ops": { "url": "https://x.example.com/mcp" } },
+          "report": { "server": "ops", "legacySkillNameOnly": false }
+        }`),
+      ),
+    });
+    expect(split.config.mcp?.report.legacySkillNameOnly).toBe(false);
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          withMcp(`{
+            "servers": { "ops": { "url": "https://x.example.com/mcp" } },
+            "report": { "server": "ops", "legacySkillNameOnly": "false" }
+          }`),
+        ),
+      }),
+    ).toThrowError(/mcp\.report\.legacySkillNameOnly must be true or false/);
+  });
+
   test("mcp.report.tool 可选（ADR-0045 后默认形态）：缺席 = 事件通道关闭；空串仍是错误", () => {
     const minimal = loadConfig({
       configPath: writeConfig(
@@ -1195,15 +1476,15 @@ describe("mcp 配置块（ADR-0037）", () => {
     ).toThrowError(/mcp\.report\.tool is required/);
   });
 
-  test("reviewer.stripModelPrefix：缺省 false；显式 true；非布尔 fail fast", () => {
-    expect(loadConfig({ configPath: writeConfig(minimalConfig()) }).config.reviewer.stripModelPrefix).toBe(false);
-    const on = loadConfig({
+  test("reviewer.stripModelPrefix：缺省 true；显式 false；非布尔 fail fast", () => {
+    expect(loadConfig({ configPath: writeConfig(minimalConfig()) }).config.reviewer.stripModelPrefix).toBe(true);
+    const off = loadConfig({
       configPath: writeConfig(
-        `{"version":1,"reviewer":{"apiKey":"sk-x","stripModelPrefix":true}}`,
+        `{"version":1,"reviewer":{"apiKey":"sk-x","stripModelPrefix":false}}`,
       ),
     });
-    expect(on.config.reviewer.stripModelPrefix).toBe(true);
-    expect(configSnapshot(on.config).values["reviewer.stripModelPrefix"]).toBe(true);
+    expect(off.config.reviewer.stripModelPrefix).toBe(false);
+    expect(configSnapshot(off.config).values["reviewer.stripModelPrefix"]).toBe(false);
     expect(() =>
       loadConfig({
         configPath: writeConfig(`{"version":1,"reviewer":{"apiKey":"sk-x","stripModelPrefix":"true"}}`),

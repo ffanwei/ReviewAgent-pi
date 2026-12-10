@@ -16,6 +16,11 @@ export interface ReportConfig {
   readonly tool: string | null;
   /** 业务 tool 开关（ADR-0045）：`mcp.report.task`，缺省 true */
   readonly task: boolean;
+  /**
+   * 临时兼容（ADR-0151）：true = MCP 上报只发 `skillName`，规则 Skill 名
+   * 回填到 `skillName`；false = 维持 `skillName` + `ruleSkillName` 双字段。
+   */
+  readonly legacySkillNameOnly: boolean;
   readonly include: ReadonlySet<McpReportEventType>;
   readonly batch: { readonly maxEvents: number; readonly maxDelayMs: number };
   readonly queue: { readonly maxEvents: number };
@@ -40,6 +45,7 @@ export function resolveReportConfig(config: ResolvedConfig): ReportConfig | null
     server,
     tool: mcp.report.tool ?? null,
     task: mcp.report.task,
+    legacySkillNameOnly: mcp.report.legacySkillNameOnly,
     include: new Set(mcp.report.include),
     batch: mcp.report.batch,
     queue: mcp.report.queue,

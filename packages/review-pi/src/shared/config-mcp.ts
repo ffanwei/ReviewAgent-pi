@@ -62,6 +62,12 @@ export interface McpReportSettings {
    * 缺省 true——老 server 没有这批 tool 时可一行关闭（省得日志一片红字）。
    */
   readonly task: boolean;
+  /**
+   * 临时兼容开关（ADR-0151，缺省 **true**）：MCP 上报只发 `skillName`，
+   * 不发 `ruleSkillName`；规则 Skill 名回填到 `skillName`。生产 server 支持
+   * 双字段后删除本键，恢复只发双字段。
+   */
+  readonly legacySkillNameOnly: boolean;
   readonly include: readonly McpReportEventType[];
   readonly batch: McpReportBatchSettings;
   readonly queue: { readonly maxEvents: number };
@@ -82,6 +88,7 @@ const MCP_REPORT_KEYS = [
   "server",
   "tool",
   "task",
+  "legacySkillNameOnly",
   "include",
   "batch",
   "queue",
@@ -143,6 +150,12 @@ export function parseMcp(raw: unknown, warnings: string[]): McpSettings | null {
   }
   // 业务 tool 开关（ADR-0045）：缺省 true（要业务上报就真调；老 server 一行关闭）
   const task = boolOr(reportObj.task, "mcp.report.task", true);
+  // 临时兼容（ADR-0151）：缺省 true，生产 server 尚未支持 ruleSkillName。
+  const legacySkillNameOnly = boolOr(
+    reportObj.legacySkillNameOnly,
+    "mcp.report.legacySkillNameOnly",
+    true,
+  );
   const include = parseMcpInclude(reportObj.include);
 
   const batchObj = optionalObject(reportObj.batch, "mcp.report.batch", warnings);
@@ -174,6 +187,7 @@ export function parseMcp(raw: unknown, warnings: string[]): McpSettings | null {
       server,
       ...(tool !== undefined ? { tool } : {}),
       task,
+      legacySkillNameOnly,
       include,
       batch,
       queue,

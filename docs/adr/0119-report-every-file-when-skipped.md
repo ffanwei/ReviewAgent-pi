@@ -4,6 +4,10 @@
 **关联**：[ADR-0061](0061-every-diff-file-reported-before-summary.md)（每个变更文件必报）、[ADR-0068](0068-report-every-changed-file-including-filtered.md)（过滤文件也报空 tips）、[ADR-0075](0075-diff-too-large-skip-with-report.md)（跳过检视仍上报的首个文件口径）、[ADR-0078](0078-review-scope-include-exclude-regex.md)（范围正则导致的跳过）
 **范围**：只改跳过交付（`deliverSkip`）的上报粒度；不改跳过判定、退出码、总结模板与 stdout 形状。
 
+> **后续修订（[ADR-0132](0132-mr-review-skip-terminal.md)，2026-12-04）**：
+> 跳过路径的终态调用由 `endTask` 改为 `mrReviewSkip`；逐文件空
+> `mrReviewResult` 与其它顺序不变。
+
 ## Context
 
 `review` 在两种情况下会跳过检视：过滤后 diff 超过体积门（`diff-too-large`）、

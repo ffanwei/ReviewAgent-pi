@@ -225,8 +225,13 @@ export function reviewStreamFn(input: {
   readonly maxRetries?: number;
   /** 服务端 Retry-After 上限毫秒数（pi-ai `maxRetryDelayMs`） */
   readonly maxRetryDelayMs?: number;
-  /** 单次请求（流开始前）超时毫秒数 */
-  readonly timeoutMs?: number;
+  /** 单次请求（流开始前）超时毫秒数；函数形式在每次请求发出时求值 */
+  readonly timeoutMs?: number | (() => number);
+  /**
+   * 流级空闲超时（毫秒）：响应头到达后，body 连续这么久没有新字节即 abort。
+   * 0 / 缺席 = 不启用（ADR-0148）。函数形式在每次请求发出时求值。
+   */
+  readonly idleTimeoutMs?: number | (() => number);
   /**
    * 请求时间线作用域（ADR-0076）。只有装了全局观测器时才真正采集：
    * 未安装 = 不包 body / 不碰流，零行为变化。
@@ -245,6 +250,7 @@ export function reviewStreamFn(input: {
     // model.baseUrl 由 reviewModelOf 落值（目录缺省 = 官方直连），网关档在此
     // 注入显式输出预算——两类会话共用本构造，改一处即覆盖两会话。
     const requestedMaxTokens = maxTokensFor(model.baseUrl, input.maxOutputTokens);
+    const resolvedTimeoutMs = resolveMaybeDynamic(input.timeoutMs);
     // B（ADR-0102）：发送前按窗口余量收窄输出预算。窗口优先取显式配置，
     // 否则用模型目录画像（目录外 id 借用 flash 的 1M，可能不准；A 兜底）。
     const maxTokens = clampOutputBudgetToWindow({
@@ -263,13 +269,18 @@ export function reviewStreamFn(input: {
       ...(input.maxRetryDelayMs !== undefined
         ? { maxRetryDelayMs: input.maxRetryDelayMs }
         : {}),
-      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(resolvedTimeoutMs !== undefined ? { timeoutMs: resolvedTimeoutMs } : {}),
     };
 
     const replay = normalizeReplayPolicy(input.replay);
     const observing = input.timeline !== undefined && hasRequestTimelineSink();
     const typedModel = model as Model<"openai-completions">;
     const baseFetch = input.fetch ?? (globalThis.fetch as FetchFunction);
+    const resolvedIdleTimeoutMs = resolveMaybeDynamic(input.idleTimeoutMs);
+    const idleTimeoutMs =
+      resolvedIdleTimeoutMs !== undefined
+        ? Math.max(0, Math.floor(resolvedIdleTimeoutMs))
+        : 0;
 
     const params: StreamDriveParams = {
       model: typedModel,
@@ -280,9 +291,10 @@ export function reviewStreamFn(input: {
       requestId: nextTimelineRequestId(),
       scope: input.timeline?.scope(),
       baseFetch,
+      idleTimeoutMs,
     };
-    // 零漂移：无观测器且不重放 → 原样返回 provider 流
-    if (!observing && replay.attempts <= 1) {
+    // 零漂移：无观测器、不重放且无 idle 超时 → 原样返回 provider 流
+    if (!observing && replay.attempts <= 1 && idleTimeoutMs <= 0) {
       return deepseekProvider().stream(typedModel, context, providerOptions);
     }
     // 不重放（回放 lane / 显式关闭）→ 保持真流式，只旁挂时间线
@@ -302,6 +314,11 @@ interface StreamDriveParams {
   readonly requestId: number;
   readonly scope: StreamTimelineScope | undefined;
   readonly baseFetch: FetchFunction;
+  readonly idleTimeoutMs: number;
+}
+
+function resolveMaybeDynamic(value: number | (() => number) | undefined): number | undefined {
+  return typeof value === "function" ? value() : value;
 }
 
 function normalizeReplayPolicy(policy: StreamReplayPolicy | undefined): StreamReplayPolicy {
@@ -321,7 +338,10 @@ function driveSingleAttempt(params: StreamDriveParams): AssistantMessageEventStr
   const recorder = createRecorder(params, 0);
   const options: OpenAICompletionsOptions = {
     ...params.providerOptions,
-    fetch: wrapFetchWithTimeline(params.baseFetch, recorder),
+    fetch: wrapFetchWithTimeline(
+      withIdleTimeout(params.baseFetch, params.idleTimeoutMs),
+      recorder,
+    ),
   };
   let stream: AssistantMessageEventStream;
   try {
@@ -392,7 +412,10 @@ function driveWithReplay(params: StreamDriveParams): AssistantMessageEventStream
           ? params.providerOptions
           : withoutProviderCallbacks(params.providerOptions)),
         ...(maxTokens !== undefined ? { maxTokens } : {}),
-        fetch: wrapFetchWithObservedBody(params.baseFetch, recorder),
+        fetch: wrapFetchWithObservedBody(
+          withIdleTimeout(params.baseFetch, params.idleTimeoutMs),
+          recorder,
+        ),
       };
 
       const events: AssistantMessageEvent[] = [];
@@ -549,6 +572,124 @@ function createRecorder(
  * 绝不替换 / 改写异常：原样 rethrow，pi-ai 的重试判定与最终 `errorMessage`
  * 行为零变化。
  */
+/**
+ * 流级空闲超时（ADR-0148）：响应头到达后，body 连续 `idleTimeoutMs` 没有
+ * 新字节就 abort 底层请求并让 body 读取以错误结束。
+ *
+ * 为什么包在 fetch 层：OpenAI SDK 的 `timeout` 在响应头到达时就 clearTimeout，
+ * 覆盖不到 SSE body；这里对每次 `reader.read()` 重新计时，才能打断
+ * 「200 + 永不发字节」的静默流。错误会由 `observeResponseBody` 记为
+ * `bodyError`，从而进入既有流重放/失败面。
+ */
+function withIdleTimeout(underlying: FetchFunction, idleTimeoutMs: number): FetchFunction {
+  if (idleTimeoutMs <= 0) {
+    return underlying;
+  }
+  return async (input, init) => {
+    const external = init?.signal;
+    const controller = new AbortController();
+    const forwardAbort = (): void => controller.abort(external?.reason);
+    if (external?.aborted === true) {
+      controller.abort(external.reason);
+    } else {
+      external?.addEventListener("abort", forwardAbort, { once: true });
+    }
+
+    let response: Response;
+    try {
+      response = await underlying(input, { ...init, signal: controller.signal });
+    } catch (error) {
+      external?.removeEventListener("abort", forwardAbort);
+      throw error;
+    }
+
+    const body = response.body;
+    if (body === null) {
+      external?.removeEventListener("abort", forwardAbort);
+      return response;
+    }
+
+    const reader = body.getReader();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      external?.removeEventListener("abort", forwardAbort);
+    };
+    const fail = (error: unknown): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      const reason = error instanceof Error ? error : new Error(String(error));
+      try {
+        streamController?.error(reason);
+      } catch {
+        // 流已关闭：忽略重复 error
+      }
+      controller.abort(reason);
+      void reader.cancel(reason).catch(() => undefined);
+    };
+    const arm = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        fail(new Error(`stream idle timeout after ${String(idleTimeoutMs)}ms`));
+      }, idleTimeoutMs);
+      (timer as { unref?: () => void }).unref?.();
+    };
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller): void {
+        streamController = controller;
+        arm();
+      },
+      async pull(controller): Promise<void> {
+        if (settled) {
+          return;
+        }
+        try {
+          const chunk = await reader.read();
+          if (settled) {
+            return;
+          }
+          if (chunk.done) {
+            settled = true;
+            cleanup();
+            controller.close();
+            return;
+          }
+          if (chunk.value !== undefined) {
+            controller.enqueue(chunk.value);
+          }
+          arm();
+        } catch (error) {
+          fail(error);
+        }
+      },
+      cancel(reason): Promise<void> {
+        settled = true;
+        cleanup();
+        controller.abort(reason);
+        return reader.cancel(reason);
+      },
+    });
+
+    return new Response(stream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+}
+
 function wrapFetchWithTimeline(
   underlying: FetchFunction,
   recorder: TimelineRecorder,

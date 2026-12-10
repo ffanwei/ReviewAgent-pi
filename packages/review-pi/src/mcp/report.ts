@@ -15,6 +15,7 @@ import { ProtocolError } from "./protocol.js";
 import {
   MCP_FULL_REPO_TOOL_NAMES,
   MCP_TASK_TOOL_NAMES,
+  type AgentReviewTip,
   type FullRepoCurrentTipsArgs,
   type MrReviewResultArgs,
   type SaveReviewSummaryArgs,
@@ -83,6 +84,8 @@ export interface McpReporter {
   readonly task: {
     startTask(args: TaskIdArgs): Promise<TaskCallResult>;
     endTask(args: TaskIdArgs): Promise<TaskCallResult>;
+    /** 跳过检视的终态上报；跳过路径用它替代 `endTask`（ADR-0132） */
+    mrReviewSkip(args: TaskIdArgs): Promise<TaskCallResult>;
     saveReviewSummary(args: SaveReviewSummaryArgs): Promise<TaskCallResult>;
     reportFileResult(args: MrReviewResultArgs): Promise<TaskCallResult>;
   };
@@ -106,6 +109,25 @@ export interface McpReporter {
 export const RETRY_BACKOFF_MS = [100, 400] as const;
 /** 业务 tool 与事件批量：共 3 次尝试（2 次重试），仅瞬时失败重试（ADR-0050） */
 export const MCP_MAX_ATTEMPTS = 3;
+
+/**
+ * 临时兼容（ADR-0151）：生产 MCP server 目前只认 `skillName`。
+ * 规则 Skill 名回填到 `skillName`，并丢弃 `ruleSkillName`；流程 / 主会话不变。
+ * 只改出站报文，不改内部归属表 / tips `source` / reviews_all。
+ */
+export function withLegacySkillName(args: MrReviewResultArgs): MrReviewResultArgs {
+  return {
+    ...args,
+    reviewTips: args.reviewTips.map((tip): AgentReviewTip => {
+      const { skillName, ruleSkillName, ...rest } = tip;
+      const legacyName = ruleSkillName ?? skillName;
+      return {
+        ...rest,
+        ...(legacyName !== undefined ? { skillName: legacyName } : {}),
+      };
+    }),
+  };
+}
 
 export async function createMcpReporter(options: CreateMcpReporterOptions): Promise<McpReporter> {
   const { config } = options;
@@ -350,17 +372,25 @@ export async function createMcpReporter(options: CreateMcpReporterOptions): Prom
   const task = {
     startTask: (args: TaskIdArgs) => callTaskTool(MCP_TASK_TOOL_NAMES.startTask, args),
     endTask: (args: TaskIdArgs) => callTaskTool(MCP_TASK_TOOL_NAMES.endTask, args),
+    mrReviewSkip: (args: TaskIdArgs) =>
+      callTaskTool(MCP_TASK_TOOL_NAMES.mrReviewSkip, args),
     saveReviewSummary: (args: SaveReviewSummaryArgs) =>
       callTaskTool(MCP_TASK_TOOL_NAMES.saveReviewSummary, args),
     reportFileResult: (args: MrReviewResultArgs) =>
-      callTaskTool(MCP_TASK_TOOL_NAMES.mrReviewResult, args),
+      callTaskTool(
+        MCP_TASK_TOOL_NAMES.mrReviewResult,
+        config.legacySkillNameOnly ? withLegacySkillName(args) : args,
+      ),
   };
 
   const fullRepo = {
     startTask: (args: TaskIdArgs) => callTaskTool(MCP_FULL_REPO_TOOL_NAMES.startTask, args),
     endTask: (args: TaskIdArgs) => callTaskTool(MCP_FULL_REPO_TOOL_NAMES.endTask, args),
     reportFileResult: (args: MrReviewResultArgs) =>
-      callTaskTool(MCP_FULL_REPO_TOOL_NAMES.reportFile, args),
+      callTaskTool(
+        MCP_FULL_REPO_TOOL_NAMES.reportFile,
+        config.legacySkillNameOnly ? withLegacySkillName(args) : args,
+      ),
     reportCurrentTips: (args: FullRepoCurrentTipsArgs) =>
       callTaskTool(MCP_FULL_REPO_TOOL_NAMES.currentTips, args),
   };

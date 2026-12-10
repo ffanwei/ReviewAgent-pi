@@ -91,8 +91,8 @@ _Avoid_: 通用 Coding Runtime 复用、把核内当插件树挂接点（DSH 线
 _Avoid_: 双语检视（不存在语言参数化缝）、把结构化字段的英文当作「未完成的翻译」
 
 **候选语义块（Finding.tips）**:
-候选阶段随十三字段契约直接产出的中文意见块（`review` / `suggestion` / `subcategory`）：`reviews_tips_zh.json` 的 12 键 tips 与 `mrReviewResult` 报文共用这一份语义，是**确定性投影**而非二次生成——报文组装零模型调用（ADR-0090）。归一化兜底：缺失时 `review ← description`、`suggestion ← ""`、`subcategory ← ""`，不丢候选。
-_代码面_: `contracts/finding.ts`（`FindingTips`）、`cli/report-payload.ts`（纯投影）、`cli/unified-tips.ts`。
+候选阶段随十三字段契约直接产出的中文意见块（`review` / `suggestion` / `subcategory`）：`reviews_tips_zh.json` 的 12 键 tips 与 `mrReviewResult` 报文共用这一份语义，是**确定性投影**而非二次生成——报文组装零模型调用（ADR-0090）。`review` 固定为 `#### [问题描述]` + `#### [影响评估]`，`suggestion` 固定为 `#### [重构思路]` + `#### [修改示例]`（可用代码块 / 配置 / 命令 / 文档片段；无示例写「不适用：<原因>」）。生成侧由提示词约束，代码做确定性标题重排与代码围栏修复；仍缺小节时整个 run 至多一次有界短修复，失败保留原文并记审计 `tipsFormat`。归一化兜底：缺失时 `review ← description`、`suggestion ← ""`、`subcategory ← ""`，不丢候选。规则 Skill 候选的 `rule` 优先取规则文件 `#### 规则ID：<数字>` 中的数字（如 `"1852"`），其次 frontmatter id，最后 skill 名；主会话 finding 的 `ruleId` 恒为 `null`。
+_代码面_: `contracts/finding.ts`（`FindingTips`）、`loop/tips-sections.ts`（四段式解析 / 确定性修复）、`loop/tips-repair.ts`（一次有界短修复）、`finding/rule-id.ts`、`cli/report-payload.ts`（纯投影）、`cli/unified-tips.ts`。
 _Avoid_: 语义生成（那是被退役的第二次调用）、翻译（候选本来就是中文）
 
 **策略驱动器（Review Driver）**:
@@ -131,11 +131,11 @@ _Avoid_: 回合（那是 agent 的一轮消息 + 工具）、轮次（那是六�
 _Avoid_: 字节数（记的是增量字符数）、token（增量 ≠ token）
 
 **MCP 上报（MCP Reporting）**:
-检视进程向外部 MCP 服务（HTTP + JSON-RPC，`mcp.servers` / `mcp.report` 配置）的外发能力，**两层语义**共用同一连接与握手：(1) **事件上报**（ADR-0037）——进度事件批量塞进单个 tool 的 `events` 数组，`(streamId, seq)` 幂等、可重试、背压丢最旧，字段白名单（正文/路径/秘密永不出进程）；(2) **业务调用**（ADR-0045）——`startTask` / `endTask` / `saveReviewSummary` / `mrReviewResult` 四个 tool 的任务生命周期与结果上报：片级 `mrReviewResult` 每片 findings 定型后就发（报文与 `reviews_tips_zh.json` **同源复用**——同一份统一生成的两个投影：报文 = 片级即发、结构字段从严；tips = 聚合落盘、12 键），总结在统一 tips 落盘后发；总结的输入口径 = `mrReviewResult` **实际成功上报**的意见集合（ADR-0057——未上报条目不进总结）；三种「零」共用四节结构与指标，但说明句 / 星级按事实区分：零上报写「未向平台上报任何检视意见」、无可检视文件写「无可检视文件，跳过检视」，两者都不作星级评价（ADR-0103）。；片级报文生成全量一次失败（超时 / 截断 / 非法 JSON）时按条数**二分重试**，最多两层、拆分批次单次尝试且串行（ADR-0058——成功批次照常上报，仍失败条目逐条留痕；正常路径零额外调用、提示词与报文字节不变）；`saveReviewSummary` 之前 diff 的**每个变更文件**都必须有一条 `mrReviewResult`（ADR-0061——无意见或报文生成失败的文件都发空 `reviewTips`；空包不登记 finding，总结仍按 ADR-0057 统计）。**变更文件全集取过滤前 diff**（ADR-0068）：被 `limits.testFiles.skip` / `limits.mrFilter.excludeGlobs` / lockfile / 生成物 / minified / binary 预过滤剔除的文件同样在收尾补报一条空 tips（stderr 一行 `已补报 N 个变更文件 / 0 条意见`），只有整个 diff 解析不出任何文件路径时才只打一行 stderr 不调用。两层共用的纪律：**旁路**（任何失败只落 stderr 一行、永不改退出码）；业务调用最多 3 次尝试（仅传输 / 超时 / HTTP 5xx 瞬时失败重试，ADR-0050），另受 `mcp.report.task`（缺省 `true`）开关。业务调用的**序列化**仍是严格串行（每个调用都 await）；为应对服务端异步处理导致前端回调乱序，`mrReviewResult` 全部结束后与 `saveReviewSummary` 结束后各加一段**固定 5 秒沉降**（ADR-0053；临时措施，不是顺序契约，服务端支持序号后删除，见 `docs/待优化维护清单.md`）。
+检视进程向外部 MCP 服务（HTTP + JSON-RPC，`mcp.servers` / `mcp.report` 配置）的外发能力，**两层语义**共用同一连接与握手：(1) **事件上报**（ADR-0037）——进度事件批量塞进单个 tool 的 `events` 数组，`(streamId, seq)` 幂等、可重试、背压丢最旧，字段白名单（正文/路径/秘密永不出进程）；(2) **业务调用**（ADR-0045）——`startTask` / `endTask` / `saveReviewSummary` / `mrReviewResult` 四个 tool 的任务生命周期与结果上报：片级 `mrReviewResult` 每片 findings 定型后就发（报文与 `reviews_tips_zh.json` **同源复用**——同一份统一生成的两个投影：报文 = 片级即发、结构字段从严；tips = 聚合落盘、12 键），总结在统一 tips 落盘后发；总结的输入口径 = `mrReviewResult` **实际成功上报**的意见集合（ADR-0057——未上报条目不进总结）；三种「零」共用四节结构与指标，但说明句 / 星级按事实区分：零上报写「未向平台上报任何检视意见」、无可检视文件写「无可检视文件，跳过检视」，两者都不作星级评价（ADR-0103）。；片级报文生成全量一次失败（超时 / 截断 / 非法 JSON）时按条数**二分重试**，最多两层、拆分批次单次尝试且串行（ADR-0058——成功批次照常上报，仍失败条目逐条留痕；正常路径零额外调用、提示词与报文字节不变）；`saveReviewSummary` 之前 diff 的**每个变更文件**都必须有一条 `mrReviewResult`（ADR-0061——无意见或报文生成失败的文件都发空 `reviewTips`；空包不登记 finding，总结仍按 ADR-0057 统计）。**变更文件全集取过滤前 diff**（ADR-0068）：被 `limits.testFiles.skip` / `limits.mrFilter.excludeGlobs` / lockfile / 生成物 / minified / binary 预过滤剔除的文件同样在收尾补报一条空 tips（stderr 一行 `已补报 N 个变更文件 / 0 条意见`），只有整个 diff 解析不出任何文件路径时才只打一行 stderr 不调用。两层共用的纪律：**旁路**（任何失败只落 stderr 一行、永不改退出码）；业务调用最多 3 次尝试（仅传输 / 超时 / HTTP 5xx 瞬时失败重试，ADR-0050），另受 `mcp.report.task`（缺省 `true`）开关；两条跳过检视路径（diff 超界 / 无可检视文件）在 `saveReviewSummary` 后以 `mrReviewSkip` 收尾，不再发 `endTask`（ADR-0132）。`mrReviewResult` / `fullRepoReportReviewResult` 的 `reviewTips[]` 另有可选 `skillName` / `ruleSkillName`（ADR-0133 / ADR-0144）；生产 MCP server 尚未支持 `ruleSkillName` 期间由 `mcp.report.legacySkillNameOnly`（缺省 true）临时只发 `skillName` 并把规则名回填（ADR-0151，server 支持后删除）。PR 与全仓的业务调用都留痕到 `<tasks 根>/<taskId>/runs/mcp.json`（全仓见 ADR-0134）。分片检视时 `mrReviewResult` 按片归属过滤：每片只上报本片文件，保证同一变更文件恰好一条（ADR-0139；单遍不启用该过滤，模型给出的 diff 外意见仍照常上报）。业务调用的**序列化**仍是严格串行（每个调用都 await）；为应对服务端异步处理导致前端回调乱序，`mrReviewResult` 全部结束后与 `saveReviewSummary` 结束后各加一段**固定 5 秒沉降**（ADR-0053；临时措施，不是顺序契约，服务端支持序号后删除，见 `docs/待优化维护清单.md`）。
 _Avoid_: 遥测（不上传指标）、把业务调用塞进事件批量通道（业务调用不可丢、要立刻知道结果）、双向 MCP（我们只是 client，不做 resources/prompts）
 
 **LLM 调用重试（LLM Call Retry）**:
-模型网关调用的瞬时失败重试能力（ADR-0051）。**分层实现**：Agent 内会话（主检视回合 / 规则 Skill 会话）透传 pi-ai 的 `maxRetries` / `maxRetryDelayMs` / `timeoutMs`，只重试**请求建立阶段**；核外一次性调用（片级报文 / 收尾总结 / 内置呈现引擎 / smoke 探针）走本仓 `shared/llm-retry.ts` 的统一原语。次数口径恒为**总尝试次数（含首次）**；缺省 3 次，smoke 缺省 1 次（诊断命令不重试）。只有传输失败 / 超时 / 408 / 409 / 429 / 5xx / `x-should-retry: true` 可重试；确定性 4xx、配额类 429、超 `maxRetryAfterMs` 的 `Retry-After`、非 JSON / 空 completion 不重试。**流已开始后断开不再直接失败**：由 [流中断重放]（ADR-0077）在本仓 `streamFn` 层缓冲重发，仍不做整回合重放。配置面 `limits.retry` 与 `limits.timeouts.reviewTurnMs` / `oneShotMs`；离线回放 lane 固定单次尝试。一次性调用缺省超时 300 s（ADR-0062：大 MR 报文单次可输出 1.6 万 tokens）。
+模型网关调用的瞬时失败重试能力（ADR-0051）。**分层实现**：Agent 内会话（主检视回合 / 规则 Skill 会话）透传 pi-ai 的 `maxRetries` / `maxRetryDelayMs` / `timeoutMs`，只重试**请求建立阶段**；核外一次性调用（片级报文 / 收尾总结 / 内置呈现引擎 / smoke 探针）走本仓 `shared/llm-retry.ts` 的统一原语。次数口径恒为**总尝试次数（含首次）**；缺省 3 次，smoke 缺省 1 次（诊断命令不重试）。只有传输失败 / 超时 / 408 / 409 / 429 / 5xx / `x-should-retry: true` 可重试；确定性 4xx、配额类 429、超 `maxRetryAfterMs` 的 `Retry-After`、非 JSON / 空 completion 不重试。**流已开始后断开不再直接失败**：由 [流中断重放]（ADR-0077）在本仓 `streamFn` 层缓冲重发，仍不做整回合重放。**流已建立但长期无字节**由 [流级空闲超时]（ADR-0148）在 fetch 层打断：`limits.timeouts.reviewTurnIdleMs` 缺省 180s，每读到一个 chunk 重置，触发后按流失败进入重放。MR 单遍 / 分片共用 `mrHardMs − mrWrapUpMs` 总截止，取消信号直达 Agent 与 one-shot（ADR-0149）；单遍在截止后再等 5s 宽限强制返回，Skill 会话 abort 后同样最多等 5s（ADR-0150）。配置面 `limits.retry` 与 `limits.timeouts.reviewTurnMs` / `reviewTurnIdleMs` / `oneShotMs`；离线回放 lane 固定单次尝试。一次性调用缺省超时 300 s（ADR-0062：大 MR 报文单次可输出 1.6 万 tokens）。
 _Avoid_: 全局重试开关（分层各有边界）、断线续传（流中断不重试）、把「重试次数」当配置口径（一律写总尝试次数）
 
 **流中断重放（Stream Replay）**:
@@ -165,8 +165,8 @@ _Avoid_: 输入校验（过泛）、分片（那是「分片检视」的另一�
 _Avoid_: 截断（预过滤是整块剔除，不是截行）、静默丢弃（无审计即违规）、把 range regex 说成 glob（两种方言并存，接口文案必须写明）
 
 **分片检视（Sharded Review）**:
-过滤后 diff 超过 `limits.split.maxShardChars`（缺省 12 万字符，ADR-0071）时，按 `diff --git` 文件块**贪心装箱**拆成 N 片（只切文件块、绝不切 hunk；每块恰好出现一次、顺序 = diff 顺序），每片串行跑一次完整六阶段 + 规则 Skill 会话，最后按 `(file, line, title)` 确定性合并 findings 并重编号 `F001…`。单片路径（`limits.split.enabled=false` 或 diff ≤ 预算且无截取）与旧实现**逐字节相同**。**单个文件块**超过 `maxShardChars` 时不报错，而是按整 hunk 截取（保留文件头 + 前缀若干个完整 hunk，尾部整 hunk 丢弃；ADR-0070），留痕写审计尾键 `shardTruncation` 并在 stderr 报一行；唯一一片是截取片时也走分片路径。每片的输入 = 本片 diff + 其他文件的路径/增删摘要（不是证据源）；聚合 `runId` = 第 1 片 `runId`；任何一片失败都无聚合产物（不输出部分结果），已成功片的产物保留在 `runs/shards/attempt-<ts>/sNN/`（ADR-0039）。
-_Avoid_: 切 hunk（破坏行号与证据链）、静默截断（截取必须留痕 `shardTruncation`）、并行分片（v1 串行）
+过滤后 diff 超过 `limits.split.maxShardChars`（缺省 12 万字符，ADR-0071）**或可派发文件数超过 `maxFilesPerShard`（缺省 5）**时，按 `diff --git` 文件单元**贪心装箱**拆成 N 片（同一路径多块合并、只切文件块、绝不切 hunk；每块恰好出现一次、顺序 = diff 顺序）。每片按片内文件数 / 字符双上限装箱，非 lite 缺省 5 文件/片、lite 档缺省 10 文件/片（ADR-0146），缺省 4 并发（ADR-0112 / ADR-0142）；片数 > `maxShardsWarn`（12）告警，> `maxShards`（15）在派发前整次跳过。单片路径（`split.enabled=false` 或未超预算且无截取）与旧实现**逐字节相同**。**单个文件块**超过 `maxShardChars` 时不报错，而是按整 hunk 截取（保留文件头 + 前缀若干个完整 hunk，尾部整 hunk 丢弃；ADR-0070），留痕写审计尾键 `shardTruncation` 并在 stderr 报一行；唯一一片是截取片时也走分片路径。每片的输入 = 本片 diff + 其他文件的路径/增删摘要（不是证据源）；聚合 `runId` = 第 1 片 `runId`。片内六阶段可按整份 MR 的 `dispatchFiles` 走 lite（只跑 Phase 5/6、固定 1 轮）；每片有每文件工具预算与 Phase 6 独立预留；85 分钟停派、110 分钟尽力中止，未到达片按文件空 tips 并记 `not-reached(budget)`。模型 / 工具错误仍走失败路径；时间预算内的部分完成保留已完成片并明确标覆盖缺口（ADR-0139）。
+_Avoid_: 切 hunk（破坏行号与证据链）、静默截断（截取必须留痕 `shardTruncation`）、把部分完成写成“未发现缺陷”（必须标覆盖缺口）
 
 **代码智能语言（Code Intelligence Languages）**:
 符号 / 引用 / 调用链工具扫描的语言集合，由 `codeintel.languages` 决定（缺省 `"auto"` = 跟随本版本已实现的解析器，当前 `java` / `typescript` / `python` / `go` / `cpp`；数组 = 只启用列出语言；空数组 = 显式关闭）。语言 id 清单在 `contracts/languages.ts`，注册表在 `analysis/language-support.ts`（id / displayName / 语法变体 / 注释前缀 / extractor / 签名渲染 / 懒加载 `createParser`），未实现的条目**装载期告警并丢弃**。符号模型语言无关（`CodeSymbol` + `isCallableKind` + `owner`），每语言提取在 `analysis/extractors/<lang>.ts`；`codeintel.excludeGlobs` 排除依赖与生成物（`--no-ignore` 的确定性要求）。检视本体不限语言——该开关只影响符号级工具；0 源文件时工具返回 `no supported source files detected …`（ADR-0040、ADR-0041、ADR-0042）。
@@ -179,11 +179,11 @@ _Avoid_: 多语言检视（检视本来就全语言）、语言包（实际是�
 _Avoid_: session、会话记录（都与 pi 内核的 `Session` 子系统撞名）、日志（过泛）
 
 **检视意见导出（Review Findings Export）**:
-一次检视的 Finding 清单落盘成的对外消费产物：`reviews_all.json` 是全部意见的真源口径（ADR-0090 起中文自然语言 + 结构化英文，恒产；原名 `reviews_en.json` 已更名），中文侧另有按文件分组的中文意见 `reviews_tips_zh.json`（有 finding 且有覆盖时**必产**）—两份都落在 `<tasks 根>/<taskId>/runs/`，同一次 run 覆盖重写，**不是**测量的第四个真源。`reviews_zh.json` 已停产（ADR-0022）；控制台 stdout 与 `reviews_all.json` 同源中文、无 `presentation` 键（ADR-0065 / ADR-0090）。进程 cwd 只放一份下游约定名副本 `review-result.json`（与真源逐字节相同，ADR-0027；另有隐藏的 session 索引，见「Session 索引」）。tips **只有一个生产者**（ADR-0090）：**候选阶段直接产出的 `Finding.tips` 语义块**（`review` / `suggestion` / `subcategory` 随候选十三字段契约产出，12 键 = 10 键 + `id` + `level`，只增不删）——不再有任何「第二次语义生成」模型调用；MCP 报文与 tips 是同一份语义的确定性投影。业务开 / 关同一条路径。字段口径（ADR-0052）：`severity` 四档（P0→Fatal / P1→Major / P2→Minor / P3→Suggestion，与 `level` 同值）；`confidence` 三档（≥0.7 High / ≥0.5 Medium / 其余 Low）；配置 `limits.confidence.min`（0–1，缺省 0.3）在生成前丢弃 `confidence < min` 的意见，**只作用于中文 tips**（`reviews_tips_zh.json` 与 `mrReviewResult.reviewTips`），`reviews_all.json` / stdout 恒全量；丢弃条数与阈值记入审计 / `run.json` 的 `tipsFilter`。另配 `limits.severity.min`（`P0`–`P3`，缺省 `P3` = 不过滤）按严重级过滤同一组产物（中文 tips + MCP 上报），全部意见真源恒全量，留痕键为 `severityFilter`。另有 `limits.genericReview.suppress`（缺省 `severities=["P2","P3"]`、`categories=["可维护","可读性","可测试性"]`）在呈现层隐藏通用检视的轻微 / 建议类意见（只作用于中文 tips + MCP 上报，`reviews_all.json` / stdout 仍保留全量）；MR 与 repo 共用，用户传入的规则 Skill 候选不走该过滤器（Skill 会话另有「Skill 优先」尾注），留痕键为审计 / `run.json` 的 `genericReview`。测试文件由 `limits.testFiles.skip`（缺省 `false`，ADR-0092）控制：开启时在**检视输入阶段**按文件块整块剔除（不进 diff，因而不产 findings / tips / MCP 上报），留痕走 `mrFilter` 的 `test` 原因；同样在输入阶段生效的还有 `limits.mrFilter.excludeGlobs`（ADR-0069，glob 列表，留痕 `mrFilter` 的 `exclude` 原因）；它们与上述输出侧过滤不同，改变的是被检视的输入集合。检视意见的位置范围由 `limits.findingScope`（ADR-0064，缺省开启，默认 hunk ±10 行）在**候选拦截链**判定：文件不在本遍 diff 或落在变更 hunk 之外的意见按 `OUT_OF_SCOPE` 丢弃，只留审计 `rejections` / `rejectionCounts`，findings / tips / MCP 三处口径一致；关闭后不再构建位置范围。
+一次检视的 Finding 清单落盘成的对外消费产物：`reviews_all.json` 是全部意见的真源口径（ADR-0090 起中文自然语言 + 结构化英文，恒产；原名 `reviews_en.json` 已更名；skill 来源的 finding 另带可选 `skillName` / `ruleSkillName` / `ruleId`，无 skill 时省略且字节不变，stdout / `run.json` 不带，ADR-0145），中文侧另有按文件分组的中文意见 `reviews_tips_zh.json`（有 finding 且有覆盖时**必产**）—两份都落在 `<tasks 根>/<taskId>/runs/`，同一次 run 覆盖重写，**不是**测量的第四个真源。`reviews_zh.json` 已停产（ADR-0022）；控制台 stdout 与 `reviews_all.json` 同源中文、无 `presentation` 键（ADR-0065 / ADR-0090）。进程 cwd 只放一份下游约定名副本 `review-result.json`（与真源逐字节相同，ADR-0027；另有隐藏的 session 索引，见「Session 索引」）。tips **只有一个生产者**（ADR-0090）：**候选阶段直接产出的 `Finding.tips` 语义块**（`review` / `suggestion` / `subcategory` 随候选十三字段契约产出，12 键 = 10 键 + `id` + `level`，只增不删）——不再有任何「第二次语义生成」模型调用；MCP 报文与 tips 是同一份语义的确定性投影。业务开 / 关同一条路径。字段口径（ADR-0052）：`severity` 四档（P0→Fatal / P1→Major / P2→Minor / P3→Suggestion，与 `level` 同值）；`confidence` 三档（≥0.7 High / ≥0.5 Medium / 其余 Low）；配置 `limits.confidence.min`（0–1，缺省 0.5）在生成前丢弃 `confidence < min` 的意见，**只作用于中文 tips**（`reviews_tips_zh.json` 与 `mrReviewResult.reviewTips`），`reviews_all.json` / stdout 恒全量；丢弃条数与阈值记入审计 / `run.json` 的 `tipsFilter`。另配 `limits.severity.min`（`P0`–`P3`，缺省 `P3` = 不过滤）按严重级过滤同一组产物（中文 tips + MCP 上报），全部意见真源恒全量，留痕键为 `severityFilter`。另有 `limits.genericReview.suppress.rules`（缺省：可测试性全等级；可读性只 P3）按「severity × category」规则列表在呈现层隐藏通用检视建议类意见（命中任一规则即隐藏；只作用于中文 tips + MCP 上报，`reviews_all.json` / stdout 仍保留全量）；MR 与 repo 共用，用户传入的规则 Skill 候选不走该过滤器（Skill 会话另有「Skill 优先」尾注），留痕键为审计 / `run.json` 的 `genericReview`（`policy.rules` + `dropped` / `bySeverity` / `byCategory`）。测试文件由 `limits.testFiles.skip`（缺省 `false`，ADR-0092）控制：开启时在**检视输入阶段**按文件块整块剔除（不进 diff，因而不产 findings / tips / MCP 上报），留痕走 `mrFilter` 的 `test` 原因；同样在输入阶段生效的还有 `limits.mrFilter.excludeGlobs`（ADR-0069，glob 列表，留痕 `mrFilter` 的 `exclude` 原因）；它们与上述输出侧过滤不同，改变的是被检视的输入集合。检视意见的位置范围由 `limits.findingScope`（ADR-0064，缺省开启，默认 hunk ±10 行）在**候选拦截链**判定：文件不在本遍 diff 或落在变更 hunk 之外的意见按 `OUT_OF_SCOPE` 丢弃，只留审计 `rejections` / `rejectionCounts`，findings / tips / MCP 三处口径一致；关闭后不再构建位置范围。
 _Avoid_: reviews.json（单数形已废）、评论列表、检视报告（REPORT.md 是另一物）
 
 **运行落盘根（Runs Root）**:
-`--taskId` 决定的任务目录 `<tasks 根>/<taskId>/`（tasks 根缺省 `~/.PiAgent/tasks`，`--tasks-dir` 可覆盖），本次检视的全部留痕都在其下：`runs/`（`run.json` 记录 / `session-*.json` 转录 / `reviews_*.json` 意见导出 / `review-pi.log` CLI 运行日志）与 `audit/<ts>.json`（审计），规则包解压缓存在 `.cache/rule-skills/`。分片检视时每片的转录/审计/片内 `reviews_all.json` 落在 `runs/shards/attempt-<ts>/sNN/` 与 `audit/shards/attempt-<ts>/sNN/`，顶层只留聚合产物。一个任务目录就是一次 run 的输出根：没有 case / rep / source 目录层，`caseId` 只作为数据字段（ADR-0032、ADR-0033、ADR-0039）。
+`--taskId` 决定的任务目录 `<tasks 根>/<taskId>/`（tasks 根判定高→低：`--tasks-dir` → 配置 `tasksDir` → POSIX 且 `/opt` 可写时的 `/opt/review-pi/tasks` → `~/.PiAgent/tasks`，ADR-0033 / ADR-0137），本次检视的全部留痕都在其下：`runs/`（`run.json` 记录 / `session-*.json` 转录 / `reviews_*.json` 意见导出 / `review-pi.log` CLI 运行日志）与 `audit/<ts>.json`（审计），规则包解压缓存在 `.cache/rule-skills/`。分片检视时每片的转录/审计/片内 `reviews_all.json` 落在 `runs/shards/attempt-<ts>/sNN/` 与 `audit/shards/attempt-<ts>/sNN/`，顶层只留聚合产物。一个任务目录就是一次 run 的输出根：没有 case / rep / source 目录层，`caseId` 只作为数据字段（ADR-0032、ADR-0033、ADR-0039）。维护由 `review-pi clean` 承担：缺省 dry-run、`--apply` 才删，`--task` / `--older-than` 或 `--keep-latest` 至少给一个边界；根同 review 判定，`--root` / `--all-known` 扩展；调度留在外部（ADR-0138）。
 _Avoid_: 输出目录（泛指；本仓改称任务目录，旧 `--out` 已随 ADR-0033 移除）、runs 根（与历史 `runs/phase2-*` 实验目录混淆）
 
 **任务（taskId）**:
@@ -191,13 +191,13 @@ _Avoid_: 输出目录（泛指；本仓改称任务目录，旧 `--out` 已随 A
 _Avoid_: runId（那是首次模型请求时刻的产物 id，迟到且只属本地）、远程任务 id（暗示另有一个 id 要传）
 
 **Session 索引（Session Index）**:
-`review` 成功后写在**进程 cwd** 的隐藏文件 `.review-pi-session.json`：只含本次 run 的寻址信息（`taskId` / 绝对 `tasksDir` / `runId` / 主与 skill 转录的绝对路径），不含检视内容与秘密；每次成功 run 整份覆盖，失败 run 不写（ADR-0036）。**version 2**：主转录是数组 `mains[]`（分片时按 `s01 → s02 → …`，单遍长度为 1），读取端兼容 v1 的单个 `main`。由 `review-pi export` 消费：缺省读它并在**一行**内打印路径（逗号 + 空格分隔；分片按 `s01 主 → s01 skill → s02 主 → …` 顺序），`--taskId` 改为从 `<tasks 根>/<id>` 的 `run.json` 反推（分片读 `shards[].transcriptFile`），`--path <dir>` 平铺复制到目标目录。该命令不加载配置、不需要 key、不调模型。ADR-0027 的「cwd 只留 `review-result.json`」由此局部修订。ADR-0072 后 `export` **缺省返回 OpenCode 兼容版**（同 run 的 `<runs>/opencode/session-*.json`），`--native` 切回 pi 原生转录。
+`review` 成功后写在**进程 cwd** 的隐藏文件 `.review-pi-session.json`：只含本次 run 的寻址信息（`taskId` / 绝对 `tasksDir` / `runId` / 主与 skill 转录的绝对路径），不含检视内容与秘密；每次成功 run 整份覆盖，失败 run 不写（ADR-0036）。**version 2**：主转录是数组 `mains[]`（分片时按 `s01 → s02 → …`，单遍长度为 1），读取端兼容 v1 的单个 `main`。由 `review-pi export` 消费：缺省读它并在**一行**内打印路径（逗号 + 空格分隔；分片按 `s01 主 → s01 skill → s02 主 → …` 顺序），`--taskId` 改为从 `<tasks 根>/<id>` 的 `run.json` 反推（分片读 `shards[].transcriptFile`），`--path <dir>` 平铺复制到目标目录。该命令不依赖配置（cwd 索引路径零配置读取；`--taskId` 反推时 best-effort 读取配置 `tasksDir`，缺文件 / 解析失败即按缺省根，ADR-0137）、不需要 key、不调模型。ADR-0027 的「cwd 只留 `review-result.json`」由此局部修订。ADR-0072 后 `export` **缺省返回 OpenCode 兼容版**（同 run 的 `<runs>/opencode/session-*.json`），`--native` 切回 pi 原生转录。
 _Avoid_: 会话记录（那是转录本身）、配置文件（索引只存路径）、缓存（它不加速任何东西）
 
 ### 离线回放
 
 **回放轨迹（Trace）**:
-一次运行的请求指纹 → 响应原文配对集合；工具面按 digest 去重（schema v2 的 `toolsVariants`，v1 为共享一份）；与录制时的夹具仓强绑定，改夹具必须重录。`large-mr` 是唯一走**真网关录制**的轨迹（大 MR + MCP 业务上报），其余五条由 canned 语料生成。
+一次运行的请求指纹 → 响应原文配对集合；工具面按 digest 去重（schema v2 的 `toolsVariants`，v1 为共享一份）；与录制时的夹具仓强绑定，改夹具必须重录。`large-mr` 是唯一按真实大 MR + MCP 业务上报录制的轨迹（2026-12-08 无网关凭据时，以旧 trace 的冻结响应搭本地 oracle 重录请求字节；模型输出仍是录制时的真实响应），其余五条由 canned 语料生成。
 _代码面_: `packages/review-pi/testdata/traces/*.json`（ADR-0048 / ADR-0049）。
 _Avoid_: 录制文件（暗示原始流量）、语料（那是 `testdata/golden/` 的纯文本回复）
 
@@ -253,26 +253,30 @@ _Avoid_: CWE（那是通用公共分类）
 **DTS**:
 缺陷跟踪系统（Jira/Bugzilla 类），Knowledge Engine 的缺陷数据源之一。
 
+**流程 Skill（Flow Skill）**:
+用户通过 `--skill` 显式传入的独立检视流程/方法包：与规则 Skill 同包格式、同独立会话机制，但在规则 Skill **之前**执行，产出候选与规则候选一起交 Phase 6 裁定；与规则 Skill 互不可见，同名不互相覆盖（ADR-0144）。
+_Avoid_: 与规则 Skill 混称（裸称 skill 无法区分两类车道）、主检视流程（六阶段主流程是另一层）
+
 **规则 Skill（Rule Skill）**:
-被检视项目自带的规则技能包，随项目投放并随项目版本化，为该项目提供"按项目规则怎么检视"的指引。
-_Avoid_: 项目规则（Zone B 稳定中层内的规则槽位，另一落点）、C3 Knowledge（规则 Skill 不进入检索语料）、skill（裸称会与开发态技能包及内核 skill 混淆）
+被检视项目自带的规则技能包，随项目投放并随项目版本化，为该项目提供"按项目规则怎么检视"的指引；通过 `--rule-skill-zip` / `--rule-skill` 显式传入，在流程 Skill 之后执行（ADR-0144）。
+_Avoid_: 项目规则（Zone B 稳定中层内的规则槽位，另一落点）、C3 Knowledge（规则 Skill 不进入检索语料）、skill（裸称会与流程 Skill、开发态技能包及内核 skill 混淆）
 
 **规则检索（Rule Retrieval）**:
 依据规则 Skill 的 SKILL.md 指引，把该 skill 的规则库收敛为「本次变更适用的规则集」的过程；其产物是适用规则集，findings 是它的下游。
 _Avoid_: 规则执行（暗示「跑脚本」这一实现手段）、规则包装载（只指 zip / 已解压目录的装载动作）
 
 **规则合并（Rule Merge）**:
-多个规则 Skill 的产出汇入同一条候选流、共用同一套证据纪律的合并语义；按传入先后执行，合并按同根因语义去重（同文件 / 同 category / ±5 行 + rule 或标题相似度），但不判定谁对；语义不同的意见并置。
+流程 Skill、规则 Skill 与主会话候选汇入同一条候选流、共用同一套证据纪律的合并语义；按执行先后合并，按同根因语义去重（同文件 / 同 category / ±5 行 + rule 或标题相似度），同根因冲突时**流程 Skill > 规则 Skill > 主候选**，同车道内先执行者胜出（ADR-0143 / ADR-0144）；但不判定谁对，语义不同的意见并置。
 _代码面_: `mergeSkillCandidates`（`gate/candidate-merge.ts`），同根因键 = `finding/finding-key.ts`。
 _Avoid_: 结果聚合、取并集（都太泛）、规则裁决（合并不判定谁对）
 
 **规则技能执行器（Rule Skill Executor）**:
-执行规则检索的运行时实体：以检视会话在候选阶段结束时的上下文为种子，按传入顺序逐个 skill 独立运行，把每个规则 Skill 收敛为适用规则集并产出候选 findings，再交回检视会话裁定。
+执行 skill 检视的运行时实体：以检视会话在候选阶段结束时的上下文为种子，按执行顺序（流程 Skill → 规则 Skill）逐个 skill 独立运行，把每个 skill 收敛为检视结论并产出候选 findings，再交回检视会话裁定。
 _代码面_: 一次执行称 **skill pass**（`knowledge/skill-pass.ts`；审计留痕 `skillPassLog[]`）；单个执行器的运行期依赖收在 `tools/skill-bash.ts`。
 _Avoid_: skill 运行（与内核 Session / run 撞名）、脚本运行器（窄化为「只跑脚本」，丢掉「按 SKILL.md 执行」）
 
 **规则包信任边界（Rule-Skill Trust）**:
-规则 Skill 只从**显式输入**装载（`--rule-skill-zip` / `--rule-skill <dir>` / `--skill <dir>`，一次可传多个：逗号列表或重复旗标；`--skill` 当前是 `--rule-skill` 的同义输入）——不扫描被检视仓库的 `.review-rules/`，没有显式输入就没有规则包。**一个包就是一个 skill**（ADR-0034：包内 ≥2 个 skill 一律降级，没有包内消歧旗标）；**同名 skill 后装载者胜出**（装载序 zip → `--rule-skill` → `--skill`，故 `--skill` 覆盖同名版本）；值位置的空串 / 纯空白按未传处理（ADR-0044 后续修订）。理由：规则包会指挥 skill 会话的 `bash` 工具执行进程，默认信任「被检视仓库自带的包」等于允许任意仓库在检视方机器上执行代码（ADR-0027）。
+流程/规则 Skill 只从**显式输入**装载（`--skill <dir>` 流程 Skill；`--rule-skill-zip <zip>` / `--rule-skill <dir>` 规则 Skill；一次可传多个：逗号列表或重复旗标）——不扫描被检视仓库的 `.review-rules/`，没有显式输入就没有规则包。**一个包就是一个 skill**（ADR-0034：包内 ≥2 个 skill 一律降级，没有包内消歧旗标）；**同名 skill 只可能在同一车道内互相覆盖**（流程与规则同名两条都保留；同车道内后装载者胜出，规则车道装载序 zip → `--rule-skill` 目录）；值位置的空串 / 纯空白按未传处理（ADR-0044 后续修订）。理由：规则包会指挥 skill 会话的 `bash` 工具执行进程，默认信任「被检视仓库自带的包」等于允许任意仓库在检视方机器上执行代码（ADR-0027）。
 _Avoid_: 规则包自动发现、约定目录（历史 ADR-0012/0014 的旧口径）、沙箱（当前没有沙箱，这是显式授权而非隔离）
 
 ### 模型接入

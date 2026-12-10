@@ -236,3 +236,29 @@ test("枚举：include / exclude 按相对路径过滤，exclude 优先", async 
     ]),
   );
 });
+
+test("枚举：excludeRegex ^\\. 只跳过根级隐藏路径，不影响嵌套隐藏文件（ADR-0147）", async () => {
+  const root = tempRepo();
+  write(root, ".github/workflows/ci.yml", "on: push\n");
+  write(root, ".eslintrc.json", "{}\n");
+  write(root, "src/.generated.ts", "export const x = 1;\n");
+  write(root, "src/a.ts", "export const a = 1;\n");
+
+  const result = await enumerateRepoFiles({
+    repoPath: root,
+    maxFiles: 10,
+    maxFileChars: 1_000,
+    excludeRegexes: [/^\./],
+  });
+
+  expect(result.files.map((file) => file.path)).toEqual([
+    "src/.generated.ts",
+    "src/a.ts",
+  ]);
+  expect(result.skipped).toEqual(
+    expect.arrayContaining([
+      { path: ".github/workflows/ci.yml", reason: "excluded-path" },
+      { path: ".eslintrc.json", reason: "excluded-path" },
+    ]),
+  );
+});

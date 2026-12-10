@@ -1,54 +1,63 @@
 import { expect, test } from "vitest";
 
-import { formatTipReview, formatTipSuggestion } from "./tip-format.js";
+import {
+  formatTipBlocksPair,
+  formatTipReview,
+  formatTipSuggestion,
+} from "./tip-format.js";
 
-// ADR-0111：输出面只补 Markdown 段落，不改文字与已有换行。
+// 四段式 Markdown：历史标签确定性转规范标题，正文只重排不增删。
 
-test("review：影响评估前没有换行时补空行", () => {
+test("review：历史标签转 `#### [问题描述]` / `#### [影响评估]`", () => {
   expect(formatTipReview("[缺陷类型] 文件句柄泄漏。影响评估：fd 耗尽。")).toBe(
-    "[缺陷类型] 文件句柄泄漏。\n\n影响评估：fd 耗尽。",
+    "#### [问题描述]\n\n文件句柄泄漏。\n\n#### [影响评估]\n\nfd 耗尽。",
   );
 });
 
-test("suggestion：代码示例前没有换行时补空行，示例内容另起一行", () => {
+test("suggestion：历史标签转 `#### [重构思路]` / `#### [修改示例]`", () => {
   expect(formatTipSuggestion("[重构思路] 加 defer。代码示例：`defer f.Close()`")).toBe(
-    "[重构思路] 加 defer。\n\n代码示例：\n`defer f.Close()`",
+    "#### [重构思路]\n\n加 defer。\n\n#### [修改示例]\n\n`defer f.Close()`",
   );
 });
 
-test("suggestion：fenced code block 从行首开始", () => {
+test("suggestion：fenced code block 保持完整并从小节正文开始", () => {
   expect(formatTipSuggestion("[重构思路] 加 defer。代码示例：```go\ndefer f.Close()\n```")).toBe(
-    "[重构思路] 加 defer。\n\n代码示例：\n```go\ndefer f.Close()\n```",
+    "#### [重构思路]\n\n加 defer。\n\n#### [修改示例]\n\n```go\ndefer f.Close()\n```",
   );
 });
 
-test("已经有段落分隔时原样保留（幂等）", () => {
-  const review = "[缺陷类型] 文件句柄泄漏。\n\n影响评估：fd 耗尽。";
-  const suggestion = "[重构思路] 加 defer。\n\n代码示例：\n`defer f.Close()`";
+test("已经是规范四段式时原样保留（幂等）", () => {
+  const review = "#### [问题描述]\n\n文件句柄泄漏。\n\n#### [影响评估]\n\nfd 耗尽。";
+  const suggestion = "#### [重构思路]\n\n加 defer。\n\n#### [修改示例]\n\n```go\ndefer f.Close()\n```";
   expect(formatTipReview(review)).toBe(review);
   expect(formatTipReview(formatTipReview(review))).toBe(review);
   expect(formatTipSuggestion(suggestion)).toBe(suggestion);
   expect(formatTipSuggestion(formatTipSuggestion(suggestion))).toBe(suggestion);
 });
 
-test("单换行也算已有换行，不强行改成空行", () => {
-  const review = "[缺陷类型] 文件句柄泄漏。\n影响评估：fd 耗尽。";
-  expect(formatTipReview(review)).toBe(review);
+test("跨字段：四节都写在 review 时拆回 review / suggestion", () => {
+  const all =
+    "#### [问题描述]\n\n泄漏。\n\n#### [影响评估]\n\nfd 耗尽。\n\n#### [重构思路]\n\n加 defer。\n\n#### [修改示例]\n\n`defer f.Close()`";
+  expect(formatTipBlocksPair(all, "")).toEqual({
+    review: "#### [问题描述]\n\n泄漏。\n\n#### [影响评估]\n\nfd 耗尽。",
+    suggestion: "#### [重构思路]\n\n加 defer。\n\n#### [修改示例]\n\n`defer f.Close()`",
+  });
 });
 
-test("支持方括号标签；标签在开头或无标签时不动", () => {
-  expect(formatTipReview("[缺陷类型] 泄漏。[影响评估] fd 耗尽。")).toBe(
-    "[缺陷类型] 泄漏。\n\n[影响评估] fd 耗尽。",
+test("无标题的纯文本：补该字段的第一节标题", () => {
+  expect(formatTipReview("文件句柄泄漏，fd 耗尽。")).toBe(
+    "#### [问题描述]\n\n文件句柄泄漏，fd 耗尽。",
   );
-  expect(formatTipSuggestion("[重构思路] 加 defer。[代码示例] `defer f.Close()`")).toBe(
-    "[重构思路] 加 defer。\n\n[代码示例]\n`defer f.Close()`",
-  );
-  expect(formatTipReview("影响评估：只有标签")).toBe("影响评估：只有标签");
-  expect(formatTipSuggestion("没有任何标签")).toBe("没有任何标签");
+  expect(formatTipSuggestion("加 defer。")).toBe("#### [重构思路]\n\n加 defer。");
 });
 
-test("首尾空白被裁掉，内部文字不变", () => {
-  expect(formatTipReview("  [缺陷类型] 泄漏。影响评估：fd 耗尽。  ")).toBe(
-    "[缺陷类型] 泄漏。\n\n影响评估：fd 耗尽。",
-  );
+test("空文本保持为空（不编造小节）", () => {
+  expect(formatTipReview("   ")).toBe("");
+  expect(formatTipSuggestion("")).toBe("");
+});
+
+test("墙内 `####` 不被误当作小节标题", () => {
+  const suggestion =
+    "#### [重构思路]\n\n改配置。\n\n#### [修改示例]\n\n```md\n#### [问题描述]\n这是示例文本\n```";
+  expect(formatTipSuggestion(suggestion)).toBe(suggestion);
 });

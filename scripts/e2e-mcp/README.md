@@ -46,10 +46,17 @@ node scripts/e2e-mcp/make-large-mr.mjs --check-only  # 只校验现有 diff 是�
 | | `--host <addr>` | `127.0.0.1` | 监听地址（默认只本机可达） |
 | `run-e2e.mjs` | `--server-url <url>` | `http://127.0.0.1:7317` | 已运行的 MCP server 地址 |
 | | `--task-id <id>` | `e2e-large-mr-<ISO 时间戳>` | 本次任务 id（本地目录名 + 远端任务标识同值） |
+| | `--user-config <path>` | `~/.PiAgent/PiAgent.jsonc`（或 `E2E_USER_CONFIG`） | 临时配置的来源；可用离线网关配置 |
 
 `run-e2e.mjs` 需要 `~/.PiAgent/PiAgent.jsonc` 里已有可用的 `reviewer.apiKey` 与
 `model.default`（只读，不打印、不改写）；`mcp.servers.e2e` 与事件 tool 由脚本注入
-临时配置。跑前先 `pnpm build:presentation`，否则 bin 的新鲜度门会拒跑。
+临时配置。跑前先 `pnpm build:dist`，否则 bin 的新鲜度门会拒跑。
+
+规则包 zip 不进版本库；新 clone 若缺 `testdata/rule-skills/general-code-review.zip`，先重建：
+
+```bash
+tar -a -c -f packages/review-pi/testdata/rule-skills/general-code-review.zip -C packages/review-pi/testdata/rule-skills general-code-review
+```
 
 ## 起 server
 
@@ -72,13 +79,15 @@ node scripts/e2e-mcp/run-e2e.mjs  # 需要 server 已在 7317 监听
 
 `run-e2e.mjs` 会：
 
-1. 读用户配置 `~/.PiAgent/PiAgent.jsonc`，把 `mcp.servers.e2e` 与
-   `mcp.report = { server: "e2e", tool: "report_events" }` 注入一份**临时配置**
-   `.tmp-gen/e2e-large-mr/PiAgent.e2e.jsonc`（gitignored，含用户密钥，绝不提交）；
+1. 读用户配置 `~/.PiAgent/PiAgent.jsonc`（可用 `--user-config <path>` 或
+   `E2E_USER_CONFIG` 指向别的文件，例如离线 oracle 的临时配置），把
+   `mcp.servers.e2e` 与 `mcp.report = { server: "e2e", tool: "report_events" }`
+   注入一份**临时配置** `.tmp-gen/e2e-large-mr/PiAgent.e2e.jsonc`（gitignored，
+   含用户密钥，绝不提交）；
 2. 调 `POST /api/reset` + `POST /api/expect`；
 3. 以 `--repo testdata/repos/large-mr --mr-diff testdata/e2e/large-mr.diff
    --rule-skill-zip testdata/rule-skills/general-code-review.zip` 起真实检视；
-4. 跑完对照三份证据：server 内存状态、`runs/mcp.json`、`runs/reviews_en.json`。
+4. 跑完对照三份证据：server 内存状态、`runs/mcp.json`、`runs/reviews_all.json`。
 
 ### 断言口径（ADR-0061）
 
@@ -101,7 +110,7 @@ node scripts/e2e-mcp/run-e2e.mjs  # 需要 server 已在 7317 监听
 PiAgent.e2e.jsonc           # 临时配置（含密钥，勿提交）
 stdout.log / stderr.log     # 检视进程原始输出
 tasks/<taskId>/runs/mcp.json
-tasks/<taskId>/runs/reviews_en.json
+tasks/<taskId>/runs/reviews_all.json
 tasks/<taskId>/runs/reviews_tips_zh.json
 tasks/<taskId>/runs/review-pi.log
 ```

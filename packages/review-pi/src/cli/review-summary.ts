@@ -48,6 +48,7 @@ export const NO_REPORTED_NOTE = "本次检视未向平台上报任何检视意�
 
 /** 过滤后没有任何可检视文件（ADR-0103） */
 export const NO_REVIEWABLE_NOTE = "无可检视文件，跳过检视。";
+export const SKIPPED_BY_LIMIT_NOTE = "本次检视按配置上限跳过，未检视任何文件，不作星级评价。";
 
 /** 零上报时的星级行：绝不把「没上报」评成「没问题」 */
 export const UNREPORTED_STAR_LINE = "—（未上报任何检视意见，不作星级评价）";
@@ -533,7 +534,11 @@ function validatePrioritySection(
   return null;
 }
 
-export type ZeroSummaryReason = "no-findings" | "unreported" | "no-reviewable-files";
+export type ZeroSummaryReason =
+  | "no-findings"
+  | "unreported"
+  | "no-reviewable-files"
+  | "skipped-by-limit";
 
 /**
  * 三种「零」共用四节结构与指标，但说明句 / 星级按事实区分（ADR-0103）：
@@ -548,7 +553,9 @@ export function renderZeroFindingSummary(
       ? { note: NO_FINDING_NOTE }
       : reason === "unreported"
         ? { note: NO_REPORTED_NOTE, starLine: UNREPORTED_STAR_LINE }
-        : { note: NO_REVIEWABLE_NOTE, starLine: NOT_REVIEWED_STAR_LINE };
+        : reason === "no-reviewable-files"
+          ? { note: NO_REVIEWABLE_NOTE, starLine: NOT_REVIEWED_STAR_LINE }
+          : { note: SKIPPED_BY_LIMIT_NOTE, starLine: NOT_REVIEWED_STAR_LINE };
   return renderStructuredSummary(
     { findings: [], ...(metrics !== undefined ? { metrics } : {}) },
     { includePriority: false, ...variant },

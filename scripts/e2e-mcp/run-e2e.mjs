@@ -13,10 +13,12 @@
  *
  * The user's `~/.PiAgent/PiAgent.jsonc` is read (never printed) and a copy with
  * an injected `mcp` block is written to `.tmp-gen/e2e-large-mr/`. The real user
- * config is not modified.
+ * config is not modified. Pass `--user-config <path>` (or set
+ * `E2E_USER_CONFIG`) to use another config source, e.g. an offline gateway.
  *
  * Usage:
  *   node scripts/e2e-mcp/run-e2e.mjs [--server-url http://127.0.0.1:7317]
+ *     [--user-config <path>] [--no-rule-skill]
  */
 
 import { spawn } from "node:child_process";
@@ -49,13 +51,16 @@ const RULE_SKILL_ZIP = join(
   "general-code-review.zip",
 );
 const CLI_ENTRY = join(REPO_ROOT, "packages", "review-pi", "bin", "review-pi.js");
-const USER_CONFIG = join(homedir(), ".PiAgent", "PiAgent.jsonc");
 
 const argv = process.argv.slice(2);
 function argValue(name, fallback) {
   const index = argv.indexOf(name);
   return index >= 0 && argv[index + 1] !== undefined ? argv[index + 1] : fallback;
 }
+const USER_CONFIG = argValue(
+  "--user-config",
+  process.env.E2E_USER_CONFIG ?? join(homedir(), ".PiAgent", "PiAgent.jsonc"),
+);
 const SERVER_URL = (argValue("--server-url", "http://127.0.0.1:7317")).replace(/\/+$/, "");
 const TASK_ID = argValue("--task-id", `e2e-large-mr-${new Date().toISOString().replace(/[:.]/g, "-")}`);
 /** A/B 档：`--no-rule-skill` 不传 --rule-skill-zip，用于对比规则 Skill 的增量。 */
@@ -175,13 +180,13 @@ function assertPrerequisites(diffFiles) {
   }
   const cliCompiled = join(REPO_ROOT, "packages", "review-pi", "dist", "cli", "main.js");
   if (!existsSync(cliCompiled)) {
-    fail("compiled CLI entry is missing; run pnpm build:presentation first");
+    fail("compiled CLI entry is missing; run pnpm build:dist first");
   }
   const distMtime = statSync(cliCompiled).mtimeMs;
   for (const source of ["src/cli/main.ts", "src/mcp/report.ts", "src/mcp/task-tools.ts"]) {
     const full = join(REPO_ROOT, "packages", "review-pi", source);
     if (existsSync(full) && statSync(full).mtimeMs > distMtime) {
-      fail(`compiled CLI is stale (${source} is newer); run pnpm build:presentation`);
+      fail(`compiled CLI is stale (${source} is newer); run pnpm build:dist`);
     }
   }
 }
@@ -270,7 +275,7 @@ function verifyArtifacts(state, diffFiles) {
   const problems = [];
   const runsDir = join(TASKS_DIR, TASK_ID, "runs");
   const mcpLog = readJsonFile(join(runsDir, "mcp.json"), "runs/mcp.json", problems);
-  const reviewsEn = readJsonFile(join(runsDir, "reviews_en.json"), "runs/reviews_en.json", problems);
+  const reviewsAll = readJsonFile(join(runsDir, "reviews_all.json"), "runs/reviews_all.json", problems);
   const tipsPath = join(runsDir, "reviews_tips_zh.json");
   const tipsZh = existsSync(tipsPath) ? readJsonFile(tipsPath, "runs/reviews_tips_zh.json", problems) : undefined;
 
@@ -285,16 +290,16 @@ function verifyArtifacts(state, diffFiles) {
     const failed = calls.filter((call) => call.ok !== true);
     if (failed.length > 0) problems.push(`runs/mcp.json contains ${failed.length} failed calls`);
   }
-  if (reviewsEn !== undefined) {
-    const findings = Array.isArray(reviewsEn) ? reviewsEn : reviewsEn.findings;
-    if (!Array.isArray(findings)) problems.push("reviews_en.json has no findings array");
+  if (reviewsAll !== undefined) {
+    const findings = Array.isArray(reviewsAll) ? reviewsAll : reviewsAll.findings;
+    if (!Array.isArray(findings)) problems.push("reviews_all.json has no findings array");
   }
   if (tipsZh !== undefined && !Array.isArray(tipsZh) && typeof tipsZh !== "object") {
     problems.push("reviews_tips_zh.json has an unexpected shape");
   }
   const logPath = join(runsDir, "review-pi.log");
   if (!existsSync(logPath)) problems.push("runs/review-pi.log missing");
-  return { problems, mcpLog, reviewsEn, tipsZh, runsDir };
+  return { problems, mcpLog, reviewsAll, tipsZh, runsDir };
 }
 
 function printReport(state, diffFiles, run, artifacts) {
@@ -326,7 +331,7 @@ function printReport(state, diffFiles, run, artifacts) {
   lines.push("");
   lines.push("artifacts:");
   lines.push(`  ${join(artifacts.runsDir, "mcp.json")}`);
-  lines.push(`  ${join(artifacts.runsDir, "reviews_en.json")}`);
+  lines.push(`  ${join(artifacts.runsDir, "reviews_all.json")}`);
   lines.push(`  ${join(artifacts.runsDir, "reviews_tips_zh.json")}`);
   lines.push(`  ${join(artifacts.runsDir, "review-pi.log")}`);
   lines.push(`  ${run.stdoutPath}`);

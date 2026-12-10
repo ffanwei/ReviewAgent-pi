@@ -7,7 +7,7 @@
  *
  * 命令面：
  * - review：配置 fail fast（缺 reviewer.apiKey / 坏文件）→ 单形态检视
- *   （规则 Skill；无规则包照跑并在 stderr 提示）→ 审计/记录落盘（--out）→
+ *   （流程 / 规则 Skill；无 skill 照跑并在 stderr 提示）→ 审计/记录落盘（--out）→
  *   stdout 单 JSON 文档（render.ts，已测；恒英文，不做任何呈现翻译——ADR-0065）；
  * - smoke：双探针（网关健康 + 模型可达，gateway-probe.ts 已测）→ stdout
  *   人话报告；
@@ -48,6 +48,7 @@ import { calculateCost } from "@earendil-works/pi-ai";
 
 import type { Finding } from "../contracts/finding.js";
 import type { RunProgressSink } from "../contracts/progress.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import { runDirPath } from "../run/run-record.js";
 import { LifecycleCollector } from "../export/lifecycle.js";
 import {
@@ -72,6 +73,7 @@ import { measureDiffScale } from "../run/mr-boundary-guard.js";
 import { listChangedFilePaths } from "../run/mr-input.js";
 import { runReviewOutcome, type ReviewRunOutcome } from "../run/review-run.js";
 import { runExportCommand } from "./export-command.js";
+import { runCleanCommand } from "./clean-command.js";
 import { runRepoSpikeCommand } from "./repo-spike-command.js";
 import {
   ConfigError,
@@ -172,10 +174,12 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       `review-pi: ${item.flag} ${JSON.stringify(item.pattern)} 不是合法正则，已忽略（${item.reason}）\n`,
     );
   }
-  // 落盘根（ADR-0033）：tasks 根（`--tasks-dir` 或 ~/.PiAgent/tasks）+ 任务 id；
+  // 落盘根（ADR-0033 / ADR-0137）：`--tasks-dir` > 配置 tasksDir > 缺省根
+  // （POSIX 且 /opt 可写时 /opt/review-pi/tasks，否则 ~/.PiAgent/tasks）+ 任务 id；
   // 其下仍是 runs/ + audit/ + .cache/（ADR-0032 的目录内形态不变）。
   const tasksRoot = resolveTasksRoot({
     ...(args.tasksDir !== undefined ? { tasksDir: args.tasksDir } : {}),
+    configTasksDir: config.tasksDir,
   });
   const runsRoot = taskDirPath(tasksRoot, args.taskId);
   // 运行日志（与 session 转录同目录）：stderr 全量镜像 + 未捕获异常堆栈，
@@ -218,7 +222,12 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       mrPath,
       taskId: args.taskId,
       tasksRoot,
-      tasksDirFromFlag: args.tasksDir !== undefined,
+      tasksDirSource:
+        args.tasksDir !== undefined
+          ? "flag"
+          : config.tasksDir !== null
+            ? "config"
+            : "default",
       configPath: config.path,
       modelId,
       ...(args.ignoredModel !== undefined ? { ignoredModel: args.ignoredModel } : {}),
@@ -338,6 +347,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           label: { readonly index: number; readonly total: number },
           findings: readonly Finding[],
           files: readonly string[],
+          skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
         ) => {
           // 报文生成 + 逐文件上报都在这个回调里；单独计时，便于和审计拆账。
           const startedAt = Date.now();
@@ -346,6 +356,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
               label,
               findings,
               files,
+              skillByMergeKey,
               taskId: args.taskId,
               repoPath,
               reporter: activeReporter,
@@ -425,6 +436,12 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           `review-pi: 分片检视 ${String(event.shards.total)} 片` +
             `（单片上限 ${String(config.limits.split.maxShardChars)} 字符）\n`,
         );
+        if (event.shards.total > config.limits.split.maxShardsWarn) {
+          process.stderr.write(
+            `review-pi: 分片数超过告警线 ${String(config.limits.split.maxShardsWarn)}；` +
+              `继续检视，片数硬上限 ${String(config.limits.split.maxShards)}\n`,
+          );
+        }
       }
       progress?.onEvent(event);
       activeReporter?.sink(event);
@@ -463,11 +480,8 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         runsRoot,
         rep: 1,
         ...(args.ruleSkillZips !== undefined ? { ruleSkillZips: args.ruleSkillZips } : {}),
-        ...(args.ruleSkillDirs !== undefined || args.skillDirs !== undefined
-          ? {
-              ruleSkillDirs: [...(args.ruleSkillDirs ?? []), ...(args.skillDirs ?? [])],
-            }
-          : {}),
+        ...(args.ruleSkillDirs !== undefined ? { ruleSkillDirs: args.ruleSkillDirs } : {}),
+        ...(args.skillDirs !== undefined ? { skillDirs: args.skillDirs } : {}),
         ...(args.strictRuleSkill !== undefined ? { strictRuleSkill: args.strictRuleSkill } : {}),
         ...(includeFilter !== undefined || excludeFilter !== undefined
           ? {
@@ -492,18 +506,35 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       progress?.dispose();
       stageClock.auditMs = Date.now() - startedAt;
       process.stderr.write(`review-pi: ${outcome.skip.message}（跳过检视）\n`);
+      // ADR-0132：两条跳过路径（diff 超界 / 无可检视文件）的终态上报用
+      // `mrReviewSkip` 替代 `endTask`；其余工具与顺序不变。标记须在
+      // `finally → finalizeDelivery → finish()` 之前落下。
+      taskLifecycle?.markSkipped();
       const delivered = await deliverSkip({
         identity: { caseId: args.caseId, taskId: args.taskId },
         skip: outcome.skip,
         ...(changedFiles.length > 0 ? { files: changedFiles } : {}),
         // ADR-0100：无文件可检视的总结与零意见同模板——变更规模取过滤前
         // diff（变更文件全集口径），预算 / 资源为 0。
-        ...(outcome.skip.reason === "no-reviewable-files"
+        // 大 diff 跳过门（文件数 / 变更行 / 片数 / 纯删除）取过滤后的指标。
+        ...(outcome.skip.reason !== "diff-too-large"
           ? {
               metrics: {
-                changedFiles: diffScale?.files ?? changedFiles.length,
+                changedFiles:
+                  outcome.skip.reason === "no-reviewable-files"
+                    ? (diffScale?.files ?? changedFiles.length)
+                    : "metrics" in outcome.skip
+                      ? (outcome.skip.metrics?.files ?? diffScale?.files ?? changedFiles.length)
+                      : (diffScale?.files ?? changedFiles.length),
                 changedHunks: diffScale?.hunks ?? null,
-                changedLines: diffScale?.changedLines ?? null,
+                changedLines:
+                  outcome.skip.reason === "no-reviewable-files"
+                    ? (diffScale?.changedLines ?? null)
+                    : "metrics" in outcome.skip
+                      ? (outcome.skip.metrics?.changedLines ??
+                        diffScale?.changedLines ??
+                        null)
+                      : (diffScale?.changedLines ?? null),
                 modelCalls: 0,
                 inputTokens: 0,
               },
@@ -767,6 +798,7 @@ const USAGE_SOURCE_ORDER: readonly UsageSource[] = [
   "skill",
   "reply-repair",
   "candidate-repair",
+  "tips-format-repair",
   "coverage-repair",
   "finding-verification",
   "history-verdict",
@@ -780,6 +812,7 @@ const USAGE_SOURCE_LABEL: Readonly<Record<UsageSource, string>> = {
   skill: "规则 Skill",
   "reply-repair": "解析修复",
   "candidate-repair": "候选修复",
+  "tips-format-repair": "意见格式修复",
   "coverage-repair": "覆盖补漏",
   "finding-verification": "独立证伪",
   "history-verdict": "历史意见裁决",
@@ -875,7 +908,7 @@ function exitGracefully(code: number): void {
  * dry-run 也写（它同样是“执行过程”，只是不触模型）。日志是旁路：打不开只
  * 警告，检视照跑。
  */
-function openRepoRunLog(args: RepoSpikeCliArgs): void {
+function openRepoRunLog(args: RepoSpikeCliArgs, config?: ResolvedConfig): void {
   try {
     const outDir =
       args.outDir !== undefined
@@ -883,6 +916,7 @@ function openRepoRunLog(args: RepoSpikeCliArgs): void {
         : taskDirPath(
             resolveTasksRoot({
               ...(args.tasksDir !== undefined ? { tasksDir: args.tasksDir } : {}),
+              configTasksDir: config?.tasksDir ?? null,
             }),
             args.taskId,
           );
@@ -905,9 +939,9 @@ function main(): void {
   // 不做任何 env 覆盖、不回写 process.env。警告（未知键 / 钉死键 / 权限）
   // 走 stderr，不改退出码。
   //
-  // version（ADR-0079）与 export（ADR-0036）例外：纯展示 / 纯文件系统命令，
-  // 不加载配置、不碰 key、不做 .env.local 探测——换机器 / CI 里没有配置文件
-  // 也应能回答当前是哪个版本。
+  // version（ADR-0079）与 export（ADR-0036）例外：主流程不为它们装载配置。
+  // export 的 tasks 根解析在命令内部 best-effort 读取配置（ADR-0137），不碰 key、
+  // 不做 .env.local 探测——换机器 / CI 里没有配置文件也应能回答当前是哪个版本。
   if (parsed.command === "version") {
     const code = runVersionCommand(parsed.args);
     exitGracefully(code);
@@ -917,14 +951,13 @@ function main(): void {
     runExportCommand(parsed.args).then((code) => exitGracefully(code)).catch(reportErrorAndExit);
     return;
   }
-  // 全仓命令：运行日志先于 dry-run / 配置装载打开，枚举、分组、组执行与
-  // 收尾的全部 stderr（进度 / 告警 / 失败原因）实时镜像到
-  // `<out>/runs/review-pi.log`。dry-run 同样留痕，便于复盘计划。
-  if (parsed.command === "repo-review" || parsed.command === "repo-spike") {
+  // 全仓命令：dry-run 不加载配置（纯文件系统命令），运行日志按缺省根先开；
+  // 真跑则在配置装载后开日志——tasks 根可能来自配置 `tasksDir`（ADR-0137），
+  // 日志必须与产物同目录。后续告警 / 进度 / 收尾的 stderr 都镜像到
+  // `<out>/runs/review-pi.log`。
+  const isRepoCommand = parsed.command === "repo-review" || parsed.command === "repo-spike";
+  if (isRepoCommand && parsed.args.dryRun) {
     openRepoRunLog(parsed.args);
-  }
-  // repo-review / repo-spike 的 dry-run 是纯文件系统命令：不加载配置、不要求 API key。
-  if ((parsed.command === "repo-review" || parsed.command === "repo-spike") && parsed.args.dryRun) {
     runRepoSpikeCommand(parsed.args)
       .then((code) => exitGracefully(code))
       .catch(reportErrorAndExit);
@@ -932,27 +965,38 @@ function main(): void {
   }
 
   let config: ResolvedConfig;
+  let configWarnings: readonly string[] = [];
+  let defaultConfigMissing = false;
   try {
     const loaded = loadConfig({
       ...(parsed.args.configPath !== undefined ? { configPath: parsed.args.configPath } : {}),
     });
-    for (const warning of loaded.warnings) {
-      process.stderr.write(`review-pi: ${warning}\n`);
-    }
     config = loaded.config;
+    configWarnings = loaded.warnings;
     if (parsed.command !== "config" && parsed.args.configPath !== undefined && !config.exists) {
       throw new ConfigError(`--config 指定的文件不存在（${config.path}）`);
     }
     // 缺省路径缺席不是错误（ADR-0025 允许全缺省直跑），但要让人知道"你现在跑的是
     // 内置缺省、而不是配置文件"——否则分发包首跑会在几十秒后才因缺 apiKey 才暴露。
-    if (parsed.command !== "config" && parsed.args.configPath === undefined && !config.exists) {
-      process.stderr.write(
-        `review-pi: 未找到用户级配置文件 ${config.path}（按内置缺省运行；先跑 review-pi config init 生成）\n`,
-      );
-    }
+    defaultConfigMissing =
+      parsed.command !== "config" && parsed.args.configPath === undefined && !config.exists;
   } catch (error) {
     reportErrorAndExit(error);
     return;
+  }
+
+  // 全仓真跑：配置已装载，此时才知道最终 tasks 根（配置 tasksDir 可能覆盖缺省根）。
+  if (isRepoCommand) {
+    openRepoRunLog(parsed.args, config);
+  }
+  // 配置告警放在运行日志打开之后，保证也进 `<out>/runs/review-pi.log`。
+  for (const warning of configWarnings) {
+    process.stderr.write(`review-pi: ${warning}\n`);
+  }
+  if (defaultConfigMissing) {
+    process.stderr.write(
+      `review-pi: 未找到用户级配置文件 ${config.path}（按内置缺省运行；先跑 review-pi config init 生成）\n`,
+    );
   }
 
   // `.env.local` 残留提示：只 stat cwd 一个路径（保持「全禁 env」的字面纪律）
@@ -967,6 +1011,8 @@ function main(): void {
     command = runSmokeCommand(parsed.args, config);
   } else if (parsed.command === "repo-spike" || parsed.command === "repo-review") {
     command = runRepoSpikeCommand(parsed.args, config);
+  } else if (parsed.command === "clean") {
+    command = runCleanCommand(parsed.args, config);
   } else {
     command = runReviewCommand(parsed.args, config);
   }

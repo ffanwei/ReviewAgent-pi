@@ -19,10 +19,28 @@ import {
  * 缺省值 `DEFAULT_REVIEW_RUNTIME` = 今天的缺省行为（零漂移），供测试与内核
  * 直调形态使用；CLI 真跑恒传 `reviewRuntimeOf(config)`。
  */
+export interface ReviewPhaseTimeouts {
+  /** P1–P3 响应头等待 */
+  readonly fastTurnMs: number;
+  /** P1–P3 body 静默 */
+  readonly fastIdleMs: number;
+  /** P4–P6 响应头等待 */
+  readonly slowTurnMs: number;
+  /** P4–P6 body 静默 */
+  readonly slowIdleMs: number;
+  /** 从第几阶段开始用 slow 档（1-based；P4 = 4） */
+  readonly slowFromPhase: number;
+}
+
 export interface ReviewRuntime {
   readonly limits: Limits;
   readonly codeintel: CodeIntelSettings;
   readonly maxOutputTokens: number | null;
+  /**
+   * REPO A2 分阶段超时；缺席 = PR / 默认行为（只用 limits.timeouts）。
+   * 只由 `buildSpikeRuntime` 设置，PR 路径不传。
+   */
+  readonly phaseTimeouts?: ReviewPhaseTimeouts;
   /** 模型真实上下文窗口；缺省 / null = 用内核模型目录画像（ADR-0102） */
   readonly contextWindow?: number | null;
   /**

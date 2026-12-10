@@ -7,8 +7,9 @@
 // 真源），只在中文 tips / MCP 上报里隐藏；与 confidence / severity 过滤
 // 的既有口径一致。
 //
-// 判定是纯确定性的：severity 精确命中 + category 命中（categories 空 =
-// 不按类别限制）。不按标题关键词猜测“建议 / 可以 / 考虑”，避免误杀真实缺陷。
+// 判定是纯确定性的：命中任一 suppress 规则的 severity 且类别命中
+// （rule.categories 空 = 不按类别限制）；规则之间是 OR。不按标题关键词
+// 猜测“建议 / 可以 / 考虑”，避免误杀真实缺陷。
 
 import type { GenericReviewSuppressionRecord } from "../contracts/run.js";
 import type { GenericReviewLimits } from "./config-limits.js";
@@ -31,18 +32,24 @@ function readShape(item: unknown): CandidateShape {
 }
 
 /**
- * 过滤通用检视 findings。`categories` 为空 = 只按 severity；`severities` 为空 =
- * 不过滤（返回原数组 + 空 suppressed + undefined audit）。
+ * 过滤通用检视 findings。`rules` 为「severity × category」规则列表：
+ * 命中任一规则即抑制；单条规则 `severities` 为空 = 该规则不生效，
+ * `categories` 为空 = 不限类别。`rules` 为空 = 不过滤。
  */
 export function filterGenericSuggestions<T>(
   items: readonly T[],
   policy: GenericReviewLimits | undefined,
 ): GenericReviewFilterResult<T> {
-  if (policy === undefined || policy.suppress.severities.length === 0) {
+  const rules = policy?.suppress.rules ?? [];
+  const compiled = rules
+    .filter((rule) => rule.severities.length > 0)
+    .map((rule) => ({
+      severities: new Set<string>(rule.severities),
+      categories: new Set<string>(rule.categories),
+    }));
+  if (compiled.length === 0) {
     return { kept: items, suppressed: [] };
   }
-  const severities = new Set<string>(policy.suppress.severities);
-  const categories = new Set<string>(policy.suppress.categories);
   const bySeverity: Record<string, number> = {};
   const byCategory: Record<string, number> = {};
   const kept: T[] = [];
@@ -53,9 +60,12 @@ export function filterGenericSuggestions<T>(
     const shape = readShape(item);
     const severity = typeof shape.severity === "string" ? shape.severity : "";
     const category = typeof shape.category === "string" ? shape.category : "";
-    const severityHit = severities.has(severity);
-    const categoryHit = categories.size === 0 || categories.has(category);
-    if (!severityHit || !categoryHit) {
+    const hit = compiled.some(
+      (rule) =>
+        rule.severities.has(severity) &&
+        (rule.categories.size === 0 || rule.categories.has(category)),
+    );
+    if (!hit) {
       kept.push(item);
       continue;
     }
@@ -71,8 +81,10 @@ export function filterGenericSuggestions<T>(
     suppressed,
     suppression: {
       policy: {
-        severities: [...policy.suppress.severities],
-        categories: [...policy.suppress.categories],
+        rules: rules.map((rule) => ({
+          severities: [...rule.severities],
+          categories: [...rule.categories],
+        })),
       },
       dropped,
       bySeverity,

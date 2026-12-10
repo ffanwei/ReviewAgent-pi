@@ -26,8 +26,12 @@ export interface CandidateRepairLlm {
   readonly timeoutMs: number;
   readonly retry?: RetryPolicy;
   readonly fetch?: FetchFunction;
+  /** 供应商专属请求体附加字段（关思考等） */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
   /** 用量账本作用域（由 run 层按 pass 注入；缺省不写账） */
   readonly usageScope?: UsageScope;
+  /** 外部取消信号（ADR-0149） */
+  readonly signal?: AbortSignal;
 }
 
 export interface CandidateRepairRequest {

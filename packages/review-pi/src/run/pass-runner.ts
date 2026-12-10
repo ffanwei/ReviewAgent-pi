@@ -15,6 +15,7 @@ import type {
   MrFilterRecord,
   ReviewPhase,
   RuleSkillAudit,
+  SkillAttribution,
 } from "../contracts/run.js";
 import { runDirPath, type ExperimentSource } from "../run/run-record.js";
 import { loadRuleSkills, type RuleSkill } from "../knowledge/rule-skill.js";
@@ -54,6 +55,9 @@ export interface ReviewRunContext {
    */
   readonly reviewMode?: "diff" | "repo";
   readonly fileSnapshot?: readonly RepoSnapshotFile[];
+  /** lite 阶段档（run 级判定；缺省 false = 六阶段） */
+  readonly lite?: boolean;
+  readonly liteTrigger?: string;
   /** 数据源标识：MR = `mr`，全仓扫描 = `repo-scan`（缺省按 `mr` 处理）。 */
   readonly source?: ExperimentSource;
   readonly apiKey: string;
@@ -83,14 +87,21 @@ export interface ReviewRunContext {
   readonly tipsConfidenceMin?: number;
   readonly tipsSeverityMin?: Finding["severity"];
 
-  // 规则包（装载一次，各遍共享）
+  // 规则/流程 Skill（装载一次，各遍共享；顺序 = 流程在前、规则在后）
   readonly ruleSkills: readonly RuleSkill[];
   readonly ruleSkillAudit: readonly RuleSkillAudit[];
+  /** 流程 Skill 装载留痕（ADR-0144）；无流程 Skill 时缺席 */
+  readonly flowSkillAudit?: readonly RuleSkillAudit[];
 
   // 执行缝
   readonly startedAt: Date;
   readonly emit: RunProgressSink;
   readonly onShardFindings?: ReviewShardFindingsHook;
+  /**
+   * 外部取消信号（ADR-0148 / ADR-0149）：透传到每一遍的 Agent 回合；
+   * 缺省不取消。只影响运行期取消，不进审计 / RunRecord / wire 字节。
+   */
+  readonly abortSignal?: AbortSignal;
   /** 本 run 的用量账本：各遍建独立 scope，CLI / repo 汇总只读投影 */
   readonly usageLedger: UsageLedger;
 }
@@ -103,8 +114,13 @@ export interface ResolvedRunSettings {
   readonly emit: RunProgressSink;
   readonly boundary: MrBoundaryDecision;
   readonly mrFilter?: MrFilterRecord;
+  /** lite 阶段档（run 级判定；缺省 false） */
+  readonly lite?: boolean;
+  readonly liteTrigger?: string;
   /** 仓库快照侧别（旁路观测；不进审计，只透传） */
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
+  /** 外部取消信号（ADR-0149）：MR 总硬截止 / 调用方取消；缺省不取消 */
+  readonly abortSignal?: AbortSignal;
 }
 
 /**
@@ -135,6 +151,8 @@ export async function buildRunContext(
     persistRecord: input.persistRecord !== false,
     boundary: resolved.boundary,
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),
+    ...(resolved.lite === true ? { lite: true } : {}),
+    ...(resolved.liteTrigger !== undefined ? { liteTrigger: resolved.liteTrigger } : {}),
     ...(resolved.repoSnapshotSide !== undefined
       ? { repoSnapshotSide: resolved.repoSnapshotSide }
       : {}),
@@ -147,9 +165,15 @@ export async function buildRunContext(
       ? { tipsSeverityMin: input.tipsSeverityMin }
       : {}),
     ruleSkills: loaded.skills,
-    ruleSkillAudit: loaded.audit,
+    ruleSkillAudit: loaded.ruleAudit,
+    ...(loaded.flowAudit.length > 0 ? { flowSkillAudit: loaded.flowAudit } : {}),
     startedAt: resolved.startedAt,
     emit: resolved.emit,
+    ...(resolved.abortSignal !== undefined
+      ? { abortSignal: resolved.abortSignal }
+      : input.abortSignal !== undefined
+        ? { abortSignal: input.abortSignal }
+        : {}),
     usageLedger: input.usageLedger ?? createUsageLedger(),
     ...(input.onShardFindings !== undefined
       ? { onShardFindings: input.onShardFindings }
@@ -207,7 +231,25 @@ export interface RunPassesOptions {
    * 单遍路径即使传 >1 也只会跑 1 片。非法值按 1 处理。
    */
   readonly concurrency?: number;
+  /**
+   * 时间预算（R-31）：到了 `dispatchCutoffAt` 不再派发新片；到了 `abortAt`
+   * 尽力中止在飞片。被跳过 / 中止的片通过 `onSkipped` 留痕，不进入返回值。
+   */
+  readonly timeBudget?: PassTimeBudget;
+  readonly onSkipped?: (descriptor: PassDescriptor, reason: PassSkipReason) => void;
 }
+
+export type PassSkipReason = "not-started" | "aborted";
+
+export interface PassTimeBudget {
+  /** 停止派发新片的时刻（epoch ms） */
+  readonly dispatchCutoffAt: number;
+  /** 尽力中止在飞片的时刻（epoch ms） */
+  readonly abortAt: number;
+  readonly now: () => number;
+}
+
+const ABORTED = Symbol("pass-aborted");
 
 /**
  * 执行一遍或多遍：串行、每遍结束后执行片级回调（含请求时间线续写），
@@ -230,9 +272,9 @@ export async function runPasses(
   const now = options.now ?? Date.now;
   const concurrency = passConcurrency(options.concurrency, descriptors.length);
   if (concurrency === 1) {
-    return runPassesSerial(context, descriptors, runPass, now);
+    return runPassesSerial(context, descriptors, runPass, now, options);
   }
-  return runPassesConcurrent(context, descriptors, runPass, now, concurrency);
+  return runPassesConcurrent(context, descriptors, runPass, now, concurrency, options);
 }
 
 function passConcurrency(value: number | undefined, total: number): number {
@@ -251,20 +293,56 @@ async function runPassesSerial(
   descriptors: readonly PassDescriptor[],
   runPass: (input: ReviewPassInput) => Promise<ReviewPassResult>,
   now: () => number,
+  options: RunPassesOptions,
 ): Promise<readonly ExecutedPass[]> {
   const executed: ExecutedPass[] = [];
   let startedAt = context.startedAt;
   for (const [index, descriptor] of descriptors.entries()) {
+    const budget = options.timeBudget;
+    if (budget !== undefined) {
+      const nowMs = budget.now();
+      if (nowMs >= budget.abortAt || nowMs >= budget.dispatchCutoffAt) {
+        options.onSkipped?.(descriptor, "not-started");
+        continue;
+      }
+    }
     const built = buildPass(context, descriptor, startedAt);
     const observer = observePassEmit(built.input.emit, now);
-    const pass = await runPass({ ...built.input, emit: observer.emit });
+    const passPromise = runPass({ ...built.input, emit: observer.emit });
+    let pass: ReviewPassResult | typeof ABORTED;
+    try {
+      pass =
+        budget === undefined
+          ? await passPromise
+          : await awaitWithAbort(passPromise, budget.abortAt, budget.now);
+    } catch (error) {
+      // 总硬截止 / 外部取消与片内报错可能同时发生：先判定取消，避免把
+      // “已中止的在飞片”升级成整次失败（ADR-0149）。
+      if (descriptor.kind === "shard" && context.abortSignal?.aborted === true) {
+        options.onSkipped?.(descriptor, "aborted");
+        startedAt = new Date(now());
+        continue;
+      }
+      throw error;
+    }
+    if (pass === ABORTED) {
+      options.onSkipped?.(descriptor, "aborted");
+      startedAt = new Date(budget === undefined ? now() : budget.now());
+      continue;
+    }
     const observed = observer.finish(pass.finishedAt.getTime());
 
     // 片级上报缝（ADR-0045）：该片 findings 定型、下一片开始前（串行 await）。
     // 报文载荷生成是一次性模型调用，续写本片已关闭的时间线（ADR-0076）。
     const reportStartedAt = now();
     await withRequestTimelineAppend(built.runDir, () =>
-      notifyShardFindings(context.onShardFindings, built.label, pass.presentationFindings, built.files),
+      notifyShardFindings(
+        context.onShardFindings,
+        built.label,
+        pass.presentationFindings,
+        built.files,
+        pass.skillByMergeKey,
+      ),
     );
     const callbackMs = Math.max(0, now() - reportStartedAt);
     const hasNext = index < descriptors.length - 1;
@@ -284,19 +362,51 @@ async function runPassesSerial(
   return executed;
 }
 
+/**
+ * 到 abortAt 时返回 ABORTED；底层 pass 仍可能在后台收尾，调用方丢弃其结果。
+ * 先挂一个空 catch，避免超时胜出后底层 rejection 变成 unhandledRejection。
+ */
+async function awaitWithAbort<T>(
+  promise: Promise<T>,
+  abortAt: number,
+  now: () => number,
+): Promise<T | typeof ABORTED> {
+  const remaining = abortAt - now();
+  if (remaining <= 0) {
+    void promise.catch(() => {});
+    return ABORTED;
+  }
+  void promise.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof ABORTED>((resolve) => {
+    timer = setTimeout(() => resolve(ABORTED), remaining);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function runPassesConcurrent(
   context: ReviewRunContext,
   descriptors: readonly PassDescriptor[],
   runPass: (input: ReviewPassInput) => Promise<ReviewPassResult>,
   now: () => number,
   concurrency: number,
+  options: RunPassesOptions,
 ): Promise<readonly ExecutedPass[]> {
   const total = descriptors.length;
   const passes: Array<ReviewPassResult | undefined> = new Array(total);
   const timings: Array<PassTiming | undefined> = new Array(total);
+  const skipped = new Map<number, PassSkipReason>();
   const failures: Array<{ readonly index: number; readonly error: unknown }> = [];
   let nextIndex = 0;
   let failedIndex = Number.POSITIVE_INFINITY;
+  let dispatchStopped = false;
 
   // 片级回调按片序串行：完成顺序可以乱，但对外副作用（平台上报 +
   // 时间线续写）必须与串行一致。回调排队但不阻塞 worker 取下一片。
@@ -362,7 +472,7 @@ async function runPassesConcurrent(
   };
 
   const worker = async (): Promise<void> => {
-    while (failedIndex === Number.POSITIVE_INFINITY) {
+    while (!dispatchStopped && failedIndex === Number.POSITIVE_INFINITY) {
       const index = nextIndex;
       nextIndex += 1;
       if (index >= total || index >= failedIndex) {
@@ -372,14 +482,31 @@ async function runPassesConcurrent(
       if (descriptor === undefined) {
         return;
       }
+      const budget = options.timeBudget;
+      if (budget !== undefined) {
+        const nowMs = budget.now();
+        if (nowMs >= budget.abortAt || nowMs >= budget.dispatchCutoffAt) {
+          dispatchStopped = true;
+          return;
+        }
+      }
       const built = buildPass(context, descriptor, context.startedAt);
       const observer = observePassEmit(built.input.emit, now);
       try {
         // 时间线 sink 是 AsyncLocalStorage 作用域内的单值：并发遍各写各的
         // `request-timeline.jsonl`，不会互相覆盖。
-        const pass = await runWithRequestTimelineScope(() =>
+        const passPromise = runWithRequestTimelineScope(() =>
           runPass({ ...built.input, emit: observer.emit }),
         );
+        const pass =
+          budget === undefined
+            ? await passPromise
+            : await awaitWithAbort(passPromise, budget.abortAt, budget.now);
+        if (pass === ABORTED) {
+          skipped.set(index, "aborted");
+          dispatchStopped = true;
+          return;
+        }
         const observed = observer.finish(pass.finishedAt.getTime());
         passes[index] = pass;
         timings[index] = {
@@ -398,12 +525,20 @@ async function runPassesConcurrent(
                 built.label,
                 pass.presentationFindings,
                 built.files,
+                pass.skillByMergeKey,
               ),
             );
             return Math.max(0, now() - reportStartedAt);
           }),
         );
       } catch (error) {
+        // 总硬截止 / 外部取消：在飞片记 aborted，停止派发；不能把取消
+        // 误记成片失败（ADR-0149）。
+        if (descriptor.kind === "shard" && context.abortSignal?.aborted === true) {
+          skipped.set(index, "aborted");
+          dispatchStopped = true;
+          return;
+        }
         failures.push({ index, error });
         if (index < failedIndex) {
           failedIndex = index;
@@ -426,14 +561,32 @@ async function runPassesConcurrent(
   if (callbackError !== undefined) {
     throw callbackError;
   }
-  return descriptors.map((descriptor, index) => {
+  if (options.timeBudget !== undefined) {
+    for (let index = 0; index < total; index += 1) {
+      if (passes[index] === undefined && !skipped.has(index)) {
+        skipped.set(index, "not-started");
+      }
+    }
+    for (const [index, reason] of skipped) {
+      const descriptor = descriptors[index];
+      if (descriptor !== undefined) {
+        options.onSkipped?.(descriptor, reason);
+      }
+    }
+  }
+  const executed: ExecutedPass[] = [];
+  for (let index = 0; index < total; index += 1) {
     const pass = passes[index];
     const timing = timings[index];
     if (pass === undefined || timing === undefined) {
-      throw new Error(`pass ${String(index + 1)} 未产出结果`);
+      continue;
     }
-    return { descriptor, pass, timing };
-  });
+    const descriptor = descriptors[index];
+    if (descriptor !== undefined) {
+      executed.push({ descriptor, pass, timing });
+    }
+  }
+  return executed;
 }
 
 /**
@@ -488,12 +641,13 @@ async function notifyShardFindings(
   label: { readonly index: number; readonly total: number },
   findings: readonly Finding[],
   files: readonly string[],
+  skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
 ): Promise<void> {
   if (hook === undefined) {
     return;
   }
   try {
-    await hook(label, findings, files);
+    await hook(label, findings, files, skillByMergeKey);
   } catch {
     // 旁路（ADR-0045 决策 3）：hook 自身负责 stderr 可见性；这里只保证不外溢
   }
@@ -514,6 +668,8 @@ export function buildPass(
     issueDescription: context.issueDescription,
     ...(context.reviewMode !== undefined ? { reviewMode: context.reviewMode } : {}),
     ...(context.fileSnapshot !== undefined ? { fileSnapshot: context.fileSnapshot } : {}),
+    ...(context.lite === true ? { lite: true } : {}),
+    ...(context.liteTrigger !== undefined ? { liteTrigger: context.liteTrigger } : {}),
     apiKey: context.apiKey,
     fetch: context.fetch,
     runtime: context.runtime,
@@ -522,7 +678,11 @@ export function buildPass(
     ...(context.baseUrl !== undefined ? { baseUrl: context.baseUrl } : {}),
     ruleSkills: context.ruleSkills,
     ruleSkillAudit: context.ruleSkillAudit,
+    ...(context.flowSkillAudit !== undefined
+      ? { flowSkillAudit: context.flowSkillAudit }
+      : {}),
     startedAt,
+    ...(context.abortSignal !== undefined ? { abortSignal: context.abortSignal } : {}),
     usageScope: createUsageScope(
       context.usageLedger,
       `pass-${context.caseId}-r${String(context.rep)}-${
@@ -624,9 +784,17 @@ export function withShardLabel(
 async function loadRuleSkillSet(
   input: ReviewRunInput,
   runtime: ReviewRuntime,
-): Promise<{ readonly skills: readonly RuleSkill[]; readonly audit: readonly RuleSkillAudit[] }> {
+): Promise<{
+  readonly skills: readonly RuleSkill[];
+  readonly ruleAudit: readonly RuleSkillAudit[];
+  readonly flowAudit: readonly RuleSkillAudit[];
+}> {
   const skills = await ruleSkillsOf(input, runtime);
-  return { skills, audit: skills.map(toRuleSkillAudit) };
+  return {
+    skills,
+    ruleAudit: skills.filter((skill) => skill.lane !== "flow").map(toRuleSkillAudit),
+    flowAudit: skills.filter((skill) => skill.lane === "flow").map(toRuleSkillAudit),
+  };
 }
 
 /**
@@ -675,6 +843,7 @@ async function ruleSkillsOf(
     cacheRoot: ruleSkillCacheRoot(input.runsRoot),
     ...(explicitZips !== undefined ? { explicitZipPaths: explicitZips } : {}),
     ...(input.ruleSkillDirs !== undefined ? { ruleSkillDirs: input.ruleSkillDirs } : {}),
+    ...(input.skillDirs !== undefined ? { flowSkillDirs: input.skillDirs } : {}),
     ...(input.strictRuleSkill !== undefined ? { strict: input.strictRuleSkill } : {}),
     // ADR-0025：归档上限与解压超时来自配置快照（缺省 = 历史常量）
     limits: {

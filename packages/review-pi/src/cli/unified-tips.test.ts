@@ -73,8 +73,8 @@ test("12 键形态：10 键全保留 + id + level；severity 四档与 level 同
   expect(tip).toEqual({
     id: "F001",
     code: "redirect(target);",
-    review: "[安全] 未校验的重定向。\n\n影响评估：钓鱼跳转。",
-    suggestion: "[重构思路] 白名单校验。\n\n代码示例：\n```…```",
+    review: "#### [问题描述]\n\n[安全] 未校验的重定向。\n\n#### [影响评估]\n\n钓鱼跳转。",
+    suggestion: "#### [重构思路]\n\n白名单校验。\n\n#### [修改示例]\n\n```\n…\n```",
     category: "安全",
     subcategory: "URL 注入",
     severity: "Major", // P1 → 四档 Major（ADR-0052）
@@ -186,6 +186,31 @@ test("合并键 join：跨片重复条目（同 file/line/title）共享一条�
   expect(tip?.id).toBe("F007"); // id 来自 merged finding
   expect(tip?.source).toBe("rule-reviewer"); // source/ruleId 来自片级登记（重编号后无法重推）
   expect(tip?.ruleId).toBe("sample-rule");
+});
+
+test("流程 Skill（ADR-0144）：片级登记 source 原样保留；缺登记时按 FLOW-CHECK@ 回落", async () => {
+  const flowFinding = finding({
+    id: "FLOW-CHECK@flow-review@src/Foo.java:42",
+    tips: {
+      review: "[流程] 未校验的重定向。影响评估：钓鱼跳转。",
+      suggestion: "[重构思路] 白名单校验。代码示例：```…```",
+      subcategory: "URL 注入",
+    },
+  });
+  const registered = assembleUnifiedTips({
+    mergedFindings: [flowFinding],
+    semanticByMergeKey: semanticMap([flowFinding], [entry({ source: "flow-reviewer" })]),
+    codeByFinding: {},
+  });
+  expect(registered.tips[0]?.reviewTips[0]?.source).toBe("flow-reviewer");
+
+  // 无片级登记：按候选 id 前缀回落（streaming / 业务关闭兜底）
+  const fallback = assembleUnifiedTips({
+    mergedFindings: [flowFinding],
+    semanticByMergeKey: new Map(),
+    codeByFinding: {},
+  });
+  expect(fallback.tips[0]?.reviewTips[0]?.source).toBe("flow-reviewer");
 });
 
 test("零 findings：空文档（[]，「没发现问题」本身是结论）；零覆盖同理", async () => {

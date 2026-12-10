@@ -8,6 +8,7 @@
 // 1. Change Understanding → 2. Risk Classification → 3. Context Decision
 // → 4. Context Retrieval → 5. Deep Reasoning → 6. Evidence Verification
 import { PLAIN_TIPS_CLAUSE } from "./tips-style.js";
+import { TIPS_SECTION_CONTRACT } from "./tips-sections.js";
 
 export const PHASE_INSTRUCTIONS: readonly string[] = [
   `Phase 1 of 6 - Change Understanding.
@@ -19,13 +20,17 @@ export const PHASE_INSTRUCTIONS: readonly string[] = [
 只回一个 JSON 对象：{"riskClass": "Low" | "Medium" | "High", "reason": "<中文理由>"}`,
 
   `Phase 3 of 6 - Context Decision.
-判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。
-若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入 neededContext。
-只回一个 JSON 对象：{"neededContext": ["<条目>", ...], "reason": "<中文理由>"}`,
+判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。本阶段只制定计划，不要调用工具。
+把计划写成结构化条目：file 是可选的仓库相对路径，symbol 是可选的简单符号名，direction 取 file|definition|references|callers|callees|search，hop 固定为 1，priority 取 must|should。
+若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入计划；片内 diff 已经提供的 hunk 不重复计划整文件读取。
+只回一个 JSON 对象：{"neededContext":[{"file":"src/Foo.java","symbol":"findUser","direction":"callers","hop":1,"reason":"确认调用方是否传 null","priority":"must"}],"reason":"<中文理由>"}
+最多 6 条；file 与 symbol 至少有一个。若现有上下文已经足够，neededContext 返回空数组。`,
 
   `Phase 4 of 6 - Context Retrieval.
-检索你在上一阶段决定需要的上下文。若工具可用，可以回复工具调用来检索；否则说明当前配置下无法检索更多上下文。
-只回一个 JSON 对象：{"notes": "<现在有哪些上下文可用，或为何无法检索（中文）>"}`,
+严格只执行上一阶段 neededContext 中的查询：计划外工具调用会被拒绝，不会执行。
+优先完成 priority=must 的条目；工具预算不足时先放弃 should。
+若工具可用，直接回复工具调用；计划为空或没有可用工具时，只回 JSON。
+只回一个 JSON 对象：{"notes":"<已获取的上下文，或为何无法检索（中文）>"}`,
 
   `Phase 5 of 6 - Deep Reasoning.
 对变更做深度推理并产出候选意见。只提出你能用具体证据支撑的候选（No Evidence, No Finding）。
@@ -42,11 +47,11 @@ export const PHASE_INSTRUCTIONS: readonly string[] = [
 - evidence: 非空字符串数组（绝不能是单个字符串）
 - rule: 非空字符串
 - confidence: 0 到 1 之间的数字（不是百分比字符串）
-- tips.review: 中文 Markdown，含「[缺陷类型]」「影响评估」；${PLAIN_TIPS_CLAUSE}
-- tips.suggestion: 中文 Markdown，含「[重构思路]」「代码示例」；改法具体可照做，简单直白但不省关键步骤（触发条件、影响范围、关键证据）
+- tips.review / tips.suggestion: ${TIPS_SECTION_CONTRACT}
+- tips 表达：${PLAIN_TIPS_CLAUSE}；改法具体可照做，简单直白但不省关键步骤（触发条件、影响范围、关键证据）
 - tips.subcategory: 非空中文细分类型
 完整示例（两条候选；每条候选是数组中的独立对象，用 },{ 分隔；每个对象只出现一次 id）：
-{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 可能返回 null，结果未判空即被解引用，请求路径可能抛出 NullPointerException。","evidence":["src/Foo.java:42 findUser(id) 之后调用 user.getName()","没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"[缺陷类型] 未判空的用户对象解引用。影响评估：请求路径抛 NPE。","suggestion":"[重构思路] 判空后走缺省分支。代码示例：\`if (user == null) { return; }\`","subcategory":"空指针安全"}},{"id":"F002","severity":"P2","category":"可维护","file":"src/main/java/com/example/Bar.java","line":88,"title":"异常路径只记录 message，丢失 cause 与堆栈","description":"catch 异常后只输出 e.getMessage()，原始异常类型和堆栈被丢弃，线上无法定位根因。","evidence":["src/main/java/com/example/Bar.java:88 — catch (Exception e) 中仅 logger.error(e.getMessage())"],"rule":"RELIABILITY-002","confidence":0.74,"tips":{"review":"[缺陷类型] 异常吞噬。影响评估：故障现场只剩一行 message，无法定位根因。","suggestion":"[重构思路] 记录异常对象而不是仅 message，保留 cause 与堆栈。","subcategory":"异常处理"}}]}`,
+{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 可能返回 null，结果未判空即被解引用，请求路径可能抛出 NullPointerException。","evidence":["src/Foo.java:42 findUser(id) 之后调用 user.getName()","没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return; }\\n\`\`\`","subcategory":"空指针安全"}},{"id":"F002","severity":"P2","category":"可维护","file":"src/main/java/com/example/Bar.java","line":88,"title":"异常路径只记录 message，丢失 cause 与堆栈","description":"catch 异常后只输出 e.getMessage()，原始异常类型和堆栈被丢弃，线上无法定位根因。","evidence":["src/main/java/com/example/Bar.java:88 — catch (Exception e) 中仅 logger.error(e.getMessage())"],"rule":"RELIABILITY-002","confidence":0.74,"tips":{"review":"#### [问题描述]\\n\\n异常吞噬。\\n\\n#### [影响评估]\\n\\n故障现场只剩一行 message，无法定位根因。","suggestion":"#### [重构思路]\\n\\n记录异常对象而不是仅 message，保留 cause 与堆栈。\\n\\n#### [修改示例]\\n\\n不适用：这是日志调用口径调整，按现有 logger 封装替换参数即可。","subcategory":"异常处理"}}]}`,
 
   `Phase 6 of 6 - Evidence Verification.
 逐条核验候选意见的证据：每条候选所引证据是否真的支撑该结论。
@@ -96,11 +101,11 @@ export const SCAN_PHASE_INSTRUCTIONS: readonly string[] = [
 - evidence: 非空字符串数组（绝不能是单个字符串）
 - rule: 非空字符串
 - confidence: 0 到 1 之间的数字（不是百分比字符串）
-- tips.review: 中文 Markdown，含「[缺陷类型]」「影响评估」；${PLAIN_TIPS_CLAUSE}
-- tips.suggestion: 中文 Markdown，含「[重构思路]」「代码示例」；改法具体可照做，简单直白但不省关键步骤（触发条件、影响范围、关键证据）
+- tips.review / tips.suggestion: ${TIPS_SECTION_CONTRACT}
+- tips 表达：${PLAIN_TIPS_CLAUSE}；改法具体可照做，简单直白但不省关键步骤（触发条件、影响范围、关键证据）
 - tips.subcategory: 非空中文细分类型
 完整示例（两条候选；每条候选是数组中的独立对象，用 },{ 分隔；每个对象只出现一次 id）：
-{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 可能返回 null，结果未判空即被解引用，请求路径可能抛出 NullPointerException。","evidence":["src/Foo.java:42 findUser(id) 之后调用 user.getName()","没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"[缺陷类型] 未判空的用户对象解引用。影响评估：请求路径抛 NPE。","suggestion":"[重构思路] 判空后走缺省分支。代码示例：\`if (user == null) { return; }\`","subcategory":"空指针安全"}},{"id":"F002","severity":"P2","category":"可维护","file":"src/main/java/com/example/Bar.java","line":88,"title":"异常路径只记录 message，丢失 cause 与堆栈","description":"catch 异常后只输出 e.getMessage()，原始异常类型和堆栈被丢弃，线上无法定位根因。","evidence":["src/main/java/com/example/Bar.java:88 — catch (Exception e) 中仅 logger.error(e.getMessage())"],"rule":"RELIABILITY-002","confidence":0.74,"tips":{"review":"[缺陷类型] 异常吞噬。影响评估：故障现场只剩一行 message，无法定位根因。","suggestion":"[重构思路] 记录异常对象而不是仅 message，保留 cause 与堆栈。","subcategory":"异常处理"}}]}`,
+{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 可能返回 null，结果未判空即被解引用，请求路径可能抛出 NullPointerException。","evidence":["src/Foo.java:42 findUser(id) 之后调用 user.getName()","没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return; }\\n\`\`\`","subcategory":"空指针安全"}},{"id":"F002","severity":"P2","category":"可维护","file":"src/main/java/com/example/Bar.java","line":88,"title":"异常路径只记录 message，丢失 cause 与堆栈","description":"catch 异常后只输出 e.getMessage()，原始异常类型和堆栈被丢弃，线上无法定位根因。","evidence":["src/main/java/com/example/Bar.java:88 — catch (Exception e) 中仅 logger.error(e.getMessage())"],"rule":"RELIABILITY-002","confidence":0.74,"tips":{"review":"#### [问题描述]\\n\\n异常吞噬。\\n\\n#### [影响评估]\\n\\n故障现场只剩一行 message，无法定位根因。","suggestion":"#### [重构思路]\\n\\n记录异常对象而不是仅 message，保留 cause 与堆栈。\\n\\n#### [修改示例]\\n\\n不适用：这是日志调用口径调整，按现有 logger 封装替换参数即可。","subcategory":"异常处理"}}]}`,
 
   `Phase 6 of 6 - Evidence Verification.
 逐条核验候选意见的证据：每条候选所引证据是否真的支撑该结论。
@@ -127,10 +132,11 @@ const COMPACT_UNDERSTANDING = `Phase 1 of 6 - Change Understanding.
 只回一个 JSON 对象：{"summary": "<一段中文变更摘要>", "riskClass": "Low" | "Medium" | "High", "reason": "<中文分级理由>"}`;
 
 const COMPACT_CONTEXT_DECISION = `Phase 3 of 6 - Context Decision.
-判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。
-若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入 neededContext。
-若当前会话里的 diff 与已有上下文已经足够评审，neededContext 返回空数组。
-只回一个 JSON 对象：{"neededContext": ["<条目>", ...], "reason": "<中文理由>"}`;
+判断除当前会话外，还需要哪些额外上下文才能正确评审本次变更。本阶段只制定计划，不要调用工具。
+把计划写成结构化条目：file 是可选的仓库相对路径，symbol 是可选的简单符号名，direction 取 file|definition|references|callers|callees|search，hop 固定为 1，priority 取 must|should。
+若变更涉及函数/方法契约（返回值、异常、空值、所有权或副作用）、错误路径或资源生命周期，把调用方与关键被调方列入计划；片内 diff 已经提供的 hunk 不重复计划整文件读取。
+只回一个 JSON 对象：{"neededContext":[{"file":"src/Foo.java","symbol":"findUser","direction":"callers","hop":1,"reason":"确认调用方是否传 null","priority":"must"}],"reason":"<中文理由>"}
+最多 6 条；file 与 symbol 至少有一个。若当前会话里的 diff 与已有上下文已经足够评审，neededContext 返回空数组。`;
 
 export function buildStageInstruction(
   index: number,

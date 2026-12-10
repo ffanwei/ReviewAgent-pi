@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,6 +42,23 @@ const DECOY_KEY = "sk-decoy-from-env-local";
  * 刻意与 caseId 不同源——caseId 仍由 MR 文件名派生（VUL4J-1 / MR-1234）。
  */
 const CLI_TASK_ID = "t-1";
+
+/**
+ * ADR-0137：POSIX 上 `/opt` 存在且可写时，缺省 tasks 根 = `/opt/review-pi/tasks`。
+ * 这种机器上「缺省落 home」用例不适用（进程级无法注入探测），直接跳过；
+ * home 兜底分支由 `shared/tasks-dir.test.ts` 用注入覆盖。
+ */
+const preferredTasksRootUsable = (() => {
+  if (process.platform === "win32") {
+    return false;
+  }
+  try {
+    accessSync("/opt", constants.W_OK);
+    return statSync("/opt").isDirectory();
+  } catch {
+    return false;
+  }
+})();
 
 const tempDirs: string[] = [];
 
@@ -315,8 +332,14 @@ interface RunBinOptions {
   readonly streamAttempts?: number;
   /** `mcp.report.task`（ADR-0045 业务 tool 开关；缺省 true——只在给了 mcpServerUrl 时写） */
   readonly mcpTask?: boolean;
+  /** `mcp.report.legacySkillNameOnly`（ADR-0151；缺省 true——只在给了 mcpServerUrl 时写） */
+  readonly mcpLegacySkillNameOnly?: boolean;
+  /** `limits.boundary.maxDiffChars`（触发 diff 体积门；配置下限 1000） */
+  readonly boundaryMaxDiffChars?: number;
   /** 直接指定配置文件全文（覆盖默认最小配置） */
   readonly configText?: string;
+  /** 配置 `tasksDir`（ADR-0137 进程面用例；绝对路径） */
+  readonly tasksDir?: string;
   /** 配置文件落点（缺省 = 子进程 cwd 的 PiAgent.jsonc） */
   readonly configPath?: string;
   /**
@@ -352,11 +375,15 @@ function minimalConfigText(options: RunBinOptions): string {
       reviewer,
       // ADR-0093 阶段 1：model.default 是检视模型唯一来源，配置必须显式给出
       model: { default: REVIEW_MODEL_ID },
+      ...(options.tasksDir !== undefined ? { tasksDir: options.tasksDir } : {}),
       // 进程面用例的哨兵候选指向 diff 之外的文件（sample.txt / README.md），
       // 与本开关无关；显式关闭以保留既有输出断言。默认开启行为由 run 层
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
       limits: {
         findingScope: { enabled: false },
+        ...(options.boundaryMaxDiffChars !== undefined
+          ? { boundary: { maxDiffChars: options.boundaryMaxDiffChars } }
+          : {}),
         ...(options.streamAttempts !== undefined
           ? { retry: { streamAttempts: options.streamAttempts } }
           : {}),
@@ -379,6 +406,9 @@ function minimalConfigText(options: RunBinOptions): string {
                 server: "stub",
                 ...(options.mcpEventTool !== undefined ? { tool: options.mcpEventTool } : {}),
                 ...(options.mcpTask !== undefined ? { task: options.mcpTask } : {}),
+                ...(options.mcpLegacySkillNameOnly !== undefined
+                  ? { legacySkillNameOnly: options.mcpLegacySkillNameOnly }
+                  : {}),
               },
             },
           }
@@ -570,6 +600,47 @@ function oneFindingCorpusForReport(): FakeReply[] {
     { text: JSON.stringify({ candidates: [candidate] }), usage: ZERO },
     {
       text: JSON.stringify({ verdicts: [{ id: "F100", pass: true, reason: "stub verdict: evidence holds" }], complete: true }),
+      usage: ZERO,
+    },
+  ];
+}
+
+/**
+ * 规则 Skill 产出一条带 tips 的候选（ADR-0133 进程面）：主候选为空，skill
+ * 会话产出 README.md:1 的一条意见，Phase 6 只裁定这一条。
+ */
+function skillFindingCorpusForReport(): FakeReply[] {
+  const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
+  const candidate = {
+    id: "RULE-CHECK@general-code-review@README.md:1",
+    severity: "P2",
+    category: "可靠性",
+    file: "README.md",
+    line: 1,
+    title: "哨兵 skill 意见",
+    description: "skill 会话产出的哨兵意见。",
+    evidence: ["README.md:1"],
+    rule: "sample-rule",
+    confidence: 0.5,
+    tips: {
+      review: "[缺陷类型] 哨兵 skill 意见。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
+  };
+  return [
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    // skill 会话
+    { text: JSON.stringify({ candidates: [candidate] }), usage: ZERO },
+    {
+      text: JSON.stringify({
+        verdicts: [{ id: candidate.id, pass: true, reason: "stub verdict: evidence holds" }],
+        complete: true,
+      }),
       usage: ZERO,
     },
   ];
@@ -851,8 +922,8 @@ test(
   180_000,
 );
 
-test(
-  "缺省落盘根（ADR-0033）：不传 --tasks-dir 时产到 <home>/.PiAgent/tasks/<taskId>/",
+test.skipIf(preferredTasksRootUsable)(
+  "缺省落盘根（ADR-0033 / ADR-0137）：/opt 不可用时产到 <home>/.PiAgent/tasks/<taskId>/",
   async () => {
     const stub = await startLoopbackStub(oneFindingCorpus());
     try {
@@ -871,7 +942,7 @@ test(
       expect(readdirSync(path.join(taskDir, "audit"))).toHaveLength(1);
       // 参数回显报的是生效的 tasks 根（并标注「缺省」来源）+ 任务 id 本身
       expect(run.stderr).toContain(path.join(run.home, ".PiAgent", "tasks"));
-      expect(run.stderr).toContain("缺省：~/.PiAgent/tasks");
+      expect(run.stderr).toContain("（缺省）");
       expect(run.stderr).toContain("--taskId");
       expect(run.stderr).toContain("home-task");
       expect(run.stderr).not.toContain("--out");
@@ -880,6 +951,54 @@ test(
       expect(existsSync(path.join(run.cwd, "review-result.json"))).toBe(true);
     } finally {
       await stub.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "配置 tasksDir 决定落盘根；--tasks-dir 又优先于配置（ADR-0137）",
+  async () => {
+    const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
+    writeFileSync(mrFile, goldenFixture("vul4j-1.diff"), "utf8");
+    const configuredRoot = makeTempDir("review-pi-cli-config-tasks-");
+    const flagRoot = makeTempDir("review-pi-cli-flag-tasks-");
+
+    // 每个 stub 只够一次 run 的脚本回复：两次 run 各起一个。
+    const configStub = await startLoopbackStub(oneFindingCorpus());
+    try {
+      const fromConfig = await runBin(
+        ["review", "--repo", repoFixturePath("sample"), "--mr-diff", mrFile, "--taskId", "cfg-task"],
+        { ...stubEnv(configStub.baseUrl), tasksDir: configuredRoot },
+      );
+      expect(fromConfig.status, fromConfig.stderr).toBe(0);
+      expect(existsSync(path.join(configuredRoot, "cfg-task", "runs", "run.json"))).toBe(true);
+      expect(fromConfig.stderr).toContain("（PiAgent.jsonc tasksDir）");
+    } finally {
+      await configStub.close();
+    }
+
+    const flagStub = await startLoopbackStub(oneFindingCorpus());
+    try {
+      const fromFlag = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          mrFile,
+          "--taskId",
+          "flag-task",
+          "--tasks-dir",
+          flagRoot,
+        ],
+        { ...stubEnv(flagStub.baseUrl), tasksDir: configuredRoot },
+      );
+      expect(fromFlag.status, fromFlag.stderr).toBe(0);
+      expect(existsSync(path.join(flagRoot, "flag-task", "runs", "run.json"))).toBe(true);
+      expect(existsSync(path.join(configuredRoot, "flag-task"))).toBe(false);
+    } finally {
+      await flagStub.close();
     }
   },
   180_000,
@@ -1345,8 +1464,8 @@ test(
       const firstTip = (tips as { reviewTips: Record<string, unknown>[] }[])[0]?.reviewTips[0];
       expect(firstTip).toMatchObject({
         id: "F100",
-        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
-        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
         category: "可靠性",
         subcategory: "哨兵",
         severity: "Minor",
@@ -1730,14 +1849,17 @@ test.each(["--rule-skill", "--skill"] as const)(
       const outcome = JSON.parse(run.stdout) as { auditPath: string };
       const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
         ruleSkill: { source: string; kind?: string; digest: string; name: string }[];
-        skillPassLog?: { skill: string }[];
+        flowSkill?: { source: string; kind?: string; digest: string; name: string }[];
+        skillPassLog?: { skill: string; kind?: string }[];
       };
-      expect(audit.ruleSkill).toHaveLength(1);
-      expect(audit.ruleSkill[0]).toMatchObject({ kind: "dir", name: "general-code-review" });
-      expect(audit.ruleSkill[0]?.digest).toMatch(/^[0-9a-f]{64}$/);
-      expect(audit.ruleSkill[0]?.source).toBe(skillDir.split(path.sep).join("/"));
+      const loaded = flag === "--skill" ? audit.flowSkill : audit.ruleSkill;
+      expect(loaded).toHaveLength(1);
+      expect(loaded?.[0]).toMatchObject({ kind: "dir", name: "general-code-review" });
+      expect(loaded?.[0]?.digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(loaded?.[0]?.source).toBe(skillDir.split(path.sep).join("/"));
       // 装载成功 = 会话真的跑了（round × skill 一条），不是"传了但没生效"
       expect(audit.skillPassLog).toHaveLength(1);
+      expect(audit.skillPassLog?.[0]?.kind).toBe(flag === "--skill" ? "flow" : undefined);
 
       // ADR-0020：skill 会话的首条 user 消息带宿主平台提示（转录里可核）
       const transcriptFile = collectFiles(outDir).find((file) =>
@@ -1753,7 +1875,7 @@ test.each(["--rule-skill", "--skill"] as const)(
         CLI_TASK_ID,
         ".cache",
         "rule-skills",
-        `dir-${audit.ruleSkill[0]?.digest as string}`,
+        `dir-${loaded?.[0]?.digest as string}`,
       );
       expect(existsSync(path.join(cacheDir, "SKILL.md"))).toBe(true);
       expect(existsSync(path.join(cacheDir, "rules"))).toBe(true);
@@ -1769,12 +1891,12 @@ test.each(["--rule-skill", "--skill"] as const)(
   180_000,
 );
 
-// ---- 同名 skill 优先级（--skill 覆盖 --rule-skill） ----
+// ---- 流程 / 规则 Skill 分车道（ADR-0144） ----
 
 test(
-  "同名 skill：--skill 传入的目录覆盖 --rule-skill 的版本（只保留一个会话）",
+  "同名流程与规则 Skill：分属不同命名空间，两条都装载、流程会话先跑",
   async () => {
-    const stub = await startLoopbackStub(ruleSkillDirCorpus(1));
+    const stub = await startLoopbackStub(ruleSkillDirCorpus(2));
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
       const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
@@ -1812,13 +1934,18 @@ test(
       const outcome = JSON.parse(run.stdout) as { auditPath: string };
       const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
         ruleSkill: { source: string; kind?: string; digest: string; name: string }[];
-        skillPassLog?: { skill: string }[];
+        flowSkill?: { source: string; kind?: string; digest: string; name: string }[];
+        skillPassLog?: { skill: string; kind?: string }[];
       };
-      // 同名只保留一个：胜出者是 --skill 传入的目录（source 指向它）
+      // 同名不跨车道去重：规则一条、流程一条
       expect(audit.ruleSkill).toHaveLength(1);
-      expect(audit.ruleSkill[0]).toMatchObject({ kind: "dir", name: "general-code-review" });
-      expect(audit.ruleSkill[0]?.source).toBe(overrideDir.split(path.sep).join("/"));
-      expect(audit.skillPassLog).toHaveLength(1);
+      expect(audit.ruleSkill[0]?.source).toBe(baseDir.split(path.sep).join("/"));
+      expect(audit.flowSkill).toHaveLength(1);
+      expect(audit.flowSkill?.[0]).toMatchObject({ kind: "dir", name: "general-code-review" });
+      expect(audit.flowSkill?.[0]?.source).toBe(overrideDir.split(path.sep).join("/"));
+      // 两个会话，流程先跑
+      expect(audit.skillPassLog).toHaveLength(2);
+      expect(audit.skillPassLog?.map((entry) => entry.kind)).toEqual(["flow", undefined]);
     } finally {
       await stub.close();
     }
@@ -1827,9 +1954,9 @@ test(
 );
 
 test(
-  "--rule-skill 1 个 + --skill 2 个（其中一个同名）：去重后只装载 2 个 skill，--skill 版本胜出",
+  "--rule-skill 1 个 + --skill 2 个（其中一个同名）：3 个会话，流程在前",
   async () => {
-    const stub = await startLoopbackStub(ruleSkillDirCorpus(2));
+    const stub = await startLoopbackStub(ruleSkillDirCorpus(3));
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
       const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
@@ -1875,22 +2002,23 @@ test(
       const outcome = JSON.parse(run.stdout) as { auditPath: string };
       const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
         ruleSkill: { source: string; kind?: string; digest: string; name: string }[];
-        skillPassLog?: { skill: string }[];
+        flowSkill?: { source: string; kind?: string; digest: string; name: string }[];
+        skillPassLog?: { skill: string; kind?: string }[];
       };
-      // 3 个输入目录 → 2 个 skill：同名者只留在 --skill 传入的版本
-      expect(audit.ruleSkill).toHaveLength(2);
-      expect(audit.ruleSkill.map((entry) => entry.name).sort()).toEqual([
+      // 1 条规则 + 2 条流程，互不去重
+      expect(audit.ruleSkill).toHaveLength(1);
+      expect(audit.ruleSkill[0]?.source).toBe(baseDir.split(path.sep).join("/"));
+      expect(audit.flowSkill).toHaveLength(2);
+      expect(audit.flowSkill?.map((entry) => entry.name).sort()).toEqual([
         "general-code-review",
         "general-code-review-extra",
       ]);
-      const winner = audit.ruleSkill.find((entry) => entry.name === "general-code-review");
-      expect(winner?.source).toBe(overrideDir.split(path.sep).join("/"));
-      expect(winner?.digest).not.toBe("");
-      expect(audit.ruleSkill.find((entry) => entry.name === "general-code-review-extra")?.source).toBe(
-        extraDir.split(path.sep).join("/"),
-      );
-      // 去重后只有 2 个 skill 会话，不是 3 个
-      expect(audit.skillPassLog).toHaveLength(2);
+      expect(audit.skillPassLog).toHaveLength(3);
+      expect(audit.skillPassLog?.map((entry) => entry.kind)).toEqual([
+        "flow",
+        "flow",
+        undefined,
+      ]);
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },
@@ -1903,7 +2031,7 @@ test(
 );
 
 test(
-  "--rule-skill 与 --skill 传同一个目录（字面重复）：去重后只装载一次",
+  "--rule-skill 与 --skill 传同一个目录：两条车道各装载一次、各跑一个会话",
   async () => {
     const stub = await startLoopbackStub(ruleSkillDirCorpus(2));
     try {
@@ -1911,13 +2039,6 @@ test(
       const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
       writeFileSync(mrFile, goldenFixture("vul4j-1.diff"), "utf8");
       const baseDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
-      const extraDir = path.join(makeTempDir("review-pi-rule-extra-"), "general-code-review-extra");
-      mkdirSync(extraDir, { recursive: true });
-      writeFileSync(
-        path.join(extraDir, "SKILL.md"),
-        "---\nname: general-code-review-extra\ndescription: Extra pack.\n---\n\nExtra body.\n",
-        "utf8",
-      );
 
       const run = await runBin(
         [
@@ -1933,7 +2054,7 @@ test(
           "--rule-skill",
           baseDir,
           "--skill",
-          `${baseDir},${extraDir}`,
+          baseDir,
           "--strict-rule-skill",
         ],
         stubEnv(stub.baseUrl),
@@ -1943,12 +2064,14 @@ test(
       const outcome = JSON.parse(run.stdout) as { auditPath: string };
       const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
         ruleSkill: { source: string; kind?: string; digest: string; name: string }[];
-        skillPassLog?: { skill: string }[];
+        flowSkill?: { source: string; kind?: string; digest: string; name: string }[];
+        skillPassLog?: { skill: string; kind?: string }[];
       };
-      // 同一个目录出现两次，仍只算一个 skill
-      expect(audit.ruleSkill).toHaveLength(2);
-      expect(audit.ruleSkill.filter((entry) => entry.name === "general-code-review")).toHaveLength(1);
+      // 同一目录在两条车道各装载一次：规则 1 + 流程 1，共 2 个会话
+      expect(audit.ruleSkill).toHaveLength(1);
+      expect(audit.flowSkill).toHaveLength(1);
       expect(audit.skillPassLog).toHaveLength(2);
+      expect(audit.skillPassLog?.map((entry) => entry.kind)).toEqual(["flow", undefined]);
     } finally {
       await stub.close();
     }
@@ -2362,7 +2485,7 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
+          limits: { split: { maxShardChars: 10_000, concurrency: 1 }, findingScope: { enabled: false } },
         },
         null,
         2,
@@ -2668,8 +2791,8 @@ test(
       expect(tips).toHaveLength(1);
       expect(tips[0]).toMatchObject({
         code: "Sample repository for Zone B tests.", // CLI 按 --repo 抽的 README.md:1
-        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
-        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
         category: "可靠性",
         level: "Minor", // severity P2 → Minor（Q18 四档映射）
         ruleId: null, // id 无 RULE-CHECK@ 前缀 = 非规则会话产出
@@ -2752,8 +2875,8 @@ test(
       expect(tip).toMatchObject({
         id: "F100", // 单遍路径不重编号
         code: "Sample repository for Zone B tests.",
-        review: "[缺陷类型] 哨兵意见。\n\n影响评估：仅测试。",
-        suggestion: "[重构思路] 无。\n\n代码示例：\n```无```",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
         category: "可靠性",
         subcategory: "哨兵",
         severity: "Minor", // P2 → Minor（ADR-0052 四档，与 level 同值）
@@ -2791,14 +2914,187 @@ test(
         tipsFilter?: unknown;
         severityFilter?: unknown;
       };
-      expect(audit.tipsFilter).toEqual({ minConfidence: 0.3, droppedTips: 0 });
+      expect(audit.tipsFilter).toEqual({ minConfidence: 0.5, droppedTips: 0 });
       expect(audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
       const record = JSON.parse(
         readFileSync(path.join(outDir, CLI_TASK_ID, "runs", "run.json"), "utf8"),
       ) as { baseline: { audit: { tipsFilter?: unknown; severityFilter?: unknown } } };
-      expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0.3, droppedTips: 0 });
+      expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0.5, droppedTips: 0 });
       expect(record.baseline.audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
 
+      expectNoKeyLeak([
+        { label: "stdout", text: run.stdout },
+        { label: "stderr", text: run.stderr },
+      ]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0144：规则 Skill 产出的意见在 mrReviewResult 带 ruleSkillName（传入路径最后一层）",
+  async () => {
+    const stub = await startLoopbackStub([
+      ...skillFindingCorpusForReport(),
+      { text: "summary", usage: ZERO_USAGE_REPLY },
+    ]);
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const skillDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          writeMr(goldenFixture("vul4j-1.diff")),
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--rule-skill",
+          skillDir,
+          "--strict-rule-skill",
+        ],
+        {
+          ...stubEnv(stub.baseUrl),
+          mcpServerUrl: mcp.url,
+          mcpLegacySkillNameOnly: false,
+        },
+      );
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const readme = business.find(
+        (call) => call.name === "mrReviewResult" && call.args.filePath === "README.md",
+      );
+      expect(readme).toBeDefined();
+      const tips = readme?.args.reviewTips as
+        | { readonly skillName?: string; readonly ruleSkillName?: string; readonly ruleId?: string }[]
+        | undefined;
+      expect(tips).toHaveLength(1);
+      // 显示名 = 传入 skill 目录 `.../general-code-review` 的最后一段
+      expect(tips?.[0]?.ruleSkillName).toBe("general-code-review");
+      expect(tips?.[0]).not.toHaveProperty("skillName");
+      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      // 主路径没有来源表的文件仍是空包，不带归属字段
+      for (const call of business.filter(
+        (item) => item.name === "mrReviewResult" && item.args.filePath !== "README.md",
+      )) {
+        expect(call.args.reviewTips).toEqual([]);
+      }
+      expectNoKeyLeak([
+        { label: "stdout", text: run.stdout },
+        { label: "stderr", text: run.stderr },
+      ]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0151：默认 legacySkillNameOnly=true，规则 Skill 只发 skillName（规则名回填）",
+  async () => {
+    const stub = await startLoopbackStub([
+      ...skillFindingCorpusForReport(),
+      { text: "summary", usage: ZERO_USAGE_REPLY },
+    ]);
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const skillDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          writeMr(goldenFixture("vul4j-1.diff")),
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--rule-skill",
+          skillDir,
+          "--strict-rule-skill",
+        ],
+        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url },
+      );
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const readme = business.find(
+        (call) => call.name === "mrReviewResult" && call.args.filePath === "README.md",
+      );
+      expect(readme).toBeDefined();
+      const tips = readme?.args.reviewTips as
+        | { readonly skillName?: string; readonly ruleSkillName?: string; readonly ruleId?: string }[]
+        | undefined;
+      expect(tips).toHaveLength(1);
+      expect(tips?.[0]?.skillName).toBe("general-code-review");
+      expect(tips?.[0]).not.toHaveProperty("ruleSkillName");
+      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      expectNoKeyLeak([
+        { label: "stdout", text: run.stdout },
+        { label: "stderr", text: run.stderr },
+      ]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0144：流程 Skill 产出的意见在 mrReviewResult 带 skillName、不带 ruleSkillName",
+  async () => {
+    const stub = await startLoopbackStub([
+      ...skillFindingCorpusForReport(),
+      { text: "summary", usage: ZERO_USAGE_REPLY },
+    ]);
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const skillDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          writeMr(goldenFixture("vul4j-1.diff")),
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--skill",
+          skillDir,
+          "--strict-rule-skill",
+        ],
+        { ...stubEnv(stub.baseUrl), mcpServerUrl: mcp.url },
+      );
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const readme = business.find(
+        (call) => call.name === "mrReviewResult" && call.args.filePath === "README.md",
+      );
+      expect(readme).toBeDefined();
+      const tips = readme?.args.reviewTips as
+        | { readonly skillName?: string; readonly ruleSkillName?: string; readonly ruleId?: string | null }[]
+        | undefined;
+      expect(tips).toHaveLength(1);
+      expect(tips?.[0]?.skillName).toBe("general-code-review");
+      expect(tips?.[0]).not.toHaveProperty("ruleSkillName");
+      expect(tips?.[0]?.ruleId).toBeNull();
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },
@@ -2835,13 +3131,14 @@ test(
       });
 
       expect(run.status).toBe(0);
-      // 过滤后无可检视文件：不跑检视，只保证四个业务工具齐全（ADR-0078 对齐 ADR-0075）
+      // 过滤后无可检视文件：不跑检视，只保证业务工具齐全（ADR-0078 对齐 ADR-0075）
+      // 跳过路径终态用 mrReviewSkip 替代 endTask（ADR-0132）
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
         "startTask",
         "mrReviewResult",
         "saveReviewSummary",
-        "endTask",
+        "mrReviewSkip",
       ]);
       expect(business[1]?.args).toEqual({
         taskId: CLI_TASK_ID,
@@ -2862,6 +3159,62 @@ test(
       expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(false);
       const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
       expect(outcome.skipped).toBe("no-reviewable-files");
+      expect(outcome.findings).toEqual([]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "ADR-0132：diff 超 maxDiffChars 跳过检视 → startTask → mrReviewResult → saveReviewSummary → mrReviewSkip，exit 0",
+  async () => {
+    const stub = await startLoopbackStub(noFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const mrFile = writeMr(
+        [
+          "diff --git a/src/main/java/Keep.java b/src/main/java/Keep.java",
+          "--- a/src/main/java/Keep.java",
+          "+++ b/src/main/java/Keep.java",
+          "@@ -1 +1 @@",
+          "-class Keep {}",
+          `+class Keep { ${"x".repeat(2_000)} }`,
+        ].join("\n"),
+      );
+
+      const run = await runCliReview(outDir, mrFile, {
+        ...stubEnv(stub.baseUrl),
+        mcpServerUrl: mcp.url,
+        boundaryMaxDiffChars: 1_000,
+      });
+
+      expect(run.status).toBe(0);
+      // 跳过路径的终态用 mrReviewSkip 替代 endTask（ADR-0132）；其余不变。
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      expect(business.map((call) => call.name)).toEqual([
+        "startTask",
+        "mrReviewResult",
+        "saveReviewSummary",
+        "mrReviewSkip",
+      ]);
+      expect(business[1]?.args).toEqual({
+        taskId: CLI_TASK_ID,
+        filePath: "src/main/java/Keep.java",
+        reviewTips: [],
+      });
+      expect(business[2]?.args.markdownContent).toBe(
+        "# 检视总结\n\nDiff 超大，跳过检视。",
+      );
+      expect(business[3]?.args).toEqual({ taskId: CLI_TASK_ID });
+      expect(business.some((call) => call.name === "endTask")).toBe(false);
+      expect(stub.requests()).toHaveLength(0);
+
+      const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
+      expect(outcome.skipped).toBe("diff-too-large");
       expect(outcome.findings).toEqual([]);
     } finally {
       await stub.close();
@@ -3262,7 +3615,7 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
+          limits: { split: { maxShardChars: 10_000, concurrency: 1 }, findingScope: { enabled: false } },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
             report: { server: "stub", tool: "report_events" },
@@ -3934,7 +4287,60 @@ test(
 );
 
 test(
-  "ADR-0078：--include 未命中任何变更文件 → 跳过检视：四工具齐全 + 统一四节总结 + exit 0",
+  "大 diff 跳过门：51 文件 → 逐文件空 tips + 固定总结 + mrReviewSkip，exit 0",
+  async () => {
+    const stub = await startLoopbackStub(noFindingCorpus());
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const blocks = Array.from({ length: 51 }, (_, index) => {
+        const path = `src/F${String(index).padStart(2, "0")}.java`;
+        return [
+          `diff --git a/${path} b/${path}`,
+          `--- a/${path}`,
+          `+++ b/${path}`,
+          "@@ -1 +1 @@",
+          "-class C {}",
+          "+class C { int v = 1; }",
+        ].join("\n");
+      });
+      const mrFile = writeMr(blocks.join("\n"));
+
+      const run = await runCliReview(outDir, mrFile, {
+        ...stubEnv(stub.baseUrl),
+        mcpServerUrl: mcp.url,
+      });
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      const names = business.map((call) => call.name);
+      expect(names[0]).toBe("startTask");
+      expect(names.at(-2)).toBe("saveReviewSummary");
+      expect(names.at(-1)).toBe("mrReviewSkip");
+      expect(names.filter((name) => name === "mrReviewResult")).toHaveLength(51);
+      expect(business[1]?.args).toEqual({
+        taskId: CLI_TASK_ID,
+        filePath: "src/F00.java",
+        reviewTips: [],
+      });
+      expect(business.at(-2)?.args.markdownContent).toContain("超过上限 50");
+      expect(business.at(-2)?.args.markdownContent).toContain("未检视任何文件");
+      expect(business.some((call) => call.name === "endTask")).toBe(false);
+      expect(stub.requests()).toHaveLength(0);
+
+      const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
+      expect(outcome.skipped).toBe("too-many-files");
+      expect(outcome.findings).toEqual([]);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  240_000,
+);
+
+test(
+  "ADR-0078：--include 未命中任何变更文件 → 跳过检视：业务工具齐全 + 统一四节总结 + exit 0",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
     const mcp = await startMcpStub();
@@ -3969,12 +4375,13 @@ test(
       );
 
       expect(run.status).toBe(0);
+      // 跳过路径终态用 mrReviewSkip 替代 endTask（ADR-0132）。
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
         "startTask",
         "mrReviewResult",
         "saveReviewSummary",
-        "endTask",
+        "mrReviewSkip",
       ]);
       expect(business[1]?.args).toEqual({
         taskId: CLI_TASK_ID,
@@ -4050,7 +4457,7 @@ test(
         "mrReviewResult",
         "mrReviewResult",
         "saveReviewSummary",
-        "endTask",
+        "mrReviewSkip",
       ]);
       expect(business.slice(1, 3).map((call) => call.args.filePath)).toEqual([
         "src/main/java/Keep.java",
@@ -4285,6 +4692,34 @@ test(
       const repoLog = readFileSync(path.join(outDir, "runs", "review-pi.log"), "utf8");
       expect(repoLog).toContain("# taskId: repo-t1");
       expect(repoLog).toContain("fullRepoReportReviewResult");
+      // ADR-0134：全仓也写与 PR 同形的 mcp.json（四个工具的输入/输出/时间）。
+      const mcpLogPath = path.join(outDir, "runs", "mcp.json");
+      expect(existsSync(mcpLogPath)).toBe(true);
+      const mcpLog = JSON.parse(readFileSync(mcpLogPath, "utf8")) as {
+        version: number;
+        taskId: string;
+        calls: {
+          tool: string;
+          ok: boolean;
+          input: Record<string, unknown>;
+          output: { ok: boolean; response?: string };
+        }[];
+      };
+      expect(mcpLog.version).toBe(1);
+      expect(mcpLog.taskId).toBe("repo-t1");
+      expect(mcpLog.calls.map((call) => call.tool)).toEqual([
+        "fullRepoStartTask",
+        "fullRepoReportReviewResult",
+        "fullRepoFilerCurrentTips",
+        "fullRepoEndTask",
+      ]);
+      expect(mcpLog.calls[0]?.input).toEqual({ taskId: "repo-t1" });
+      expect(mcpLog.calls[1]?.input).toMatchObject({
+        taskId: "repo-t1",
+        filePath: "service/cmd/main.go",
+      });
+      expect(mcpLog.calls.every((call) => call.ok)).toBe(true);
+      expect(mcpLog.calls[0]?.output.response).toBeTypeOf("string");
       // 不误用 PR 的四个 tool
       expect(
         calls.filter((call) =>
@@ -4587,4 +5022,31 @@ test(
     expect(log).toContain("[repo-review]   001 ");
   },
   30_000,
+);
+
+test(
+  "clean（ADR-0138）：缺省 dry-run，进程面可解析根并输出 JSON 计划",
+  async () => {
+    const root = makeTempDir("review-pi-cli-clean-");
+    mkdirSync(path.join(root, "t-1", "runs"), { recursive: true });
+    writeFileSync(path.join(root, "t-1", "runs", "run.json"), "{}", "utf8");
+
+    const run = await runBin(
+      ["clean", "--older-than", "0d", "--root", root, "--json"],
+      { timeoutMs: 30_000 },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const report = JSON.parse(run.stdout) as {
+      mode: string;
+      roots: string[];
+      candidates: Array<{ taskId: string }>;
+      deleted: unknown[];
+    };
+    expect(report.mode).toBe("dry-run");
+    expect(report.roots).toHaveLength(1);
+    expect(report.candidates.map((task) => task.taskId)).toEqual(["t-1"]);
+    expect(report.deleted).toEqual([]);
+    expect(existsSync(path.join(root, "t-1", "runs", "run.json"))).toBe(true);
+  },
+  60_000,
 );

@@ -11,6 +11,7 @@ import type {
   CandidateRejectionCounts,
   CoverageRepairAudit,
   GenericReviewSuppressionRecord,
+  LiteAuditRecord,
   RetrievalBudgetAudit,
   MrBoundaryRecord,
   MrFilterRecord,
@@ -23,6 +24,7 @@ import type {
   ShardAuditRecord,
   ShardTruncationRecord,
   SkillReviewRecord,
+  TipsFormatAudit,
   TipsFilterRecord,
   ToolCallRecord,
   WireRequest,
@@ -75,6 +77,8 @@ export interface AuditFileContent {
   readonly mrFilter?: MrFilterRecord;
   /** 规则 Skill 装载留痕（恒为数组，N=0 ⇒ 空数组） */
   readonly ruleSkill?: readonly RuleSkillAudit[];
+  /** 流程 Skill 装载留痕（ADR-0144）：只在传了 --skill 时出现 */
+  readonly flowSkill?: readonly RuleSkillAudit[];
   /** skill 会话执行留痕（round × skill） */
   readonly skillPassLog?: readonly RuleSkillPassRecord[];
   /**
@@ -82,6 +86,8 @@ export interface AuditFileContent {
    * 紧接 skillPassLog，config 仍是最后一个可选尾键。
    */
   readonly shards?: readonly ShardAuditRecord[];
+  /** lite 阶段档留痕：只在 lite 模式出现 */
+  readonly lite?: LiteAuditRecord;
   /**
    * 单文件块超预算截取留痕（ADR-0070）：只在真有截取时在场（零漂移）。
    * 紧接 shards，config 仍是最后一个可选尾键。
@@ -101,6 +107,8 @@ export interface AuditFileContent {
   readonly genericReview?: GenericReviewSuppressionRecord;
   /** 候选字段归一化留痕（P1）：只在真有修复时在场 */
   readonly candidateNormalizations?: readonly CandidateNormalizationRecord[];
+  /** tips 四段式格式修复留痕：只在真有修复 / 未修复时在场 */
+  readonly tipsFormat?: TipsFormatAudit;
   /** 候选拦截链阶段计数（P1）：只在有拦截时在场 */
   readonly rejectionCounts?: CandidateRejectionCounts;
   /** Skill 包检视留痕：只在本次 diff 命中 skill 根时在场（缺省省键） */
@@ -188,8 +196,18 @@ export function buildAuditFileContent(args: {
     ...(args.mrBoundary !== undefined ? { mrBoundary: args.mrBoundary } : {}),
     ...(args.mrFilter !== undefined ? { mrFilter: args.mrFilter } : {}),
     ...(args.audit.ruleSkill !== undefined ? { ruleSkill: args.audit.ruleSkill } : {}),
+    ...(args.audit.flowSkill !== undefined ? { flowSkill: args.audit.flowSkill } : {}),
     ...(args.audit.skillPassLog !== undefined ? { skillPassLog: args.audit.skillPassLog } : {}),
     ...(args.audit.shards !== undefined ? { shards: args.audit.shards } : {}),
+    ...(args.audit.lite !== undefined ? { lite: args.audit.lite } : {}),
+    ...(args.audit.toolBudget !== undefined ? { toolBudget: args.audit.toolBudget } : {}),
+    ...(args.audit.explorationPlan !== undefined
+      ? { explorationPlan: args.audit.explorationPlan }
+      : {}),
+    ...(args.audit.explorationCoverage !== undefined
+      ? { explorationCoverage: args.audit.explorationCoverage }
+      : {}),
+    ...(args.audit.timeBudget !== undefined ? { timeBudget: args.audit.timeBudget } : {}),
     ...(args.audit.shardTruncation !== undefined
       ? { shardTruncation: args.audit.shardTruncation }
       : {}),
@@ -199,6 +217,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.candidateNormalizations !== undefined
       ? { candidateNormalizations: args.audit.candidateNormalizations }
       : {}),
+    ...(args.audit.tipsFormat !== undefined ? { tipsFormat: args.audit.tipsFormat } : {}),
     ...(args.audit.rejectionCounts !== undefined
       ? { rejectionCounts: args.audit.rejectionCounts }
       : {}),

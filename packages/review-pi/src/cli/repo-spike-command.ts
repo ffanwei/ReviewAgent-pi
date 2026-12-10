@@ -15,6 +15,7 @@ import { resolveTaskToolSettleMs } from "../mcp/task-lifecycle.js";
 import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { runRepoSpike } from "../repo-spike/run.js";
+import { runDirPath } from "../run/run-record.js";
 import {
   createHistoryInvalidationRunner,
   loadHistoryTips,
@@ -29,6 +30,7 @@ import { resolveTasksRoot, taskDirPath } from "../shared/tasks-dir.js";
 import { REVIEW_PI_VERSION } from "../shared/version.js";
 import type { RepoSpikeCliArgs } from "./args.js";
 import { reportFullRepoBatch } from "./full-repo-report.js";
+import { McpCallLog, writeMcpCallLog } from "./mcp-call-log.js";
 import { describeReportFailure } from "./report-failure.js";
 import { resolveRepoScanSettings } from "./repo-scan-settings.js";
 
@@ -56,14 +58,15 @@ export async function runRepoSpikeCommand(
           process.stderr.write(`${line}\n`);
         };
 
-  // 落盘根（ADR-0033 同口径）：`--out` 只是显式覆盖；缺省
-  // `<tasks 根>/<taskId>`，`--tasks-dir` 只覆盖根。
+  // 落盘根（ADR-0033 / ADR-0137）：`--out` 只是显式覆盖；缺省
+  // `<tasks 根>/<taskId>`，tasks 根 = `--tasks-dir` > 配置 tasksDir > 缺省根。
   const outDir =
     args.outDir !== undefined
       ? resolve(args.outDir)
       : taskDirPath(
           resolveTasksRoot({
             ...(args.tasksDir !== undefined ? { tasksDir: args.tasksDir } : {}),
+            configTasksDir: config?.tasksDir ?? null,
           }),
           args.taskId,
         );
@@ -97,14 +100,14 @@ export async function runRepoSpikeCommand(
     maxGroups: settings.maxGroups,
     maxFiles: settings.maxFiles,
     maxFileChars: settings.maxFileChars,
-    maxToolCallsPerFile: settings.maxToolCallsPerFile,
-    maxToolCallsPerGroup: settings.maxToolCallsPerGroup,
     maxRounds: settings.maxRounds,
     groupConcurrency: settings.groupConcurrency,
     maxTotalTokens: settings.maxTotalTokens,
     groupAttempts: settings.groupAttempts,
     groupTimeBudgetMs: settings.groupTimeBudgetMs,
+    groupMaxMs: settings.groupMaxMs,
     resume: args.resume,
+    allowConfigChange: args.allowConfigChange === true,
     includeTests: settings.includeTests,
     trackedOnly: settings.trackedOnly,
     dryRun: args.dryRun,
@@ -114,6 +117,7 @@ export async function runRepoSpikeCommand(
     ...(excludeRegexes.length > 0 ? { excludeRegexes } : {}),
     ...(args.ruleSkillZips !== undefined ? { ruleSkillZips: args.ruleSkillZips } : {}),
     ...(args.ruleSkillDirs !== undefined ? { ruleSkillDirs: args.ruleSkillDirs } : {}),
+    ...(args.skillDirs !== undefined ? { skillDirs: args.skillDirs } : {}),
     ...(args.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
     ...(onProgress !== undefined ? { onProgress } : {}),
   } as const;
@@ -137,12 +141,15 @@ export async function runRepoSpikeCommand(
   const reportConfig = resolveReportConfig(config);
   const repoTaskId = args.taskId;
   const taskToolsConfigured = reportConfig !== null && reportConfig.task;
+  // 业务 tool 调用留痕（ADR-0134）：与 PR 同形，落到 `<out>/runs/mcp.json`。
+  const mcpCallLog = new McpCallLog();
   let reporter: McpReporter | null = null;
   if (reportConfig !== null) {
     try {
       reporter = await createMcpReporter({
         config: reportConfig,
         clientVersion: REVIEW_PI_VERSION,
+        onTaskCall: (trace) => mcpCallLog.record(trace),
       });
     } catch (error) {
       log(`review-pi: MCP 上报不可用（${describeReportFailure(error)}），继续检视`);
@@ -238,6 +245,10 @@ export async function runRepoSpikeCommand(
       now: () => new Date(),
       languageRules: config.limits.languageRules,
       genericReview: config.limits.genericReview,
+      toolBudget: config.limits.toolBudget,
+      repoScanTimeouts: settings.timeouts,
+      repoScanRetry: settings.retry,
+      repoScanRetrievalMaxReadChars: settings.retrievalMaxReadChars,
       ...(onGroupReviewed !== undefined ? { onGroupReviewed } : {}),
     });
     if (invalidation !== undefined) {
@@ -266,6 +277,16 @@ export async function runRepoSpikeCommand(
       const done = await lifecycle.finish();
       if (!done.ok) {
         log(`review-pi: MCP fullRepoEndTask 失败（${done.reason}）`);
+      }
+    }
+    // 业务调用留痕（ADR-0134）：终态调用之后写，四个工具的结果都在内存里。
+    if (taskToolsOn && mcpCallLog.size > 0) {
+      try {
+        await writeMcpCallLog(runDirPath(outDir), mcpCallLog.document(repoTaskId));
+      } catch (error) {
+        log(
+          `review-pi: mcp.json 写入失败（${describeReportFailure(error)}），不影响检视结果`,
+        );
       }
     }
     await reporter?.close().catch(() => undefined);
@@ -322,7 +343,7 @@ async function prepareHistoryInvalidation(input: {
       baseUrl: input.baseUrl,
       apiKey: input.apiKey,
       modelId: input.modelId,
-      timeoutMs: input.config.limits.timeouts.oneShotMs,
+      timeoutMs: input.config.limits.repoScan.timeouts.oneShotMs,
       retry: retryPolicyFor(input.config.limits.retry, "oneShot"),
       fetch: globalThis.fetch,
       ...(historyThinking !== undefined ? { wireExtras: historyThinking } : {}),

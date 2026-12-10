@@ -238,7 +238,7 @@ test("N=0：没有任何显式规则包 ⇒ 空数组（不是降级条目；str
   const options = { repoPath: repo, cacheRoot: path.join(repo, "cache") };
   expect(await loadRuleSkills(options)).toEqual([]);
   await expect(loadRuleSkills({ ...options, strict: true })).rejects.toThrow(
-    /no rule-skill archive given/,
+    /no skill given/,
   );
 });
 
@@ -308,7 +308,7 @@ test("没有任何显式输入 ⇒ 空数组；strict 才抛错", async () => {
       cacheRoot: path.join(withConventionDir, "cache"),
       strict: true,
     }),
-  ).rejects.toThrow(/no rule-skill archive given/);
+  ).rejects.toThrow(/no skill given/);
 });
 
 test("多 zip 单包失败只降级该包（其余照常装载）", async () => {
@@ -673,7 +673,7 @@ test("目录 + zip 共存：先全部 zip，再全部目录（ADR-0018 装载序
   expect(skills.map((skill) => skill.name)).toEqual(["from-zip", "from-dir-1", "from-dir-2"]);
 });
 
-test("同名 skill：后装载者胜出（--skill 排在 --rule-skill 之后，故 --skill 覆盖）", async () => {
+test("同名规则 Skill：规则车道内后装载者胜出（--rule-skill 目录）", async () => {
   const repo = tempRoot();
   const baseDir = writeRuleDir(path.join(repo, "packs-base"));
   // 内容不同 ⇒ digest 不同 ⇒ 两个目录都会真正装载，不会因缓存键相同被混为一谈
@@ -683,7 +683,6 @@ test("同名 skill：后装载者胜出（--skill 排在 --rule-skill 之后，�
   const skills = await loadRuleSkills({
     repoPath: repo,
     cacheRoot: path.join(repo, "cache"),
-    // 合并后的顺序 = --rule-skill 在前、--skill 在后（main.ts 的拼接口径）
     ruleSkillDirs: [baseDir, overrideDir],
     loadSkillsFn: (async () => {
       dirIndex += 1;
@@ -706,6 +705,83 @@ test("同名 skill：后装载者胜出（--skill 排在 --rule-skill 之后，�
     kind: "dir",
     path: path.relative(repo, overrideDir).split(path.sep).join("/"),
   });
+});
+
+test("流程 Skill 与规则 Skill 同名：分属不同命名空间，两条都保留且流程在前", async () => {
+  const repo = tempRoot();
+  const flowDir = writeRuleDir(path.join(repo, "flow-pack"));
+  const ruleDir = writeRuleDir(path.join(repo, "rule-pack"));
+
+  let call = 0;
+  const skills = await loadRuleSkills({
+    repoPath: repo,
+    cacheRoot: path.join(repo, "cache"),
+    flowSkillDirs: [flowDir],
+    ruleSkillDirs: [ruleDir],
+    loadSkillsFn: (async () => {
+      call += 1;
+      return {
+        skills: [sampleSkill({ name: "shared", content: call === 1 ? "flow version" : "rule version" })],
+        diagnostics: [],
+      };
+    }) as unknown as typeof loadSkills,
+  });
+
+  expect(skills).toHaveLength(2);
+  expect(skills.map((skill) => skill.name)).toEqual(["shared", "shared"]);
+  expect(skills.map((skill) => skill.lane)).toEqual(["flow", undefined]);
+  expect(skills.map((skill) => skill.content)).toEqual(["flow version", "rule version"]);
+});
+
+test("流程 Skill 先装载：flowSkillDirs 排在 zip 与规则目录之前", async () => {
+  const repo = tempRoot();
+  const flowDir = writeRuleDir(path.join(repo, "flow"));
+  const zipPath = writeZip(path.join(repo, "packs"), "alpha.zip", [
+    { name: "alpha/SKILL.md", data: Buffer.from(SKILL_MD) },
+  ]);
+  const ruleDir = writeRuleDir(path.join(repo, "rule"));
+
+  let dirIndex = 0;
+  const skills = await loadRuleSkills({
+    repoPath: repo,
+    cacheRoot: path.join(repo, "cache"),
+    flowSkillDirs: [flowDir],
+    explicitZipPaths: [zipPath],
+    ruleSkillDirs: [ruleDir],
+    loadSkillsFn: (async (_env: unknown, cwd: string) => {
+      if (cwd.includes(`${path.sep}dir-`)) {
+        dirIndex += 1;
+        return {
+          skills: [sampleSkill({ name: dirIndex === 1 ? "from-flow" : "from-rule-dir" })],
+          diagnostics: [],
+        };
+      }
+      return { skills: [sampleSkill({ name: "from-zip" })], diagnostics: [] };
+    }) as unknown as typeof loadSkills,
+  });
+
+  expect(skills.map((skill) => skill.name)).toEqual(["from-flow", "from-zip", "from-rule-dir"]);
+  expect(skills.map((skill) => skill.lane)).toEqual(["flow", undefined, undefined]);
+});
+
+test("流程 Skill 目录缺失：非严格降级且标 lane=flow，严格报 flow skill unavailable", async () => {
+  const repo = tempRoot();
+  const missing = path.join(repo, "no-such-flow");
+  const options = {
+    repoPath: repo,
+    cacheRoot: path.join(repo, "cache"),
+    flowSkillDirs: [missing],
+    loadSkillsFn: fakeLoader([sampleSkill()]),
+  };
+
+  const skills = await loadRuleSkills(options);
+  expect(skills).toHaveLength(1);
+  expect(skills[0]?.lane).toBe("flow");
+  expect(skills[0]?.degradedReason).toContain("flow-skill directory not found");
+
+  await expect(
+    loadRuleSkills({ ...options, strict: true }),
+  ).rejects.toThrow(/flow skill unavailable: flow-skill directory not found/);
 });
 
 test("同名去重不影响降级占位：name 为空的条目全部保留（零静默）", async () => {

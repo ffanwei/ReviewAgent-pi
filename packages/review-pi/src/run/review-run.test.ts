@@ -134,6 +134,7 @@ const AUDIT_KEYS = [
   "ledger",
   "ruleSkill",
   "skillPassLog",
+  "toolBudget",
   "genericReview",
   "coverage",
   "usageLedger",
@@ -236,10 +237,16 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局
       content: scriptedTexts[index - 1],
       reasoning_content: "",
     });
-    expect(requests[index].at(-1)).toEqual({
-      role: "user",
-      content: buildPhaseInstruction(index, false),
-    });
+    const phaseMessage = requests[index].at(-1);
+    expect(phaseMessage?.role).toBe("user");
+    const phaseContent = phaseMessage?.content ?? "";
+    expect(phaseContent.startsWith(buildPhaseInstruction(index, false))).toBe(true);
+    if (index === 4 || index === 5) {
+      // Phase 5/6 起始各注入一次静态预算（R-28）。
+      expect(phaseContent).toContain("## 工具预算");
+    } else {
+      expect(phaseContent).toBe(buildPhaseInstruction(index, false));
+    }
   }
 }, 120_000);
 
@@ -538,7 +545,9 @@ test("规则 Skill：Phase 1–5 与无规则包逐字节相同，Phase 6 追加
   expect(req6.messages.slice(0, -1)).toEqual(baselineReq6.messages.slice(0, -1));
   const brief = buildSkillCandidatesBrief([{ skill: "sample-rule", candidates: [sanitizedCandidate] }]);
   const phase6 = req6.messages.at(-1) as { role: string; content: string };
-  expect(phase6.content).toBe(`${PHASE_INSTRUCTIONS[5]}\n\n${brief}`);
+  const budgetBrief = `## 工具预算（Phase 6）
+Phase 6 专用预算剩余 20 次；片外文件每文件最多 2 次。只用于证据核验，不发起新探索。`;
+  expect(phase6.content).toBe(`${PHASE_INSTRUCTIONS[5]}\n\n${budgetBrief}\n\n${brief}`);
   expect(phase6.content).toContain('<skill name="sample-rule">');
   expect(phase6.content).toContain(candidate.id as string);
   // 验收 6：skill 会话可以有真实 pack 路径，但主会话请求不能有——skill 候选
@@ -593,6 +602,20 @@ test("规则 Skill：Phase 1–5 与无规则包逐字节相同，Phase 6 追加
   expect(run.record.baseline.findings.map((finding) => finding.id)).toEqual([candidate.id]);
   expect(run.record.baseline.findings[0]?.rule).toBe("sample-rule");
   expect(baselineRun.record.baseline.findings).toEqual([]);
+
+  // ADR-0145：reviews_all 在 Finding 上附加 skill 归属；baseline / stdout 不变
+  const reviews = JSON.parse(readFileSync(run.reviewsPath, "utf8")) as {
+    findings: Record<string, unknown>[];
+  };
+  expect(reviews.findings[0]).toMatchObject({
+    id: candidate.id,
+    // 显示名取传入路径最后一段（zip 为文件名，ADR-0133 / ADR-0144）
+    ruleSkillName: "rules.zip",
+    ruleId: "sample-rule",
+  });
+  expect(reviews.findings[0]).not.toHaveProperty("skillName");
+  expect(run.record.baseline.findings[0]).not.toHaveProperty("ruleSkillName");
+  expect(run.record.baseline.findings[0]).not.toHaveProperty("ruleId");
 }, 120_000);
 
 test("--rule-skill 目录形态：入参透传装载器，审计标 kind = dir（ADR-0018）", async () => {
@@ -1316,4 +1339,71 @@ test("语言规则（ADR-0118）：MR 开关打开时只在 Phase 5 注入", asy
   expect(bodies[4]).toContain("<rules for=");
   expect(bodies[4]).toContain("ObjectArrayCodec.java");
   expect(bodies[4]).toContain("以下是与本次变更文件语言相关的缺陷检查清单。");
+});
+
+test("lite：system prompt 追加模式说明，只发 Phase 5/6，审计带 lite", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      lite: { mode: "on", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
+      languageRules: { mr: true, repo: false },
+    },
+  };
+  const script = fakeFetch([
+    {
+      text:
+        '{"candidates":[],"explorationCoverage":[{"file":"src/main/java/com/alibaba/fastjson/serializer/ObjectArrayCodec.java","status":"checked"}]}',
+      usage: ZERO,
+    },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ]);
+  const runsRoot = tempRunsRoot();
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot,
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+
+  expect(script.requests).toHaveLength(2);
+  const audit = readAudit(auditPath);
+  expect(audit.requests).toHaveLength(2);
+  expect(audit.phaseLog).toHaveLength(2);
+  expect((audit.phaseLog as { phase: string }[]).map((entry) => entry.phase)).toEqual([
+    "Deep Reasoning",
+    "Evidence Verification",
+  ]);
+  expect(audit.lite).toMatchObject({
+    enabled: true,
+    skippedPhases: [1, 2, 3, 4],
+    phaseProfile: "lite",
+    maxRounds: 1,
+  });
+  expect(audit.explorationPlan).toMatchObject({
+    source: "lite-deterministic",
+    planned: expect.any(Number),
+  });
+  expect(audit.explorationCoverage).toMatchObject({
+    source: "model",
+    missingFiles: [],
+    retried: false,
+  });
+
+  const req0 = JSON.parse(audit.requests[0].wireBody) as {
+    messages: { role: string; content: string }[];
+  };
+  expect(req0.messages[0]?.content.startsWith(SYSTEM_PROMPT)).toBe(true);
+  expect(req0.messages[0]?.content).toContain("lite 模式");
+  expect(req0.messages[2]?.content.startsWith(PHASE_INSTRUCTIONS[4])).toBe(true);
+  expect(req0.messages[2]?.content).toContain("Phase 1–4 已跳过");
+  expect(req0.messages[2]?.content).toContain("<rules for=");
+  expect(req0.messages[2]?.content).toContain("ObjectArrayCodec.java");
 });

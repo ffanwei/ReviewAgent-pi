@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -133,7 +133,7 @@ test("F-02：split 开启时超 maxDiffChars 仍进入分片，不再整条跳�
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
       boundary: { ...DEFAULT_REVIEW_RUNTIME.limits.boundary, maxDiffChars: 10 },
-      split: { enabled: true, maxShardChars: 200, maxShards: 4, contextSummaryChars: 1_000, concurrency: 1 },
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: true, maxShardChars: 200, maxShards: 4, contextSummaryChars: 1_000, concurrency: 1 },
     },
   };
   const outcome = await runReviewOutcome(
@@ -150,18 +150,160 @@ test("F-02：split 开启时超 maxDiffChars 仍进入分片，不再整条跳�
   expect(outcome.result.record.shards?.length).toBeGreaterThanOrEqual(2);
 });
 
-test("F-02：片数超 maxShards 显式失败，且在模型请求之前", async () => {
+test("F-02：片数超 maxShards 返回 skipped 数据，且在模型请求之前", async () => {
   const runtime: ReviewRuntime = {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
       boundary: { ...DEFAULT_REVIEW_RUNTIME.limits.boundary, maxDiffChars: 10 },
-      split: { enabled: true, maxShardChars: 200, maxShards: 2, contextSummaryChars: 1_000, concurrency: 1 },
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: true, maxShardChars: 200, maxShards: 2, contextSummaryChars: 1_000, concurrency: 1 },
     },
   };
-  await expect(
-    runReviewOutcome(baseInput({ diff: largeDiff(3), runtime })),
-  ).rejects.toThrow(/超过上限.*maxShards/);
+  const outcome = await runReviewOutcome(baseInput({ diff: largeDiff(3), runtime }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-shards");
+  if (outcome.skip.reason === "too-many-shards") {
+    expect(outcome.skip.shards).toBe(3);
+    expect(outcome.skip.maxShards).toBe(2);
+  }
+});
+
+test("F-02：文件数超过 maxFilesPerShard 也触发分片（字符未超）", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 5,
+        maxShards: 10,
+        concurrency: 1,
+      },
+    },
+  };
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: largeDiff(6),
+      runtime,
+      fetch: fakeFetch([...sixPhaseNoToolCorpus(), ...sixPhaseNoToolCorpus()]).fetch,
+    }),
+  );
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(outcome.result.record.shards).toHaveLength(2);
+  expect(outcome.result.record.shards?.map((shard) => shard.files)).toEqual([5, 1]);
+});
+
+/** 构造 N 个文件、每文件 linesPerFile 行新增的 diff */
+function filesDiff(fileCount: number, linesPerFile = 1): string {
+  const blocks: string[] = [];
+  for (let file = 0; file < fileCount; file += 1) {
+    const added = Array.from(
+      { length: linesPerFile },
+      (_, index) => `+const value${String(index)} = ${String(index)};`,
+    );
+    blocks.push(
+      [
+        `diff --git a/src/f${String(file)}.ts b/src/f${String(file)}.ts`,
+        `--- a/src/f${String(file)}.ts`,
+        `+++ b/src/f${String(file)}.ts`,
+        `@@ -0,0 +1,${String(linesPerFile)} @@`,
+        ...added,
+      ].join("\n"),
+    );
+  }
+  return blocks.join("\n");
+}
+
+/** 构造纯删除 diff */
+function deletedFilesDiff(fileCount: number): string {
+  const blocks: string[] = [];
+  for (let file = 0; file < fileCount; file += 1) {
+    blocks.push(
+      [
+        `diff --git a/src/d${String(file)}.ts b/src/d${String(file)}.ts`,
+        "deleted file mode 100644",
+        `--- a/src/d${String(file)}.ts`,
+        "+++ /dev/null",
+        "@@ -1,1 +0,0 @@",
+        "-const gone = 1;",
+      ].join("\n"),
+    );
+  }
+  return blocks.join("\n");
+}
+
+test("大 diff 跳过门：51 文件 → too-many-files，不调模型", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(51) }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-files");
+  if (outcome.skip.reason === "too-many-files") {
+    expect(outcome.skip.maxFiles).toBe(50);
+    expect(outcome.skip.metrics?.files).toBe(51);
+  }
+});
+
+test("大 diff 跳过门：6500 变更行 → too-many-changed-lines，不调模型", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(10, 650) }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-changed-lines");
+  if (outcome.skip.reason === "too-many-changed-lines") {
+    expect(outcome.skip.maxChangedLines).toBe(6_000);
+    expect(outcome.skip.metrics?.changedLines).toBe(6_500);
+  }
+});
+
+test("纯删除：all-files-deleted，dispatchFiles = 0", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: deletedFilesDiff(3) }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("all-files-deleted");
+  if (outcome.skip.reason === "all-files-deleted") {
+    expect(outcome.skip.metrics).toMatchObject({ files: 3, dispatchFiles: 0 });
+  }
+});
+
+test("片数超硬上限：too-many-shards，不调模型", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 1,
+        maxFilesPerShardLite: 1,
+        maxShards: 30,
+        maxShardsWarn: 12,
+      },
+    },
+  };
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(31), runtime }));
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("too-many-shards");
+  if (outcome.skip.reason === "too-many-shards") {
+    expect(outcome.skip.shards).toBe(31);
+    expect(outcome.skip.maxShards).toBe(30);
+  }
 });
 
 test("旧入口 runReview：跳过仍抛原错误（兼容契约）", async () => {
@@ -197,4 +339,231 @@ test("正常路径：返回 reviewed 与 RunResult", async () => {
   }
   expect(outcome.result.runId.length).toBeGreaterThan(0);
   expect(outcome.result.record.caseId).toBe("ADMISSION-1");
+});
+
+test("lite auto：21 文件 → 3 片（10/10/1），每片只跑 Phase 5/6，审计带触发原因", async () => {
+  const shardFiles = [
+    Array.from({ length: 10 }, (_, index) => `src/f${String(index)}.ts`),
+    Array.from({ length: 10 }, (_, index) => `src/f${String(10 + index)}.ts`),
+    ["src/f20.ts"],
+  ];
+  const replies: FakeReply[] = [];
+  for (const files of shardFiles) {
+    replies.push({
+      text: JSON.stringify({
+        candidates: [],
+        explorationCoverage: files.map((file) => ({ file, status: "checked" })),
+      }),
+      usage: ZERO,
+    });
+    replies.push({ text: '{"verdicts":[],"complete":true}', usage: ZERO });
+  }
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 5,
+        maxShards: 30,
+        concurrency: 1,
+      },
+      lite: { mode: "auto", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
+    },
+  };
+  const runsRoot = tempRunsRoot();
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: filesDiff(21),
+      runtime,
+      fetch: fakeFetch(replies).fetch,
+      runsRoot,
+    }),
+  );
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  const shards = outcome.result.record.shards ?? [];
+  expect(shards).toHaveLength(3);
+  expect(shards.map((shard) => shard.files)).toEqual([10, 10, 1]);
+  const firstAudit = JSON.parse(
+    readFileSync(path.join(runsRoot, "audit", shards[0]?.auditFile as string), "utf8"),
+  ) as {
+    lite?: { enabled?: boolean; trigger?: string };
+    phaseLog?: unknown[];
+    explorationCoverage?: { missingFiles?: string[]; retried?: boolean };
+  };
+  expect(firstAudit.lite).toMatchObject({
+    enabled: true,
+    trigger: "dispatchFiles=21>20",
+  });
+  expect(firstAudit.phaseLog).toHaveLength(2);
+  expect(firstAudit.explorationCoverage).toMatchObject({
+    missingFiles: [],
+    retried: false,
+  });
+});
+
+/** R-31 时间预算：小尺度超时（相对 startedAt），让第二片落在停派线之后。 */
+function timeBudgetRuntime(): ReviewRuntime {
+  const runtime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxFilesPerShard: 5,
+        maxShards: 30,
+        concurrency: 1,
+        shardEstimateMs: 500_000,
+      },
+      timeouts: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
+        mrHardMs: 1_000_000,
+        mrWrapUpMs: 100_000,
+      },
+    },
+  } satisfies ReviewRuntime;
+  return runtime;
+}
+
+test("R-31 部分完成：第一片完成、第二片未派发，保留结果并记覆盖缺口", async () => {
+  const baseMs = Date.parse("2026-12-07T00:00:00.000Z");
+  let advanced = false;
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: filesDiff(6),
+      runtime: timeBudgetRuntime(),
+      startedAt: new Date(baseMs),
+      now: () => (advanced ? baseMs + 400_001 : baseMs),
+      onProgress: (event) => {
+        if (event.kind === "phase" && event.shard?.index === 1) {
+          advanced = true;
+        }
+      },
+      fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    }),
+  );
+
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(outcome.result.record.shards).toHaveLength(1);
+  expect(outcome.result.timeBudget).toMatchObject({
+    completedShards: 1,
+    totalShards: 2,
+    notReachedShards: [2],
+    abortedShards: [],
+    notReachedFiles: ["src/f5.ts"],
+  });
+  const audit = JSON.parse(readFileSync(outcome.result.auditPath, "utf8")) as {
+    shards?: { status: string }[];
+  };
+  expect(audit.shards?.map((shard) => shard.status)).toEqual([
+    "ok",
+    "not-reached",
+  ]);
+  expect(outcome.result.coverage?.counts.notReached).toBeGreaterThan(0);
+});
+
+test("R-31 零片完成：整次转 budget-exhausted 跳过，不产生虚假结论", async () => {
+  const baseMs = Date.parse("2026-12-07T00:00:00.000Z");
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: filesDiff(6),
+      runtime: timeBudgetRuntime(),
+      startedAt: new Date(baseMs),
+      now: () => baseMs + 1_000_000,
+      fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    }),
+  );
+
+  expect(outcome.kind).toBe("skipped");
+  if (outcome.kind !== "skipped") {
+    throw new Error("expected skipped");
+  }
+  expect(outcome.skip.reason).toBe("budget-exhausted");
+  if (outcome.skip.reason === "budget-exhausted") {
+    expect(outcome.skip.files).toHaveLength(6);
+    expect(outcome.skip.totalShards).toBe(2);
+  }
+});
+
+test("MR 单遍硬截止：到点 abort 在飞请求并以硬截止错误收尾（ADR-0149）", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
+      timeouts: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
+        mrHardMs: 200,
+        mrWrapUpMs: 100,
+      },
+    },
+  };
+  let sawAbort = false;
+  const hangingFetch: ReviewRunInput["fetch"] = async (_input, init) => {
+    return new Promise<Response>((_, reject) => {
+      const signal = init?.signal;
+      const onAbort = (): void => {
+        sawAbort = true;
+        reject(new Error("request aborted by MR hard deadline"));
+      };
+      if (signal?.aborted === true) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+
+  const outcome = runReviewOutcome(
+    baseInput({ runtime, fetch: hangingFetch }),
+  );
+  await expect(
+    Promise.race([
+      outcome,
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("test timeout: no hard deadline")), 2_000);
+      }),
+    ]),
+  ).rejects.toThrow(/MR hard deadline exceeded/);
+  expect(sawAbort).toBe(true);
+});
+
+test("MR 单遍外层 race：底层不响应 abort 也在宽限后失败（ADR-0150）", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
+      timeouts: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
+        mrHardMs: 200,
+        mrWrapUpMs: 100,
+      },
+    },
+  };
+  const startedAt = Date.now();
+  // 刻意忽略 abort：模拟 provider / 内核不响应取消的病态形态。
+  const neverSettles: ReviewRunInput["fetch"] = async () =>
+    new Promise<Response>(() => undefined);
+
+  await expect(
+    runReviewOutcome(
+      baseInput({
+        runtime,
+        fetch: neverSettles,
+        deadlineAbortGraceMs: 50,
+      }),
+    ),
+  ).rejects.toThrow(/MR hard deadline exceeded/);
+  expect(Date.now() - startedAt).toBeLessThan(2_000);
 });

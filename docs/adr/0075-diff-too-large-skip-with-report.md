@@ -7,6 +7,9 @@
 > **后续修订（[ADR-0119](0119-report-every-file-when-skipped.md)，2026-11-25）**：
 > 跳过路径改为对**全部变更文件**逐个发空 `mrReviewResult`（不再只报首个文件）；
 > 跳过判定、固定总结、stdout 与退出码不变。
+>
+> **后续修订（[ADR-0132](0132-mr-review-skip-terminal.md)，2026-12-04）**：
+> 跳过路径的终态调用由 `endTask` 改为 `mrReviewSkip`；其余上报与固定总结不变。
 
 ## Context
 
