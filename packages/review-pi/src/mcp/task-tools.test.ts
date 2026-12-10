@@ -28,10 +28,11 @@ function validTip(): Record<string, unknown> {
 }
 
 describe("MCP_TASK_TOOL_NAMES", () => {
-  test("四个业务 tool 名 = 服务端契约（ADR-0045 决策 1）", () => {
+  test("业务 tool 名 = 服务端契约（ADR-0045 决策 1；mrReviewSkip 见 ADR-0132）", () => {
     expect(MCP_TASK_TOOL_NAMES).toEqual({
       startTask: "startTask",
       endTask: "endTask",
+      mrReviewSkip: "mrReviewSkip",
       saveReviewSummary: "saveReviewSummary",
       mrReviewResult: "mrReviewResult",
     });
@@ -137,5 +138,46 @@ describe("agentReviewTipFromUnknown", () => {
     );
     expect(agentReviewTipFromUnknown({ ...validTip(), lineNum: "4.5" }).problem).toBeTruthy();
     expect(agentReviewTipFromUnknown({ ...validTip(), ruleId: 42 }).problem).toBeTruthy();
+  });
+
+  test("可选 skillName（ADR-0133）：合法保留并 trim；空串 / 缺席省略；非法类型 / 换行拒", () => {
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), skillName: " general-code-review " }).tip
+        ?.skillName,
+    ).toBe("general-code-review");
+    expect(agentReviewTipFromUnknown({ ...validTip(), skillName: "" }).tip).not.toHaveProperty(
+      "skillName",
+    );
+    expect(agentReviewTipFromUnknown(validTip()).tip).not.toHaveProperty("skillName");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), skillName: 42 }).problem,
+    ).toContain("skillName must be a string");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), skillName: "a\nb" }).problem,
+    ).toContain("single line");
+  });
+
+  test("可选 ruleSkillName（ADR-0144）：与 skillName 同口径", () => {
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: " java-review " }).tip
+        ?.ruleSkillName,
+    ).toBe("java-review");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: "" }).tip,
+    ).not.toHaveProperty("ruleSkillName");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: 42 }).problem,
+    ).toContain("ruleSkillName must be a string");
+    expect(
+      agentReviewTipFromUnknown({ ...validTip(), ruleSkillName: "a\r\nb" }).problem,
+    ).toContain("single line");
+    // 两个字段可同时出现
+    const both = agentReviewTipFromUnknown({
+      ...validTip(),
+      skillName: "flow-review",
+      ruleSkillName: "java-review",
+    }).tip;
+    expect(both?.skillName).toBe("flow-review");
+    expect(both?.ruleSkillName).toBe("java-review");
   });
 });

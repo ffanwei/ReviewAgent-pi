@@ -1,16 +1,22 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, posix, win32 } from "node:path";
 
 import { CONFIG_DIR_NAME, homeDirectory } from "./config.js";
 
 /**
- * 任务输出目录（ADR-0033）：`review` 的落盘位置由「任务 id」决定，
- * 不再是用户随手给的 `--out` 路径。
+ * 任务输出目录（ADR-0033；缺省根由 ADR-0137 修订）：`review` 的落盘位置由
+ * 「任务 id」决定，不再是用户随手给的 `--out` 路径。
+ *
+ * 判定顺序（高 → 低）：
+ * 1. `--tasks-dir <dir>`（单次环境覆盖，测试 / CI / 沙箱）；
+ * 2. 配置 `tasksDir`（PiAgent.jsonc）；
+ * 3. POSIX 上 `/opt` 存在且可写时 = `/opt/review-pi/tasks`（自动创建）；否则
+ *    `<home>/.PiAgent/tasks`（与旧版一致，Windows 恒走这条）。
  *
  * 形态：
- * - 缺省根 = `<home>/.PiAgent/tasks`（与配置文件同住 `.PiAgent/`）；
  * - 单次 run 的落盘根 = `<tasksRoot>/<taskId>`（其下仍是 `runs/` + `audit/` + `.cache/`，
  *   见 ADR-0032）；
- * - `--tasks-dir <dir>` 只覆盖**根**（测试 / CI / 沙箱），taskId 语义不变。
+ * - 覆盖的只是**根**，taskId 语义不变。
  *
  * 纪律：
  * - 主目录为空 = fail fast，不猜路径（与 `resolveConfigPath` 同口径）；
@@ -20,7 +26,11 @@ import { CONFIG_DIR_NAME, homeDirectory } from "./config.js";
 
 export const TASKS_DIR_NAME = "tasks";
 
-/** 缺省根的人话标签（usage / 参数回显用；`~` 形态，跨平台一致） */
+/** 首选 tasks 根（POSIX 部署；ADR-0137） */
+export const PREFERRED_TASKS_ROOT = "/opt/review-pi/tasks";
+const PREFERRED_PARENT = "/opt";
+
+/** 主目录兜底根的人话标签（usage / 参数回显用；`~` 形态，跨平台一致） */
 export const DEFAULT_TASKS_ROOT_LABEL = `~/${CONFIG_DIR_NAME}/${TASKS_DIR_NAME}`;
 
 /** taskId 长度上限（目录名，不追求语义，只挡住畸形输入） */
@@ -47,20 +57,57 @@ function resolveFor(platform: NodeJS.Platform, ...parts: string[]): string {
 }
 
 export interface TasksRootOptions {
-  /** `--tasks-dir` 显式值（相对路径按 `cwd` 解析） */
+  /** `--tasks-dir` 显式值（最高优先；相对路径按 `cwd` 解析） */
   readonly tasksDir?: string;
+  /** 配置 `tasksDir`（PiAgent.jsonc；低于旗标、高于缺省根；相对路径按 `cwd` 解析） */
+  readonly configTasksDir?: string | null;
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
+  /**
+   * 测试注入：首选根是否可用（`/opt` 存在且可写）。缺省按平台真实探测；
+   * 注入后不再碰真实文件系统。
+   */
+  readonly preferredRootAvailable?: boolean;
 }
 
-/** tasks 根目录：`--tasks-dir` 优先（按 cwd 解析），否则 `<home>/.PiAgent/tasks` */
+/**
+ * 首选根是否可用：POSIX 上 `/opt` 必须是已存在的目录**且当前进程可写**。
+ * 可写检查让「/opt 存在但归 root」的机器（常见 CI / 非 root 开发机）自动
+ * 回落到 `<home>/.PiAgent/tasks`，而不是首次落盘时才 EACCES。
+ */
+function preferredRootAvailable(platform: NodeJS.Platform): boolean {
+  if (platform === "win32") {
+    return false;
+  }
+  try {
+    if (!statSync(PREFERRED_PARENT).isDirectory()) {
+      return false;
+    }
+    accessSync(PREFERRED_PARENT, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** tasks 根目录：`--tasks-dir` → 配置 `tasksDir` → `/opt/review-pi/tasks`（可用时）→ `<home>/.PiAgent/tasks` */
 export function resolveTasksRoot(options: TasksRootOptions = {}): string {
   const platform = options.platform ?? process.platform;
   const cwd = options.cwd ?? process.cwd();
   const tasksDir = options.tasksDir;
   if (tasksDir !== undefined) {
     return resolveFor(platform, cwd, tasksDir);
+  }
+  const configTasksDir = options.configTasksDir;
+  if (configTasksDir !== undefined && configTasksDir !== null && configTasksDir.trim() !== "") {
+    return resolveFor(platform, cwd, configTasksDir);
+  }
+  const preferred =
+    platform !== "win32" &&
+    (options.preferredRootAvailable ?? preferredRootAvailable(platform));
+  if (preferred) {
+    return PREFERRED_TASKS_ROOT;
   }
   const home = homeDirectory({
     platform,

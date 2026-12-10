@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { FetchFunction } from "@earendil-works/pi-ai";
 import { afterAll, expect, test } from "vitest";
 
 import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
@@ -219,7 +220,7 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
   const candidate = {
     id: "F001",
     severity: "P3",
-    category: "可维护",
+    category: "可读性",
     file: "src/a.ts",
     line: 1,
     title: "缺少导出常量注释",
@@ -358,6 +359,64 @@ test("resume：done 组不重新请求，job 完成", async () => {
   });
   expect(resumeCode).toBe(0);
   expect(second.requests).toHaveLength(0);
+});
+
+test("resume：allowConfigChange 放行模型 / 配置变化，done 组保留旧结果", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+  write(root, "src/b.ts", "export const b = 2;\n");
+
+  const first = fakeFetch([
+    ...sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
+    ...sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
+  ]);
+  const depsA = {
+    apiKey: "test-key",
+    baseUrl: "http://a.invalid",
+    modelId: "model-a",
+    fetch: first.fetch,
+    now: () => new Date("2026-11-24T00:00:00.000Z"),
+  };
+  expect(await runRepoSpike(options(root, out), depsA)).toBe(0);
+  const before = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    configHash: string;
+  };
+
+  const depsB = {
+    apiKey: "test-key",
+    baseUrl: "http://b.invalid",
+    modelId: "model-b",
+    now: () => new Date("2026-11-24T01:00:00.000Z"),
+  };
+  // 没有开关 = 仍按旧口径拒绝
+  await expect(
+    runRepoSpike(options(root, out, { resume: true }), {
+      ...depsB,
+      fetch: fakeFetch([]).fetch,
+    }),
+  ).rejects.toThrow(/config\/model\/rule skills/);
+
+  const second = fakeFetch([]);
+  const code = await runRepoSpike(
+    options(root, out, { resume: true, allowConfigChange: true }),
+    { ...depsB, fetch: second.fetch },
+  );
+  expect(code).toBe(0);
+  expect(second.requests).toHaveLength(0);
+  const after = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    configHash: string;
+  };
+  expect(after.configHash).not.toBe(before.configHash);
+
+  // 基线已改写成本次配置：后续不带开关也能续跑
+  const third = fakeFetch([]);
+  const again = await runRepoSpike(options(root, out, { resume: true }), {
+    ...depsB,
+    fetch: third.fetch,
+  });
+  expect(again).toBe(0);
+  expect(third.requests).toHaveLength(0);
 });
 
 test("预算：达到 maxTotalTokens 后停止派发，剩余组 not-reached；resume 可继续", async () => {
@@ -580,7 +639,7 @@ test("语言规则：repo 开关打开时只在 Phase 5 注入 <rules for>", asy
   expect(bodies[4]).toContain("以下是与本组文件语言相关的缺陷检查清单。");
 });
 
-test("语言规则：缺省关闭时 Phase 5 不注入规则", async () => {
+test("语言规则：显式关闭时 Phase 5 不注入规则", async () => {
   const root = tempDir("repo-spike-run-root-");
   const out = tempDir("repo-spike-run-out-");
   write(root, "src/a.ts", "export const a = 1;\n");
@@ -596,6 +655,7 @@ test("语言规则：缺省关闭时 Phase 5 不注入规则", async () => {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: captureFetch,
+    languageRules: { mr: true, repo: false },
     now: () => new Date("2026-11-24T00:00:00.000Z"),
   });
 
@@ -628,4 +688,115 @@ test("组墙钟预算耗尽：临时错误也不再整组重试", async () => {
   };
   expect(job.groups[0]?.status).toBe("failed");
   expect(job.groups[0]?.attempts).toBe(1);
+});
+
+test("并发组：request-timeline 按组隔离，各自写满本组请求", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+  write(root, "src/b.ts", "export const b = 2;\n");
+
+  // 每组各自一条回复脚本（按请求体里的文件内容分派）：fake 脚本按调用顺序
+  // 消费，并发组共用一条队列会让阶段拿错回复。每次响应延迟 15ms，强制两组
+  // 在时间线上交错——没有 ALS 隔离时全局 sink 会被后启动的组覆盖。
+  const scripts = [fakeFetch(sixPhase()), fakeFetch(sixPhase())];
+  const delayedFetch = (async (
+    input: Parameters<(typeof scripts)[0]["fetch"]>[0],
+    init?: Parameters<(typeof scripts)[0]["fetch"]>[1],
+  ) => {
+    let body = "";
+    if (input instanceof Request) {
+      body = await input.clone().text();
+    } else if (typeof init?.body === "string") {
+      body = init.body;
+    }
+    const index = body.includes("export const a = 1") ? 0 : 1;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return scripts[index]!.fetch(input, init);
+  }) as (typeof scripts)[0]["fetch"];
+
+  const code = await runRepoSpike(
+    options(root, out, { groupBy: "files", maxFilesPerGroup: 1, groupConcurrency: 2 }),
+    {
+      apiKey: "test-key",
+      baseUrl: "http://example.invalid",
+      fetch: delayedFetch,
+      now: () => new Date("2026-11-24T00:00:00.000Z"),
+    },
+  );
+  expect(code).toBe(0);
+
+  const runsRoot = path.join(out, "runs");
+  const groupDirs = readdirSync(runsRoot).filter((name) => name.startsWith("g"));
+  expect(groupDirs).toHaveLength(2);
+  for (const slug of groupDirs) {
+    const timelinePath = path.join(runsRoot, slug, "runs", "request-timeline.jsonl");
+    const entries = readFileSync(timelinePath, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { kind: string });
+    // 六阶段 = 六次逻辑请求；每组的文件只应包含自己的这六条。
+    expect(entries.filter((entry) => entry.kind === "request")).toHaveLength(6);
+  }
+});
+
+test("groupMaxMs：单组硬超时记 failed，其他组继续，job 记 partial（ADR-0148）", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+  write(root, "src/b.ts", "export const b = 2;\n");
+
+  const script = fakeFetch(sixPhase());
+  let firstSignal: AbortSignal | undefined;
+  const fetch: FetchFunction = async (input, init) => {
+    let body = "";
+    if (input instanceof Request) {
+      body = await input.clone().text();
+    } else if (typeof init?.body === "string") {
+      body = init.body;
+    }
+    // 只让 a 组挂住；b 组照常走六阶段脚本。按请求体分派而不是调用顺序，
+    // 避免全量并发跑时组超时先于首个 fetch 触发、第二组误吃挂起分支。
+    if (body.includes("export const a = 1")) {
+      firstSignal = init?.signal ?? undefined;
+      // 模拟真 fetch：abort 后立即以拒绝收尾（假 SSE 自己不会看信号）。
+      return new Promise<Response>((_, reject) => {
+        firstSignal?.addEventListener(
+          "abort",
+          () => reject(new Error("request aborted")),
+          { once: true },
+        );
+      });
+    }
+    return script.fetch(input, init);
+  };
+  const code = await runRepoSpike(
+    options(root, out, { groupMaxMs: 400, groupConcurrency: 1 }),
+    { apiKey: "offline-test", fetch },
+  );
+
+  expect(code).toBe(2);
+  const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    status: string;
+    groups: { status: string; error?: string; failureReason?: string }[];
+  };
+  expect(job.status).toBe("partial");
+  expect(job.groups.filter((group) => group.status === "failed")).toHaveLength(1);
+  expect(job.groups.find((group) => group.status === "failed")?.error).toContain(
+    "group timed out after 400ms",
+  );
+  expect(job.groups.find((group) => group.status === "failed")?.failureReason).toBe(
+    "timeout",
+  );
+  expect(job.groups.some((group) => group.status === "done")).toBe(true);
+  // 硬时限不是只丢弃结果：底层请求确实收到 abort（ADR-0148）
+  expect(firstSignal?.aborted).toBe(true);
+
+  // 结果文件同样带结构化原因（ADR-0149）：调用方不靠 error 文本区分超时
+  const result = JSON.parse(
+    readFileSync(path.join(out, "repo-review-result.json"), "utf8"),
+  ) as { groups: { status: string; failureReason?: string }[] };
+  expect(
+    result.groups.find((group) => group.status === "failed")?.failureReason,
+  ).toBe("timeout");
 });

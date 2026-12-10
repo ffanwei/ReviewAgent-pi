@@ -21,6 +21,8 @@ import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
 import type { CoverageRepairAudit, GenericReviewSuppressionRecord } from "../contracts/run.js";
 import { PLAIN_TIPS_CLAUSE } from "../loop/tips-style.js";
+import { TIPS_SECTION_CONTRACT } from "../loop/tips-sections.js";
+import { applyTipsFormatRepair, createTipsFormatRepair } from "../loop/tips-repair.js";
 import { splitDiffIntoFileBlocks } from "./mr-input.js";
 import { parseHunkHeader, type HunkHeader } from "../diff/hunk.js";
 import { addRootCauseKey, findingContentKey } from "../finding/finding-key.js";
@@ -130,7 +132,7 @@ const REPAIR_SYSTEM_PROMPT = [
   "- “没看出问题”“与改动无关”都不是理由；无法正面证明时不要输出 no-issue。",
   "优先检查：空值 / 边界 / 错误处理 / 资源释放 / 并发 / 权限 / 输入校验 / 类型转换 / 兼容性 / 数据一致性。",
   "只输出一个 JSON 对象，不附带其他文本：",
-  '{"receipts":[{"kind":"no-issue","hunk":1,"reason":"纯格式化，行为不变","evidence":["仅调整缩进，无 token 变化"]},{"kind":"candidate","candidate":{"id":"F9001","severity":"P1","category":"可靠性","file":"…","line":123,"title":"…","description":"…","evidence":["…"],"rule":"…","confidence":0.8,"tips":{"review":"…","suggestion":"…","subcategory":"…"}}}]}',
+  '{"receipts":[{"kind":"no-issue","hunk":1,"reason":"纯格式化，行为不变","evidence":["仅调整缩进，无 token 变化"]},{"kind":"candidate","candidate":{"id":"F9001","severity":"P1","category":"可靠性","file":"…","line":123,"title":"…","description":"…","evidence":["…"],"rule":"…","confidence":0.8,"tips":{"review":"#### [问题描述]\\n\\n…\\n\\n#### [影响评估]\\n\\n…","suggestion":"#### [重构思路]\\n\\n…\\n\\n#### [修改示例]\\n\\n…","subcategory":"…"}}}]}',
   "候选字段规则：",
   "- id：本次请求内唯一，建议 CR001 开始；",
   "- severity：P0 / P1 / P2 / P3 之一；",
@@ -138,8 +140,9 @@ const REPAIR_SYSTEM_PROMPT = [
   "- file：必须等于本次请求的文件路径；",
   "- line：必须落在本次给出的某个 hunk 新侧行区间内；",
   "- title / description / evidence / rule：非空；evidence 必须引用 hunk 里的真实代码或行号；",
-  "- confidence：0–1；tips 三个中文非空字符串。",
-  `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}。`,
+  "- confidence：0–1；",
+  `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}。${TIPS_SECTION_CONTRACT}`,
+  "- tips.subcategory：非空中文细分类型。",
   "硬性约束：绝不编造文件、行号、代码摘录或符号；只输出 JSON。",
 ].join("\n");
 
@@ -534,10 +537,16 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     round: 0,
     ...(input.scope !== undefined ? { scope: input.scope } : {}),
   });
+  // tips 四段式格式：确定性修复 → 一次有界短修复；失败保留原文并留痕。
+  const tipsFormat = await applyTipsFormatRepair({
+    findings: gate.findings,
+    round: 0,
+    repair: createTipsFormatRepair(llm),
+  });
   // 通用检视建议类抑制：呈现层口径；被抑制的补漏 finding 仍进全量真源，
   // 因此照常回填覆盖账本。
-  const filtered = filterGenericSuggestions(gate.findings, input.genericReview);
-  const findings = gate.findings;
+  const findings = tipsFormat.findings;
+  const filtered = filterGenericSuggestions(findings, input.genericReview);
   ledger = backfillCandidates(ledger, findings, "repair");
 
   const applicableClaims = claims.filter(
@@ -579,6 +588,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
       rejectedCandidates: rawCandidates.length - findings.length + invalid,
       skippedByBudget: plan.skipped.length,
       usage,
+      ...(tipsFormat.audit !== undefined ? { tipsFormat: tipsFormat.audit } : {}),
       ...(verification !== undefined
         ? {
             verification: {

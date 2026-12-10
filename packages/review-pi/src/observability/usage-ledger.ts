@@ -16,6 +16,7 @@ export type UsageSource =
   | "skill"
   | "reply-repair"
   | "candidate-repair"
+  | "tips-format-repair"
   | "coverage-repair"
   | "finding-verification"
   | "history-verdict"
@@ -91,6 +92,7 @@ export const AGENT_USAGE_SOURCES: readonly UsageSource[] = ["agent", "skill"];
 export const ONE_SHOT_USAGE_SOURCES: readonly UsageSource[] = [
   "reply-repair",
   "candidate-repair",
+  "tips-format-repair",
   "coverage-repair",
   "finding-verification",
   "history-verdict",

@@ -4,10 +4,12 @@ import { join } from "node:path";
 import type { TaskCallTrace } from "../mcp/report.js";
 
 /**
- * 业务 tool 调用留痕（`mcp.json`）：把 **startTask / mrReviewResult /
- * saveReviewSummary / endTask** 四个 MCP 业务调用的输入、输出与调用时间
- * 落到 `<tasks 根>/<taskId>/runs/`——与 `session-<ts>.json` 转录同目录，
- * 便于事后单文件核对「平台到底收到了什么、回了什么、花了多久」。
+ * 业务 tool 调用留痕（`mcp.json`）：把 **PR 四工具（startTask / mrReviewResult /
+ * saveReviewSummary / endTask）与全仓四工具（fullRepoStartTask /
+ * fullRepoReportReviewResult / fullRepoFilerCurrentTips / fullRepoEndTask）**
+ * 的输入、输出与调用时间落到 `<tasks 根>/<taskId>/runs/`——与
+ * `session-<ts>.json` 转录同目录，便于事后单文件核对「平台到底收到了什么、
+ * 回了什么、花了多久」（全仓见 ADR-0134）。
  *
  * 纪律：
  * - **旁路**：留痕在内存累积，写盘失败只落 stderr 一行，绝不改退出码；
@@ -32,7 +34,7 @@ export interface McpCallOutput {
 
 /** 一次业务 tool 调用 */
 export interface McpCallRecord {
-  /** tool 名：startTask / mrReviewResult / saveReviewSummary / endTask */
+  /** tool 名：PR 四工具或全仓四工具（见模块头注释） */
   readonly tool: string;
   /** 首次尝试开始时刻（ISO 8601，含重试的总时段的起点） */
   readonly startedAt: string;

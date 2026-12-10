@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0131）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0147）。
 
 ## 记录纪律
 
@@ -22,6 +22,7 @@
 | ADR-0024 | ADR-0027 | 产物路径里的实验段（`review-pi-cli` / `runs/vul4j`） |
 | ADR-0008 / ADR-0009 / ADR-0028 | ADR-0035 | 评测仪器归属、内核 vendoring、六包发行形态 |
 | ADR-0027（决策 2） | ADR-0036 | cwd 只留 `review-result.json` → 另加隐藏的 `.review-pi-session.json` 寻址索引 |
+| ADR-0033（决策 2：tasks 根固定、不新增配置键） | ADR-0137 | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省改 `/opt/review-pi/tasks`，`--tasks-dir` 仍最高优先 |
 | ADR-0009 / ADR-0010 / ADR-0014 的字节把守手段 | ADR-0038 | 退役「对照 DSH 历史审计真源逐字节相等」；改为结构性质 + 端到端能力断言（产品级逐字节仍保留） |
 | ADR-0031（决策 1：打印点） | ADR-0043 | 参数回显从「run 结束后」提前到「开跑前」；内容与 stderr-only 纪律不变 |
 | ADR-0017（severity/confidence 分档） | ADR-0052 | `severity` 三档 → 四档；confidence 高/中分界 0.8 → 0.7；新增中文 tips 置信度过滤 |
@@ -36,6 +37,14 @@
 | ADR-0046（`complete` 严格 `=== true` 的解析口径） | ADR-0105 | 只有显式布尔 `false` 才续轮；缺字段/非布尔值按完成处理 |
 | ADR-0023（tips 同文件同行去重） | ADR-0106 | 取消同行去重；tips 改为全量 eligible 投影，平台未收到的逐条留痕 |
 | ADR-0014（决策 9 的 `(file, line, category)` 精确键） | ADR-0110 | skill 候选预合并改为同根因语义判定（±5 行 + rule/标题相似度） |
+| ADR-0039 / ADR-0070 / ADR-0112 的片级策略 | ADR-0139 | 增加两维准入、5 文件/片、lite、结构化探索计划、每文件工具预算与分片时间预算 |
+| ADR-0128（二维数组缺省与「P0/P1 不抑制」边界） | ADR-0140 | `genericReview.suppress` 改为规则列表；缺省改为可测试性全等级 + 可读性 P3 |
+| ADR-0014（决策 9 的主候选优先）/ ADR-0110（决策 3 的占键规则） | ADR-0143 | skill 候选预合并改为规则 Skill 优先（多个 skill 按 CLI 顺序第一个胜出） |
+| ADR-0133（单一 `skillName` 承载规则 Skill 来源） | ADR-0144 | `--skill` 改为流程 Skill 车道，执行顺序流程先于规则；MCP 拆 `skillName` / `ruleSkillName`，优先级扩为流程 > 规则 > 主候选 |
+| ADR-0017（决策 6 的 `source` 二值判定） | ADR-0144 | `source` 扩为 `flow-reviewer` / `rule-reviewer` / `common-reviewer` 三值 |
+| ADR-0133（字段只进 MCP 报文）/ ADR-0144（归属只进 MCP） | ADR-0145 | `reviews_all.json` 的 findings 同步附加可选 `skillName` / `ruleSkillName` / `ruleId`（导出层，无 skill 字节不变） |
+| ADR-0139（5 文件/片、lite 预算 48） | ADR-0146 | lite 档 `maxFilesPerShardLite` 缺省 10；`toolBudget.lite.maxCalls` 48 → 80（floor 2 / cap 6） |
+| ADR-0078（范围正则缺省空 / exclude 优先的通用口径） | ADR-0147 | `limits.repoScan.excludeRegex` 缺省 `["^\\."]`，跳过仓库根级隐藏路径 |
 
 ## 0037 起的新增决策（不逐条列全，只作导航）
 
@@ -134,6 +143,26 @@
 | [ADR-0129](0129-repo-current-tips-per-batch.md) | 仓检视 `fullRepoFilerCurrentTips` 改为按批次上报本批新增失效（服务端按 tipsId 累积），收尾只补发未上报项 |
 | [ADR-0130](0130-smoke-streaming-and-thinking-probe.md) | `smoke` 增加流式探针（只支持非流式的网关直接失败）与 thinking-off 字段实测探针；verified 时自动回写配置（保注释） |
 | [ADR-0131](0131-thinking-categories.md) | 新增 `limits.thinking.categories` 按调用类别控制思考；五类一次性调用缺省关（补漏/验证、候选修复、回复修复、总结、历史裁决） |
+| [ADR-0132](0132-mr-review-skip-terminal.md) | 跳过检视（diff 超界 / 无可检视文件）的终态上报改用 `mrReviewSkip` 替代 `endTask`；其余业务调用、沉降、退出码不变 |
+| [ADR-0133](0133-mcp-tip-skill-name.md) | MCP 检视意见增加可选 `skillName`：规则 Skill 产出的 tip 携带传入路径最后一段，由候选归并处按构造打标（不解析模型 id） |
+| [ADR-0134](0134-repo-review-mcp-call-log.md) | 全仓检视补写 `<out>/runs/mcp.json`：与 PR 同形，全量记录四个全仓业务工具（含按文件上报）的输入 / 输出 / 时间 |
+| [ADR-0135](0135-repo-resume-allow-config-change.md) | `repo-review --resume` 新增 `--allow-config-change`：放行 configHash（模型 / 规则包 / 运行参数），done 组保留旧结果、剩余组按新配置跑；快照与计划仍严格校验 |
+| [ADR-0136](0136-repo-group-concurrency-cap-16.md) | 全仓组并发 `groupConcurrency` / `--group-concurrency` 上限 5 → 16（含 16）；缺省 5（ADR-0141），运行时调度不变 |
+| [ADR-0137](0137-tasks-root-config-and-opt-default.md) | tasks 根新增配置 `tasksDir`；POSIX 上 `/opt` 可写时缺省 `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`；优先级 `--tasks-dir` > 配置 > 缺省；`export` best-effort 读配置 |
+| [ADR-0138](0138-tasks-clean-command.md) | 新增 `review-pi clean`：缺省 dry-run、`--apply` 才删；`--task` / `--older-than` / `--keep-latest` 至少一个边界；多根（`--root` / `--all-known`）、`--only-logs`、running job 与符号链接护栏；调度留在外部 |
+| [ADR-0139](0139-large-mr-admission-sharding-budget.md) | 大 MR 准入、分片、lite、工具预算与时间预算 |
+| [ADR-0140](0140-generic-review-suppress-rules.md) | 通用检视抑制改为 `rules` 规则列表（severity × category 可分别配置） |
+| [ADR-0141](0141-accuracy-first-defaults.md) | 准确率优先缺省：stripModelPrefix=true / confidence.min=0.5 / groupConcurrency=5 / languageRules 全开 / maxShards=15 |
+| [ADR-0142](0142-shard-concurrency-default-4.md) | 分片并发缺省 2 → 4（`limits.split.concurrency`） |
+| [ADR-0143](0143-skill-first-candidate-priority.md) | 规则 Skill 候选优先于通用检视候选（多 skill 按 CLI 顺序第一个胜出） |
+| [ADR-0144](0144-flow-skill-vs-rule-skill-and-mcp-attribution.md) | 流程 Skill / 规则 Skill 分车道；MCP 拆 `skillName` / `ruleSkillName`；tips `source` 增 `flow-reviewer` |
+| [ADR-0145](0145-reviews-all-skill-attribution.md) | `reviews_all.json` 增加可选 skill 归属字段（`skillName` / `ruleSkillName` / `ruleId`） |
+| [ADR-0146](0146-lite-shard-files-and-tool-budget.md) | lite 分片缺省 10 文件/片；lite 工具预算 `maxCalls` 48 → 80 |
+| [ADR-0147](0147-repo-scan-default-hidden-path-exclude.md) | 全仓检视缺省跳过仓库根级隐藏路径（`repoScan.excludeRegex: ["^\\."]`） |
+| [ADR-0148](0148-stream-idle-timeout-and-repo-group-hard-deadline.md) | 流级空闲超时 `reviewTurnIdleMs`（缺省 180s）+ 全仓组硬时限 `groupMaxMs`（缺省 40min）；超时组 abort、记 failed、job 记 partial |
+| [ADR-0149](0149-mr-hard-deadline-true-cancel-and-job-timeout-reason.md) | MR 单遍 / 分片统一总硬截止；取消真到达 Agent / one-shot；repo job 组增加 `failureReason:"timeout"` |
+| [ADR-0150](0150-single-pass-deadline-race-and-skill-settle-grace.md) | 单遍 deadline 外层 race（宽限 5s）；Skill abort 后有界等待 5s；底层不响应 abort 也能收敛 |
+| [ADR-0151](0151-mcp-legacy-single-skill-name-switch.md) | 临时兼容：`mcp.report.legacySkillNameOnly` 缺省 true，MCP 只发 `skillName`（规则名回填）；server 支持 `ruleSkillName` 后删除 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

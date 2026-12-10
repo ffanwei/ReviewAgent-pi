@@ -283,8 +283,17 @@ export const SOFT_DUPLICATE_TEXT_FLOOR = 0.5;
 /** 位置匹配窗口：与 finding-key 同根因口径（±5 行） */
 export const PAIR_LINE_WINDOW = 5;
 
-/** tips.review 模板词（比较前剥掉，避免脚手架稀释相似度） */
-const REVIEW_TEMPLATE_MARKERS = ["[缺陷类型]", "影响评估：", "[重构思路]", "代码示例："];
+/** tips.review 模板词（比较前剥掉，避免脚手架稀释相似度；兼容新旧两套标记） */
+const REVIEW_TEMPLATE_MARKERS = [
+  "#### [问题描述]",
+  "#### [影响评估]",
+  "#### [重构思路]",
+  "#### [修改示例]",
+  "[缺陷类型]",
+  "影响评估：",
+  "[重构思路]",
+  "代码示例：",
+];
 
 export function stripReviewTemplate(text: string): string {
   let out = text;

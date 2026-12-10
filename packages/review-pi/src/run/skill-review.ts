@@ -10,6 +10,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { PLAIN_TIPS_CLAUSE } from "../loop/tips-style.js";
+import { TIPS_SECTION_CONTRACT } from "../loop/tips-sections.js";
 import { listChangedFilePaths } from "./mr-input.js";
 
 const DOC_EXTENSIONS = new Set([".md", ".mdx", ".rst", ".adoc"]);
@@ -171,7 +172,7 @@ export function buildSkillPhase5Override(
   const platformRules = [
     "- evidence：原文引文 + 目标文件:行 + review.get_file 结果；不要求符号或代码摘录。",
     "- category 仍用七类；文档问题落「可维护」「可读性」，细分写 subcategory。",
-    `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}；建议保留「[重构思路]」「代码示例」两个标记，示例内容可以是 Markdown / 配置 / shell 片段。`,
+    `- tips.review / tips.suggestion：${PLAIN_TIPS_CLAUSE}。${TIPS_SECTION_CONTRACT} 示例内容可以是 Markdown / 配置 / shell 片段。`,
     "- 严重级：P3 只用于措辞；过期或矛盾按 P2；会导致误配置、误操作按 P1。",
   ];
   if (options?.ruleSkillLoaded === true) {
@@ -194,7 +195,7 @@ export function buildSkillPhase5Override(
     ...referenceLines,
     "",
     "生成示例（整条回复仍是同一个 JSON 对象；字段与 schema 完全一致）：",
-    '{"candidates":[{"id":"F001","severity":"P2","category":"可维护","file":"skills/foo/SKILL.md","line":42,"title":"引用的 references/old.md 已不存在","description":"SKILL.md 仍指向已删除的 references/old.md，读者按文档找不到目标文件。","evidence":["SKILL.md:42 — 「详见 references/old.md」","review.get_file(\\"references/old.md\\") 返回不存在"],"rule":"SKILL-REF-001","confidence":0.9,"tips":{"review":"[缺陷类型] 失效引用。影响评估：读者无法按文档找到目标。","suggestion":"[重构思路] 删除或改指现有文件。代码示例：\\n```md\\n详见 references/new.md\\n```","subcategory":"失效引用"}}]}',
+    '{"candidates":[{"id":"F001","severity":"P2","category":"可维护","file":"skills/foo/SKILL.md","line":42,"title":"引用的 references/old.md 已不存在","description":"SKILL.md 仍指向已删除的 references/old.md，读者按文档找不到目标文件。","evidence":["SKILL.md:42 — 「详见 references/old.md」","review.get_file(\\"references/old.md\\") 返回不存在"],"rule":"SKILL-REF-001","confidence":0.9,"tips":{"review":"#### [问题描述]\\n\\n失效引用。\\n\\n#### [影响评估]\\n\\n读者无法按文档找到目标。","suggestion":"#### [重构思路]\\n\\n删除或改指现有文件。\\n\\n#### [修改示例]\\n\\n```md\\n详见 references/new.md\\n```","subcategory":"失效引用"}}]}',
   ].join("\n");
 }
 

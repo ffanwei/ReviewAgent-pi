@@ -1,5 +1,8 @@
 # 0118. 语言缺陷清单：Phase 5 按语言注入，MR / 全仓独立开关
 
+**后续修订**（[ADR-0141](0141-accuracy-first-defaults.md)，2026-12-08）：
+`limits.languageRules` 缺省由全关改为 `{ "mr": true, "repo": true }`；机制与开关不变。
+
 **状态**：已接受（2026-11-25）
 **关联**：[ADR-0090](0090-chinese-native-review.md)（中文原生检视）、[ADR-0117](0117-full-repo-mcp-reporting.md)（全仓扫描）、[ADR-0110](0110-semantic-aware-skill-candidate-merge.md)（候选合并）
 **范围**：只加 Phase 5 的一种附加段；不改六阶段骨架、Finding 契约、规则 Skill 机制。

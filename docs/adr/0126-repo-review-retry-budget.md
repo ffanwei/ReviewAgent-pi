@@ -1,5 +1,10 @@
 # 0126. 全仓检视的三级重试与组墙钟预算
 
+**后续修订**（[ADR-0148](0148-stream-idle-timeout-and-repo-group-hard-deadline.md)，2026-12-09）：
+新增 `limits.repoScan.groupMaxMs`（缺省 40 分钟）作为**单组累计**（含重试）的硬时限，到点
+abort 在飞 Agent 流、记该组 `failed`、job 记 `partial`。`groupTimeBudgetMs`（10 分钟）
+保留，仍只决定临时错误是否再做组级重试。
+
 **状态**：已接受（2026-12-01）
 **关联**：[ADR-0051](0051-llm-retry.md)（LLM 重试）、[ADR-0077](0077-stream-replay.md)（流中断重放）、R-09（job 续跑）
 **范围**：只改全仓扫描（`repo-review` / `repo-spike`）的运行时重试参数与组重试条件；MR 路径不变。

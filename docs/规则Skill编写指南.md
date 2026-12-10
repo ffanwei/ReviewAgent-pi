@@ -2,6 +2,8 @@
 
 本指南面向**为 review-pi 编写自定义规则 Skill 的人**：一个规则包（zip 或目录）= 一个 skill，在主检视流程的 Phase 5 之后作为**独立检视会话**运行，按你定义的规则对同一份 MR 做补充检视，产出的候选会与主会话结果合并、验证、上报。
 
+> **与流程 Skill 的区别（ADR-0144）**：`--skill <dir>` 传入的是**流程 Skill**（一套独立检视流程/方法），先于规则 Skill 执行，MCP 上用 `skillName` 标注；本指南的 `--rule-skill` / `--rule-skill-zip` 传入的是**规则 Skill**，MCP 上用 `ruleSkillName` 标注。两者包格式与会话机制相同，都按本指南的 `SKILL.md` 约定执行；同名时两条车道互不覆盖。
+
 先给一张全景图，说明「你写的东西在哪儿跑、周围已有什么」：
 
 ```text
@@ -9,14 +11,15 @@ review-pi review --mr-diff change.diff --taskId t1 --rule-skill-zip my-rules.zip
  │
  ├─ ① 输入预处理（harness 负责）        ← 不需要你做
  ├─ ② 六阶段主检视会话（harness 负责）   ← skill 会话以 Phase-5 快照为种子
- ├─ ③ 规则 Skill 会话（你的包在这里跑）  ← 每个包一个独立会话
+ ├─ ③ 流程 Skill 会话（--skill，先跑）   ← 可选，独立检视流程
+ ├─ ④ 规则 Skill 会话（你的包在这里跑）  ← 每个包一个独立会话
  │     ├─ 八只 review.* 检视工具
  │     └─ bash（跑你包里的脚本）
- ├─ ④ 候选拦截链 + 合并 + Phase 6 验证（harness 负责）
- └─ ⑤ 产物落盘 / 中文 tips / MCP 上报（harness 负责） ← 不需要你做
+ ├─ ⑤ 候选拦截链 + 合并 + Phase 6 验证（harness 负责）
+ └─ ⑥ 产物落盘 / 中文 tips / MCP 上报（harness 负责） ← 不需要你做
 ```
 
-你的职责只有一块：**③ 里「按什么规则检视、怎么用工具和脚本拿到证据」**。
+你的职责只有一块：**④ 里「按什么规则检视、怎么用工具和脚本拿到证据」**。
 
 ---
 

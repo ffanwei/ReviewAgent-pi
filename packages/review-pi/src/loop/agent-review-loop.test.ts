@@ -11,14 +11,16 @@ import { buildReviewToolkit } from "../tools/toolkit.js";
 import type { LlmMessage } from "../contracts/llm.js";
 import type { WireMessage } from "../contracts/llm.js";
 import type { RuleSkill } from "../knowledge/rule-skill.js";
+import { findingContentKey } from "../finding/finding-key.js";
 import {
   MAX_TOOL_CALLS,
   TOOL_BUDGET_EXHAUSTED_SUMMARY,
   TRUNCATION_MODEL_LENGTH,
   TRUNCATION_TOOL_BUDGET,
 } from "./constants.js";
-import { PHASE_COUNT, PHASE_INSTRUCTIONS } from "./phases.js";
+import { PHASE_COUNT, PHASE_INSTRUCTIONS, PHASE_ORDER } from "./phases.js";
 import { runAgentReviewLoop } from "./agent-review-loop.js";
+import { ToolBudget } from "./tool-budget.js";
 import {
   createUsageLedger,
   createUsageScope,
@@ -130,6 +132,7 @@ function scriptedLoop(
   phaseReplyRepair?: (input: { raw: string; phase: string }) => Promise<string | undefined>,
   phaseBrief?: (index: number) => string | undefined,
   usageScope?: UsageScope,
+  toolBudget?: ToolBudget,
 ): ScriptedRun {
   const script = fakeFetch([...replies]);
   const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
@@ -163,6 +166,7 @@ function scriptedLoop(
       ...(phaseReplyRepair !== undefined ? { phaseReplyRepair } : {}),
       ...(phaseBrief !== undefined ? { phaseBrief } : {}),
       ...(usageScope !== undefined ? { usageScope } : {}),
+      ...(toolBudget !== undefined ? { toolBudget } : {}),
     });
   return { run, requestUrls: script.requests.map((request) => request.url) };
 }
@@ -629,7 +633,7 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   expect(content.indexOf(PHASE_INSTRUCTIONS[5])).toBe(0);
   expect(content).toContain(SKILL_CANDIDATE.id);
 
-  // 执行留痕 + 两批候选都过 gate（主候选在前）
+  // 执行留痕 + 两批候选都过 gate（候选流顺序仍是主候选在前、skill 追加）
   expect(outcome.skillPassLog).toHaveLength(1);
   expect(outcome.skillPassLog[0]).toMatchObject({
     round: 1,
@@ -640,7 +644,241 @@ test("规则 Skill：Phase 5 文本回合后先跑 skill 会话，Phase 6 一次
   });
   expect(outcome.skillTranscripts).toHaveLength(1);
   expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", SKILL_CANDIDATE.id]);
+  // ADR-0133：来源表按内容键登记 skill 显示名（zip = 压缩包文件名，路径最后一段）。
+  expect(outcome.skillByMergeKey.size).toBe(1);
+  expect(outcome.skillByMergeKey.get(findingContentKey(SKILL_CANDIDATE))).toEqual({
+    ruleSkillName: "rules.zip",
+  });
   expect(outcome.toolCalls).toBe(0);
+});
+
+test("规则 Skill 优先（ADR-0143）：与主候选同根因的重复由 skill 候选代表", async () => {
+  const skill: RuleSkill = {
+    name: "sample-rule",
+    description: "Sample project rule skill",
+    content: "Check every public method for a null guard.",
+    filePath: "C:\\cache\\deadbeef\\sample-rule\\SKILL.md",
+    digest: "deadbeef",
+    source: { kind: "zip", path: ".review-rules/rules.zip" },
+    diagnostics: [],
+  };
+  // 与 VALID_CANDIDATE 同文件 / 同 category / 行号 ±5 / 同标题 → 同根因。
+  const duplicate = {
+    ...SKILL_CANDIDATE,
+    id: "RULE-CHECK@sample-rule@src/main/java/Foo.java:12",
+    line: 12,
+    title: VALID_CANDIDATE.title,
+    rule: VALID_CANDIDATE.rule,
+    evidence: ["src/main/java/Foo.java:12 private void helper()"],
+  };
+
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(duplicate)}]}`, 5),
+    textReply(
+      '{"verdicts":[{"id":"RULE-CHECK@sample-rule@src/main/java/Foo.java:12","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [skill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 主候选被同根因合并，skill 候选进入候选流并成为唯一 finding。
+  expect(outcome.findings.map((finding) => finding.id)).toEqual([duplicate.id]);
+  expect(outcome.skillPassLog[0]).toMatchObject({
+    candidateCount: 1,
+    mergedCount: 0,
+  });
+  expect(outcome.skillByMergeKey.get(findingContentKey(duplicate))).toEqual({
+    ruleSkillName: "rules.zip",
+  });
+});
+
+function skillFixture(overrides: Partial<RuleSkill> = {}): RuleSkill {
+  return {
+    name: "sample-rule",
+    description: "Sample project rule skill",
+    content: "Check every public method for a null guard.",
+    filePath: "C:\\cache\\deadbeef\\sample-rule\\SKILL.md",
+    digest: "deadbeef",
+    source: { kind: "zip", path: ".review-rules/rules.zip" },
+    diagnostics: [],
+    ...overrides,
+  };
+}
+
+test("流程 Skill（ADR-0144）：独立会话先跑，候选带 skillName 归属", async () => {
+  const flowSkill = skillFixture({
+    name: "flow-review",
+    lane: "flow",
+    source: { kind: "dir", path: "packs/flow-pack" },
+  });
+  const flowCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "FLOW-CHECK@flow-review@src/main/java/Foo.java:20",
+    rule: "flow-review",
+  };
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(flowCandidate)}]}`, 5),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"FLOW-CHECK@flow-review@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      6,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [flowSkill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 流程会话的候选 id 前缀与规则版不同（契约由 skill-pass-brief 单测覆盖）
+  expect(outcome.skillPassLog[0]).toMatchObject({
+    skill: "flow-review",
+    kind: "flow",
+    status: "ok",
+  });
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", flowCandidate.id]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(flowCandidate))).toEqual({
+    skillName: "flow-pack",
+  });
+});
+
+test("流程 + 规则：流程先跑；规则候选带第一个流程的 skillName 与自己的 ruleSkillName", async () => {
+  const flowSkill = skillFixture({
+    name: "flow-review",
+    lane: "flow",
+    source: { kind: "dir", path: "packs/flow-pack" },
+  });
+  const ruleSkill = skillFixture();
+  const flowCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "FLOW-CHECK@flow-review@src/main/java/Foo.java:60",
+    line: 60,
+    rule: "flow-review",
+  };
+  const ruleCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "RULE-CHECK@sample-rule@src/main/java/Foo.java:20",
+    line: 20,
+  };
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(flowCandidate)}]}`, 5),
+    textReply(`{"candidates":[${JSON.stringify(ruleCandidate)}]}`, 6),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"FLOW-CHECK@flow-review@src/main/java/Foo.java:60","pass":true,"reason":"ok"},{"id":"RULE-CHECK@sample-rule@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      7,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [flowSkill, ruleSkill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  // 会话顺序 = 流程先、规则后（提示词与候选 id 由 skill-pass-brief 单测覆盖）
+  expect(outcome.skillPassLog.map((record) => record.skill)).toEqual([
+    "flow-review",
+    "sample-rule",
+  ]);
+  expect(outcome.skillPassLog.map((record) => record.kind)).toEqual(["flow", undefined]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(flowCandidate))).toEqual({
+    skillName: "flow-pack",
+  });
+  expect(outcome.skillByMergeKey.get(findingContentKey(ruleCandidate))).toEqual({
+    skillName: "flow-pack",
+    ruleSkillName: "rules.zip",
+  });
+});
+
+test("流程 Skill 优先：与规则 Skill 同根因时流程候选胜出", async () => {
+  const flowSkill = skillFixture({
+    name: "flow-review",
+    lane: "flow",
+    source: { kind: "dir", path: "packs/flow-pack" },
+  });
+  const ruleSkill = skillFixture();
+  const shared = {
+    id: "FLOW-CHECK@flow-review@src/main/java/Foo.java:20",
+    rule: "sample-rule",
+  };
+  const flowCandidate = { ...SKILL_CANDIDATE, ...shared };
+  const ruleCandidate = {
+    ...SKILL_CANDIDATE,
+    id: "RULE-CHECK@sample-rule@src/main/java/Foo.java:20",
+  };
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(phaseText(4), 4),
+    textReply(`{"candidates":[${JSON.stringify(flowCandidate)}]}`, 5),
+    textReply(`{"candidates":[${JSON.stringify(ruleCandidate)}]}`, 6),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"ok"},{"id":"FLOW-CHECK@flow-review@src/main/java/Foo.java:20","pass":true,"reason":"ok"}],"complete":true}',
+      7,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillPass: {
+      skills: [flowSkill, ruleSkill],
+      toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    },
+  });
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001", flowCandidate.id]);
+  expect(outcome.skillPassLog.map((record) => record.mergedCount)).toEqual([0, 1]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(flowCandidate))).toEqual({
+    skillName: "flow-pack",
+  });
 });
 
 test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保留", async () => {
@@ -674,7 +912,9 @@ test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保�
     apiKey: "test-key",
     fetch: script.fetch,
     runtime: sixPhaseRuntime(),
-    genericReview: DEFAULT_REVIEW_RUNTIME.limits.genericReview,
+    genericReview: {
+      suppress: { rules: [{ severities: ["P3"], categories: ["可维护"] }] },
+    },
     skillPass: {
       skills: [skill],
       toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
@@ -692,8 +932,7 @@ test("通用建议类抑制：主会话 P3 被丢弃，规则 Skill 的 P3 保�
   expect(outcome.suppressedFindingIds).toEqual(["F001"]);
   expect(outcome.audit.genericReview).toEqual({
     policy: {
-      severities: ["P2", "P3"],
-      categories: ["可维护", "可读性", "可测试性"],
+      rules: [{ severities: ["P3"], categories: ["可维护"] }],
     },
     dropped: 1,
     bySeverity: { P3: 1 },
@@ -1074,4 +1313,243 @@ test("检索预算：连续空搜索达到上限后返回跳过文本", async ()
   expect(
     outcome.audit.toolCallLog.some((entry) => entry.resultSummary.includes("consecutive searches")),
   ).toBe(true);
+});
+
+test("lite：从 Phase 5 起跑，只发 5/6 两阶段，complete=false 也不开第二轮", async () => {
+  const script = fakeFetch([
+    textReply(phaseText(4), 0),
+    textReply(
+      '{"verdicts":[{"id":"F001","pass":true,"reason":"evidence supports"}],"complete":false}',
+      1,
+    ),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    lite: true,
+    liteTrigger: "test-trigger",
+  });
+
+  expect(script.requests).toHaveLength(2);
+  expect(outcome.rounds).toBe(1);
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.phaseLog.map((entry) => entry.phase)).toEqual([
+    PHASE_ORDER[4],
+    PHASE_ORDER[5],
+  ]);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 1]);
+  expect(outcome.audit.lite).toEqual({
+    enabled: true,
+    trigger: "test-trigger",
+    skippedPhases: [1, 2, 3, 4],
+    phaseProfile: "lite",
+    maxRounds: 1,
+  });
+});
+
+test("工具预算：total 用尽后拒绝，回包带动态剩余，审计记 denied.total", async () => {
+  const budget = new ToolBudget({
+    files: ["Foo.java"],
+    profile: { base: 1, perFile: 0, minCalls: 1, maxCalls: 1 },
+    perFileFloor: 0,
+    perFileCapRequested: 1,
+    phase6ReserveRatio: 0,
+    externalFileCap: 1,
+    maxHopDepth: 1,
+    attemptMultiplier: 2,
+    mode: "enforce",
+    disabledTools: [],
+  });
+  const replies = [
+    toolReply(
+      [
+        { id: "call-a", name: "review_get_diff" },
+        { id: "call-b", name: "review_get_diff" },
+      ],
+      0,
+    ),
+    textReply(phaseText(0), 1),
+    textReply(phaseText(1), 2),
+    textReply(phaseText(2), 3),
+    textReply(phaseText(3), 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ];
+  const outcome = await scriptedLoop(
+    replies,
+    INITIAL,
+    sixPhaseRuntime(),
+    undefined,
+    undefined,
+    undefined,
+    budget,
+  ).run();
+
+  expect(outcome.audit.toolBudget).toMatchObject({
+    mode: "enforce",
+    total: 1,
+    executed: 1,
+    denied: { total: 1 },
+  });
+  expect(outcome.audit.toolCallLog[1]?.resultSummary).toContain("Tool budget denied (total)");
+  expect(outcome.audit.toolCallLog[1]?.resultSummary).toContain("total 1/1");
+  expect(outcome.audit.truncationReasons).toContain(TRUNCATION_TOOL_BUDGET);
+});
+
+test("R-29 探索计划：Phase 4 计划外调用被拒，计划内调用执行并进审计", async () => {
+  const plan =
+    '{"neededContext":[{"file":"README.md","direction":"file","hop":1,"reason":"确认入口","priority":"must"}],"reason":"需要入口"}';
+  const replies = [
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(plan, 2),
+    toolReply(
+      [
+        { id: "unplanned", name: "review_get_diff" },
+        { id: "planned", name: "review_get_file", args: { path: "README.md" } },
+      ],
+      3,
+    ),
+    textReply('{"notes":"已读入口"}', 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ];
+  const outcome = await scriptedLoop(replies, INITIAL, sixPhaseRuntime()).run();
+
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    source: "phase3",
+    planned: 1,
+    executed: 1,
+    unplanned: 1,
+    mustReserve: 1,
+    mustSkipped: 0,
+    denied: { plan: 1 },
+  });
+  expect(outcome.audit.explorationPlan?.items[0]).toMatchObject({
+    file: "README.md",
+    status: "executed",
+    executions: 1,
+  });
+  expect(outcome.audit.toolCallLog[0]?.resultSummary).toContain("not in the Phase 3 exploration plan");
+});
+
+test("R-29 探索计划：Phase 4 没调用计划条目 → skipped not-called", async () => {
+  const plan =
+    '{"neededContext":[{"file":"README.md","direction":"file","hop":1,"reason":"确认入口","priority":"must"}],"reason":"需要入口"}';
+  const replies = [
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(plan, 2),
+    textReply('{"notes":"无工具"}', 3),
+    textReply(phaseText(4), 4),
+    textReply(phaseText(5), 5),
+  ];
+  const outcome = await scriptedLoop(replies, INITIAL, sixPhaseRuntime()).run();
+
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    planned: 1,
+    executed: 0,
+    unplanned: 0,
+    mustReserve: 1,
+    mustSkipped: 1,
+  });
+  expect(outcome.audit.explorationPlan?.items[0]).toMatchObject({
+    status: "skipped",
+    skipReason: "not-called",
+  });
+});
+
+test("R-30 lite：缺 explorationCoverage 时补一次，审计 coverage 与确定性计划", async () => {
+  const litePlan = [
+    {
+      file: "README.md",
+      direction: "file" as const,
+      hop: 1,
+      reason: "读取入口",
+      priority: "must" as const,
+      startLine: 1,
+      endLine: 40,
+    },
+  ];
+  const script = fakeFetch([
+    textReply('{"candidates":[]}', 0),
+    textReply(
+      '{"explorationCoverage":[{"file":"README.md","status":"checked","reason":"已看入口"}]}',
+      1,
+    ),
+    textReply(phaseText(5), 2),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    lite: true,
+    litePlan,
+  });
+
+  expect(script.requests).toHaveLength(3);
+  expect(outcome.audit.phaseLog).toHaveLength(2);
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    source: "lite-deterministic",
+    planned: 1,
+    executed: 0,
+    mustSkipped: 1,
+  });
+  expect(outcome.audit.explorationCoverage).toEqual({
+    source: "model",
+    items: [{ file: "README.md", status: "checked", reason: "已看入口" }],
+    missingFiles: [],
+    retried: true,
+  });
+});
+
+test("R-30 lite：review.get_diff 被禁用，计划外调用只记 unplanned", async () => {
+  const litePlan = [
+    {
+      file: "README.md",
+      direction: "file" as const,
+      hop: 1,
+      reason: "读取入口",
+      priority: "must" as const,
+    },
+  ];
+  const script = fakeFetch([
+    toolReply([{ id: "diff", name: "review_get_diff" }], 0),
+    textReply(
+      '{"explorationCoverage":[{"file":"README.md","status":"skipped","reason":"未读"}]}',
+      1,
+    ),
+    textReply(phaseText(5), 2),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    lite: true,
+    litePlan,
+  });
+
+  expect(outcome.audit.toolCallLog[0]?.resultSummary).toContain("disabled in lite mode");
+  expect(outcome.audit.explorationPlan).toMatchObject({
+    planned: 1,
+    executed: 0,
+    unplanned: 1,
+  });
+  expect(outcome.audit.explorationCoverage).toMatchObject({
+    items: [{ file: "README.md", status: "skipped", reason: "未读" }],
+    retried: false,
+  });
 });

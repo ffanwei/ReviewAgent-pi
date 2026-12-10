@@ -125,6 +125,10 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(text).toContain('"callChainHops": 2');
   expect(text).toContain('"trackedOnly": true');
   expect(text).toContain('"genericReview"');
+  expect(text).toContain('"mrSkip"');
+  expect(text).toContain('"maxFilesPerShard": 5');
+  expect(text).toContain('"maxFilesPerShardLite": 10');
+  expect(text).toContain('"toolBudget"');
 
   // 写出来就能读回去：初始态 apiKey 为空 = missing，show 不炸
   const show = await runCli(["config", "show", "--config", filePath, "--json"]);
@@ -137,10 +141,38 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.path).toBe(filePath);
   expect(snapshot.secret).toEqual({ "reviewer.apiKey": "missing" });
   expect(snapshot.values["model.default"]).toBe("deepseek-v4-flash");
+  expect(snapshot.values["reviewer.stripModelPrefix"]).toBe(true);
   expect(snapshot.values["limits.repoScan.trackedOnly"]).toBe(true);
+  expect(snapshot.values["limits.repoScan.groupConcurrency"]).toBe(5);
+  expect(snapshot.values["limits.repoScan.groupMaxMs"]).toBe(3_600_000);
+  expect(snapshot.values["limits.repoScan.excludeRegex"]).toEqual(["^\\."]);
+  expect(snapshot.values["limits.mrSkip.maxFiles"]).toBe(50);
+  expect(snapshot.values["limits.split.maxFilesPerShard"]).toBe(5);
+  expect(snapshot.values["limits.split.maxFilesPerShardLite"]).toBe(10);
+  expect(snapshot.values["limits.split.maxShards"]).toBe(15);
+  expect(snapshot.values["limits.lite.mode"]).toBe("auto");
+  expect(snapshot.values["limits.exploration.maxPlanItems"]).toBe(6);
+  expect(snapshot.values["limits.confidence.min"]).toBe(0.5);
+  expect(snapshot.values["limits.languageRules.mr"]).toBe(true);
+  expect(snapshot.values["limits.languageRules.repo"]).toBe(true);
+  expect(snapshot.values["limits.timeouts.mrHardMs"]).toBe(7_200_000);
+  expect(snapshot.values["limits.toolBudget.perFileFloor"]).toBe(2);
+  expect(snapshot.values["limits.toolBudget.perFileCap"]).toBe(6);
+  expect(snapshot.values["limits.toolBudget.perFileCapFull"]).toBe(10);
+  expect(snapshot.values["limits.toolBudget.mode"]).toBe("enforce");
+  expect(snapshot.values["limits.toolBudget.modeFull"]).toBe("shadow");
+  expect(snapshot.values["limits.toolBudget.modeRepo"]).toBe("enforce");
+  expect(snapshot.values["limits.toolBudget.lite"]).toMatchObject({
+    base: 10,
+    perFile: 8,
+    minCalls: 20,
+    maxCalls: 80,
+  });
   expect(snapshot.values["limits.genericReview.suppress"]).toEqual({
-    severities: ["P2", "P3"],
-    categories: ["可维护", "可读性", "可测试性"],
+    rules: [
+      { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
+      { severities: ["P3"], categories: ["可读性"] },
+    ],
   });
   // ADR-0091：presentation.engine 配置键已随呈现投影层退役，模板不再包含该键
   expect(snapshot.values["presentation.engine"]).toBeUndefined();

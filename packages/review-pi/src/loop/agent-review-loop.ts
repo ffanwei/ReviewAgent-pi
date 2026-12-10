@@ -9,12 +9,19 @@ import type {
   CandidateNormalizationRecord,
   CandidateRejection,
   CandidateRejectionCounts,
+  ExplorationCoverageAudit,
+  ExplorationCoverageItem,
+  ExplorationDirection,
+  ExplorationPlanAudit,
+  ExplorationPlanItem,
+  ExplorationPlanItemAudit,
   GenericReviewSuppressionRecord,
   PhaseParseFailure,
   PhaseRecord,
   RejectionStage,
   RuleSkillPassRecord,
   RunAudit,
+  SkillAttribution,
   ToolCallRecord,
   WireRequest,
 } from "../contracts/run.js";
@@ -25,6 +32,7 @@ import { normalizeCandidates } from "../gate/candidate-normalize.js";
 import { mergeSkillCandidates, type SkillCandidateBatch } from "../gate/candidate-merge.js";
 import type { DiffScope } from "../gate/diff-scope.js";
 import { validateFinding } from "../finding/finding-schema.js";
+import { findingContentKey } from "../finding/finding-key.js";
 import { assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
 import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { piUsageToLlmUsage } from "../provider/usage-map.js";
@@ -54,6 +62,11 @@ import {
 } from "./phases.js";
 import { createRequestProgress } from "../shared/request-progress.js";
 import type { CandidateRepairFn } from "./candidate-repair.js";
+import {
+  applyTipsFormatRepair,
+  type TipsFormatRepairFn,
+} from "./tips-repair.js";
+import { mergeTipsFormatAudits } from "./tips-sections.js";
 import { fromWireToolName } from "../tools/registry.js";
 import { buildAgentTools } from "../tools/tool-adapter.js";
 import { summarizeDetailLine } from "../tools/tool-progress.js";
@@ -62,6 +75,11 @@ import type { RuleSkill } from "../knowledge/rule-skill.js";
 import { runSkillPass, type SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { buildSkillCandidatesBrief } from "../knowledge/skill-pass-brief.js";
 import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
+import {
+  ToolBudget,
+  type ToolBudgetCall,
+  type ToolBudgetDenyReason,
+} from "./tool-budget.js";
 
 // agentLoop 钩子驱动循环（#6 P3a）：六阶段 + 工具子循环跑在
 // pi-agent-core Agent 上，三个预定缝承载 review 语义——
@@ -98,10 +116,24 @@ export interface AgentReviewLoopInputs {
   readonly systemPrompt: string;
   /** 输入语义（缺省 `diff`）：repo 模式用 scan 阶段指令与阶段名。 */
   readonly reviewMode?: "diff" | "repo";
+  /** lite 阶段档：从 Phase 5 开始、固定 1 轮；缺省 false = 六阶段。 */
+  readonly lite?: boolean;
+  /** lite 触发原因（审计用；只进 audit，不进 wire） */
+  readonly liteTrigger?: string;
+  /**
+   * lite 确定性探索计划（R-30）：由 run 层从本片 diff 生成，Phase 5 注入；
+   * 缺省 undefined = 没有计划（只做候选择）。
+   */
+  readonly litePlan?: readonly ExplorationPlanItem[];
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
   readonly toolkit: ReviewToolkit;
+  /**
+   * 每文件工具预算（大 diff 方案 §8）：由 run 层按片 / 组派生。
+   * 缺省 undefined = 直调内核 / 测试，沿用 `maxToolCalls` 老路径。
+   */
+  readonly toolBudget?: ToolBudget;
   readonly apiKey: string;
   /** 网关 base URL 覆盖（配置 `reviewer.baseUrl`；缺省官方接入点） */
   readonly baseUrl?: string;
@@ -109,6 +141,11 @@ export interface AgentReviewLoopInputs {
   readonly modelId?: string;
   /** 传输层注入；离线测试恒注入 fake 适配器 */
   readonly fetch?: FetchFunction;
+  /**
+   * 外部取消信号（ADR-0148）：触发后调 `agent.abort()`，主会话与 Skill 会话
+   * 的在飞流式请求随之停下。缺省 = 不取消（内核直调 / 测试零行为变化）。
+   */
+  readonly abortSignal?: AbortSignal;
   /**
    * 检视运行时（ADR-0025）：输出预算 / 模型元数据 / 微限（进度与入参摘要）
    * / skill 会话超时。缺省 = 今天的缺省行为（测试与直调形态）。
@@ -126,6 +163,11 @@ export interface AgentReviewLoopInputs {
    * 裁决前发起至多一次模型修复。缺省 = 不修复（现有测试 / 直调零漂移）。
    */
   readonly candidateRepair?: CandidateRepairFn;
+  /**
+   * tips 四段式格式的一次有界短修复：确定性修复后仍缺小节时，至多调用一次。
+   * 缺省 = 只做确定性修复（内核直调 / 单测零漂移）。
+   */
+  readonly tipsFormatRepair?: TipsFormatRepairFn;
   /** 短窗口 Phase 5/6 回复修复；缺省使用真实 one-shot 调用。 */
   readonly phaseReplyRepair?: PhaseReplyRepairFn;
   /**
@@ -168,7 +210,10 @@ export interface AgentReviewLoopInputs {
 
 /** skill 会话接线（由 run 层提供 pack 与 toolkit 工厂） */
 export interface SkillPassRequest {
-  /** 已装载的规则 Skill（CLI 顺序；降级包不跑会话） */
+  /**
+   * 已装载的流程/规则 Skill（执行顺序：流程在前、规则在后；降级包不跑会话）。
+   * 车道由 `RuleSkill.lane` 区分。
+   */
   readonly skills: readonly RuleSkill[];
   /**
    * 按 Phase-5 ledger 快照分叉八工具 toolkit。每个 skill 调用一次：skill 之间
@@ -221,6 +266,12 @@ export interface AgentReviewLoopOutcome {
   readonly transcript: AgentTranscriptCapture;
   /** 每轮 × 每 skill 的执行留痕（无 skill 会话时为空数组） */
   readonly skillPassLog: readonly RuleSkillPassRecord[];
+  /**
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属（`skillName` /
+   * `ruleSkillName`）。只含**存活**的 skill 候选；主会话候选不入表。无 skill
+   * 会话时为空 Map。
+   */
+  readonly skillByMergeKey: ReadonlyMap<string, SkillAttribution>;
   /** 每个 skill 会话的独立转录原料（写盘在 run 层） */
   readonly skillTranscripts: readonly SkillPassTranscript[];
 }
@@ -235,6 +286,8 @@ const MAX_SHORT_REPAIRS_PER_RUN = 2;
 /** 有界候选修复（P1 步骤 3）：整个 run 最多 2 次修复流程（每次至多 1 次解析重发），单次最多 8 条候选 */
 const MAX_REPAIR_CALLS_PER_RUN = 2;
 const MAX_REPAIR_CANDIDATES_PER_CALL = 8;
+/** tips 格式短修复：整个 run 至多一次（确定性修复不占这个额度） */
+const MAX_TIPS_FORMAT_REPAIR_CALLS_PER_RUN = 1;
 
 export async function runAgentReviewLoop(
   inputs: AgentReviewLoopInputs,
@@ -252,7 +305,8 @@ export async function runAgentReviewLoop(
   let executedToolCalls = 0;
   let attemptedToolCalls = 0;
   let round = 1;
-  let phaseIndex = 0;
+  // lite 从 Phase 5（0-based 4）开始；full 从 Phase 1 开始。
+  let phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
   let phaseRequestCount = 0;
   let phaseSkippedToolCalls = 0;
   let phaseParseRetries = 0;
@@ -268,6 +322,8 @@ export async function runAgentReviewLoop(
   let emittedContentKeys: ReadonlySet<string> = new Set();
   let emittedRootKeys: ReadonlySet<string> = new Set();
   const candidateNormalizations: CandidateNormalizationRecord[] = [];
+  let tipsFormatAudit: RunAudit["tipsFormat"];
+  let tipsFormatRepairCalls = 0;
   const rejectionCounts: Record<RejectionStage, number> = {
     SCHEMA_INVALID: 0,
     NO_EVIDENCE: 0,
@@ -297,6 +353,12 @@ export async function runAgentReviewLoop(
   let suppressedCandidateIds: ReadonlySet<string> = new Set();
   const suppressedFindingIds = new Set<string>();
   let roundSkillBatches: readonly SkillCandidateBatch[] = [];
+  /**
+   * 规则 Skill 来源表（ADR-0133）：内容键 → skill 显示名（传入路径最后一层）。
+   * 在 skill 候选归并处按构造打标，不依赖模型抄写的候选 id；MCP 上报据此
+   * 给「skill 发现的问题」带上 skillName。主会话候选不入表。
+   */
+  const skillByMergeKey = new Map<string, SkillAttribution>();
   // 首次模型请求时刻（唯一新增内核仪器；不是逐请求/逐工具耗时）
   let firstRequestAt: Date | undefined;
   // 进度投影（ADR-0016）：只读既有留痕，缺省 sink = 空函数（零行为变化）
@@ -304,7 +366,8 @@ export async function runAgentReviewLoop(
   const requestProgress = createRequestProgress(emitProgress);
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
-  const maxRounds = runtime.limits.loop.maxRounds;
+  // lite 固定 1 轮（大 diff 方案 §6），不因 complete=false 续轮。
+  const maxRounds = inputs.lite === true ? 1 : runtime.limits.loop.maxRounds;
   const maxToolCalls = runtime.maxToolCalls ?? MAX_TOOL_CALLS;
   const maxToolAttempts = runtime.maxToolAttempts ?? Number.POSITIVE_INFINITY;
   // 阶段压缩（ADR-0113）：compact = Phase 1+2 合并为一次请求、Phase 3 无额外
@@ -312,6 +375,20 @@ export async function runAgentReviewLoop(
   const compactStages = runtime.limits.loop.stageCompression === "compact";
   // Phase 3 的 neededContext：null = 未解析/不可用 → fail-open，不跳过 Phase 4。
   let phase3NeededContext: readonly string[] | null = null;
+  // 结构化探索计划（R-29 / R-30）：null = 没有有效计划 → 不设计划门。
+  let phase3Plan: readonly ExplorationPlanItem[] | null =
+    inputs.lite === true && inputs.litePlan !== undefined ? inputs.litePlan : null;
+  let explorationPlanSource: "phase3" | "lite-deterministic" =
+    inputs.lite === true && inputs.litePlan !== undefined ? "lite-deterministic" : "phase3";
+  let planDeniedCalls = 0;
+  let planUnplannedCalls = 0;
+  const planExecutions = new Map<number, number>();
+  const planBudgetDenied = new Set<number>();
+  const planDisabledDenied = new Set<number>();
+  let explorationPlanAudit: ExplorationPlanAudit | undefined;
+  let explorationCoverageItems: readonly ExplorationCoverageItem[] | undefined;
+  let explorationCoverageAudit: ExplorationCoverageAudit | undefined;
+  let coverageRetryRequested = false;
   let phase1RiskClass: string | undefined;
   // DISP 微限（ADR-0025）：进度行只在开进度时有意义；缺省值与历史行为一致
   const progressLimits = {
@@ -399,6 +476,80 @@ export async function runAgentReviewLoop(
 
   const agentTools = buildAgentTools(inputs.toolkit, {
     beforeExecute: (call) => {
+      if (inputs.lite === true && call.name === "review.get_diff") {
+        if (phase3Plan !== null) {
+          planUnplannedCalls += 1;
+        }
+        const text =
+          "Tool budget: review.get_diff is disabled in lite mode. Use the diff already in the initial message.";
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: text,
+        });
+        return { kind: "skip", text };
+      }
+      if (
+        phase3Plan !== null &&
+        (inputs.lite === true || runtime.limits.exploration.planMode === "phase3") &&
+        (phaseIndex === 3 || (inputs.lite === true && phaseIndex === CANDIDATES_PHASE_INDEX))
+      ) {
+        const planIndex = matchExplorationPlanItem(call, phase3Plan);
+        if (planIndex === undefined) {
+          if (inputs.lite === true) {
+            // lite 允许计划外 1-hop，不拒绝，只计入 unplanned 供审计。
+            planUnplannedCalls += 1;
+          } else {
+            planDeniedCalls += 1;
+            const text =
+              "Tool call is not in the Phase 3 exploration plan. Use a planned query or proceed with current evidence.";
+            toolCallLog.push({
+              name: call.name,
+              argumentsJson: call.argumentsJson,
+              resultSummary: text,
+            });
+            return { kind: "skip", text };
+          }
+        }
+      }
+      if (inputs.toolBudget !== undefined) {
+        const skippedByRetrieval = retrievalSkip(call);
+        if (skippedByRetrieval !== undefined) {
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: skippedByRetrieval,
+          });
+          return { kind: "skip", text: skippedByRetrieval };
+        }
+        const budgetCall = toBudgetCall(call, phaseIndex + 1, inputs.toolBudget);
+        const decision = inputs.toolBudget.admit(budgetCall);
+        if (!decision.allowed) {
+          phaseSkippedToolCalls += 1;
+          appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+          if (phaseIndex === 3 && phase3Plan !== null) {
+            const planIndex = matchExplorationPlanItem(call, phase3Plan);
+            if (planIndex !== undefined) {
+              if (decision.reason === "disabled") {
+                planDisabledDenied.add(planIndex);
+              } else {
+                planBudgetDenied.add(planIndex);
+              }
+            }
+          }
+          const text = budgetDeniedText(decision.reason ?? "total", inputs.toolBudget.snapshot());
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: text,
+          });
+          return { kind: "skip", text };
+        }
+        // 预算路：total / attempts 由 ToolBudget 判定；老上限不再叠加。
+        attemptedToolCalls += 1;
+        executedToolCalls += 1;
+        return { kind: "run" };
+      }
       if (attemptedToolCalls >= maxToolAttempts) {
         phaseSkippedToolCalls += 1;
         appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
@@ -434,6 +585,15 @@ export async function runAgentReviewLoop(
       return { kind: "run" };
     },
     onResult: (call, result) => {
+      if (phase3Plan !== null) {
+        const planIndex = matchExplorationPlanItem(call, phase3Plan);
+        if (planIndex !== undefined) {
+          planExecutions.set(planIndex, (planExecutions.get(planIndex) ?? 0) + 1);
+        }
+      }
+      if (inputs.toolBudget !== undefined) {
+        inputs.toolBudget.record(toBudgetCall(call, phaseIndex + 1, inputs.toolBudget));
+      }
       noteRetrievalResult(call, result);
       toolCallLog.push({
         name: call.name,
@@ -458,7 +618,7 @@ export async function runAgentReviewLoop(
     ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     maxOutputTokens: runtime.maxOutputTokens,
     ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
-    ...reviewTurnStreamOptions(runtime),
+    ...reviewTurnStreamOptions(runtime, { phase: () => phaseIndex + 1 }),
     // ADR-0076：请求时间线作用域（阶段 / 轮次在请求发出时求值）
     timeline: {
       scope: () => ({
@@ -525,8 +685,21 @@ export async function runAgentReviewLoop(
     agent.followUp(message);
   };
 
-  emitPhase(0);
-  await agent.prompt(phaseMessage(0));
+  // 外部取消（ADR-0148）：repo 组硬时限到点时 abort 在飞回合，避免组结果
+  // 已记 failed、底层流却继续占用进程。监听器只活在本次 prompt 期间。
+  const removeAbortListener = bindAgentAbort(inputs.abortSignal, agent);
+  emitPhase(phaseIndex);
+  try {
+    if (isSignalAborted(inputs.abortSignal)) {
+      throw new Error(abortMessage(inputs.abortSignal));
+    }
+    await agent.prompt(phaseMessage(phaseIndex));
+  } finally {
+    removeAbortListener();
+  }
+  if (isSignalAborted(inputs.abortSignal)) {
+    throw new Error(abortMessage(inputs.abortSignal));
+  }
 
   // pi-ai 对 provider 错误不 reject（resolve 出 stopReason "error" 的消息后
   // agent 即止）：缝必须显式拦截，错误永不静默成一次"成功" run。
@@ -544,6 +717,26 @@ export async function runAgentReviewLoop(
     requests,
     toolCallLog,
     phaseLog,
+    ...(inputs.lite === true
+      ? {
+          lite: {
+            enabled: true as const,
+            ...(inputs.liteTrigger !== undefined ? { trigger: inputs.liteTrigger } : {}),
+            skippedPhases: [1, 2, 3, 4],
+            phaseProfile: "lite" as const,
+            maxRounds: 1,
+          },
+        }
+      : {}),
+    ...(inputs.toolBudget !== undefined
+      ? { toolBudget: inputs.toolBudget.snapshot() }
+      : {}),
+    ...(explorationPlanAudit !== undefined
+      ? { explorationPlan: explorationPlanAudit }
+      : {}),
+    ...(explorationCoverageAudit !== undefined
+      ? { explorationCoverage: explorationCoverageAudit }
+      : {}),
     rejections,
     cacheBreaks: classifyCacheBreaks(requests),
     truncated,
@@ -551,6 +744,7 @@ export async function runAgentReviewLoop(
     ...(inputs.includeLedgerAudit ? { ledger: inputs.toolkit.ledger.snapshot() } : {}),
     ...(inputs.skillPass !== undefined ? { skillPassLog } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
+    ...(tipsFormatAudit !== undefined ? { tipsFormat: tipsFormatAudit } : {}),
     ...(totalRejections(rejectionCounts) > 0 ? { rejectionCounts } : {}),
     ...(genericReviewSuppression !== undefined ? { genericReview: genericReviewSuppression } : {}),
     ...(inputs.evidenceGrounding !== undefined && evidenceGroundingCounts.checked > 0
@@ -605,6 +799,7 @@ export async function runAgentReviewLoop(
     audit,
     transcript,
     skillPassLog,
+    skillByMergeKey,
     skillTranscripts,
   };
 
@@ -664,6 +859,10 @@ export async function runAgentReviewLoop(
     }
     const isSweepReply =
       phaseIndex === CANDIDATES_PHASE_INDEX && phase5SweepState === "requested";
+    const isCoverageRetryReply =
+      inputs.lite === true &&
+      phaseIndex === CANDIDATES_PHASE_INDEX &&
+      coverageRetryRequested;
     if (isSweepReply) {
       // 二次扫描不新增 PhaseRecord：请求数与备注并入本轮的 Deep Reasoning 记录。
       const previous = phaseLog.at(-1);
@@ -679,6 +878,18 @@ export async function runAgentReviewLoop(
                   .join("; "),
               }
             : {}),
+        };
+      }
+    } else if (isCoverageRetryReply) {
+      // coverage 补全不新增 PhaseRecord：请求数并入首轮 Deep Reasoning。
+      const previous = phaseLog.at(-1);
+      if (previous !== undefined) {
+        phaseLog[phaseLog.length - 1] = {
+          ...previous,
+          requestCount: phaseRequestCount,
+          note: [previous.note, ...notes, "explorationCoverage 缺失，已补全一次"]
+            .filter((part): part is string => part !== undefined && part.length > 0)
+            .join("; "),
         };
       }
     } else {
@@ -729,8 +940,22 @@ export async function runAgentReviewLoop(
     }
 
     // Phase 5 之后、Phase 6 指令之前：顺序跑 skill 检视会话（ADR-0014）。
+    // 执行顺序 = 装载顺序（流程 Skill 在前、规则 Skill 在后，ADR-0144）；
     // 种子 = 主会话此刻的 messages 快照；每个 skill 分叉自己的 history 与 ledger。
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
+      if (inputs.lite === true) {
+        if (
+          phase3Plan !== null &&
+          !coverageRetryRequested &&
+          (explorationCoverageItems === undefined || explorationCoverageItems.length === 0)
+        ) {
+          coverageRetryRequested = true;
+          followUp(explorationCoverageRetryMessage());
+          return false;
+        }
+        finalizeExplorationPlan();
+        finalizeExplorationCoverage();
+      }
       if (runtime.limits.loop.phase5Sweep && phase5SweepState === "idle") {
         phase5SweepState = "requested";
         followUp(phase5SweepMessage());
@@ -738,6 +963,11 @@ export async function runAgentReviewLoop(
       }
       collectGenericReviewSuppression();
       await runRoundSkillPasses(seedMessages);
+    }
+
+    // Phase 4 收尾：把计划条目的执行 / 跳过结果固化进审计（R-29）。
+    if (phaseIndex === 3) {
+      finalizeExplorationPlan();
     }
 
     if (phaseIndex < PHASE_COUNT - 1) {
@@ -756,6 +986,7 @@ export async function runAgentReviewLoop(
         phase3NeededContext.length === 0
       ) {
         recordSkippedPhase(3, "阶段压缩：Phase 3 无额外上下文需求，跳过 Phase 4");
+        finalizeExplorationPlan();
         next = 4;
       }
       phaseIndex = next;
@@ -779,13 +1010,30 @@ export async function runAgentReviewLoop(
         ? { evidence: inputs.evidenceGrounding }
         : {}),
     });
+    // tips 四段式格式：确定性修复 → 一次有界短修复；失败保留原文并留痕。
+    // 放在候选门之后：只修最终会产出的 findings，不浪费在被拒候选上。
+    const tipsRepair = inputs.tipsFormatRepair;
+    const tipsFormat = await applyTipsFormatRepair({
+      findings: gate.findings,
+      round,
+      ...(tipsRepair !== undefined && tipsFormatRepairCalls < MAX_TIPS_FORMAT_REPAIR_CALLS_PER_RUN
+        ? {
+            repair: async (request: Parameters<TipsFormatRepairFn>[0]) => {
+              tipsFormatRepairCalls += 1;
+              return tipsRepair(request);
+            },
+          }
+        : {}),
+    });
+    tipsFormatAudit = mergeTipsFormatAudits(tipsFormatAudit, tipsFormat.audit);
+    const gateFindings = tipsFormat.findings;
     if (gate.evidenceGrounding !== undefined) {
       for (const key of ["checked", "grounded", "unverified", "unverifiable", "dropped"] as const) {
         evidenceGroundingCounts[key] += gate.evidenceGrounding[key];
       }
     }
-    findings.push(...gate.findings);
-    const suppressedFindings = gate.findings.filter((finding) =>
+    findings.push(...gateFindings);
+    const suppressedFindings = gateFindings.filter((finding) =>
       suppressedCandidateIds.has(finding.id),
     );
     for (const finding of suppressedFindings) {
@@ -813,9 +1061,19 @@ export async function runAgentReviewLoop(
       return true;
     }
     round += 1;
-    phaseIndex = 0;
+    phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
     resetPhaseCounters();
     phase3NeededContext = null;
+    phase3Plan = null;
+    explorationPlanSource = "phase3";
+    planDeniedCalls = 0;
+    planUnplannedCalls = 0;
+    planExecutions.clear();
+    planBudgetDenied.clear();
+    planDisabledDenied.clear();
+    explorationCoverageItems = undefined;
+    explorationCoverageAudit = undefined;
+    coverageRetryRequested = false;
     phase1RiskClass = undefined;
     roundCandidates = [];
     phase5SweepState = "idle";
@@ -823,8 +1081,8 @@ export async function runAgentReviewLoop(
     roundVerdicts = new Map();
     roundComplete = false;
     roundSkillBatches = [];
-    emitPhase(0);
-    followUp(phaseMessage(0));
+    emitPhase(phaseIndex);
+    followUp(phaseMessage(phaseIndex));
     return false;
   }
 
@@ -833,7 +1091,8 @@ export async function runAgentReviewLoop(
    *
    * 不在候选阶段丢弃——被抑制的 finding 仍进入全量真源 `reviews_all`；
    * 这里只记录命中集合，候选门之后按 id 分出 presentationFindings。
-   * skill 合并时命中的主候选不占同根因键，避免它遮蔽用户规则 Skill 的候选。
+   * skill 合并时被抑制的主候选不参与去重（不进 primaryVisible），因此不会
+   * 遮蔽用户规则 Skill 的候选。
    */
   function collectGenericReviewSuppression(): void {
     const filtered = filterGenericSuggestions(roundCandidates, inputs.genericReview);
@@ -857,9 +1116,10 @@ export async function runAgentReviewLoop(
   /**
    * 本轮 skill 检视会话（ADR-0014）：
    * 1. 每个 skill 一个独立 `Agent`，种子 = 主会话 Phase-5 末 messages 快照；
-   * 2. 会话候选在候选门之前按 (file,line,category) 跨 skill 去重；
+   * 2. 会话候选在候选门之前按同根因跨 skill 去重；
    * 3. 存活候选并入本轮候选流，Phase 6 一次裁定两批；
-   * 4. 装载降级的包不跑会话（装载事实已在 `ruleSkill[]`，不重复记失败）。
+   * 4. 装载降级的包不跑会话；
+   * 5. 流程 Skill 排在规则 Skill 之前（ADR-0144），同根因冲突时先执行者胜出。
    */
   async function runRoundSkillPasses(seedMessages: readonly AgentMessage[]): Promise<void> {
     const request = inputs.skillPass;
@@ -867,6 +1127,27 @@ export async function runAgentReviewLoop(
       return;
     }
     const ledgerSnapshot = inputs.toolkit.ledger.snapshot();
+    // 显示名按 skill 名预建：skill 会话记录只带 name，路径在 RuleSkill 上。
+    // 流程与规则 Skill 允许同名（不同命名空间），键必须带车道。
+    const displayNameBySkill = new Map<string, string>();
+    const skillKey = (lane: "flow" | "rule", name: string): string => `${lane}\0${name}`;
+    for (const skill of request.skills) {
+      const display = skillDisplayNameOf(skill);
+      if (display !== "") {
+        displayNameBySkill.set(skillKey(skill.lane ?? "rule", skill.name), display);
+      }
+    }
+    // 规则 Skill 意见的 `skillName` 取第一个流程 Skill（ADR-0144）；降级/空名
+    // 的流程 Skill 没真正运行，不作为归属。
+    const firstFlowSkillName = (() => {
+      for (const skill of request.skills) {
+        if (skill.lane === "flow" && skill.degradedReason === undefined && skill.name.length > 0) {
+          const display = skillDisplayNameOf(skill);
+          return display !== "" ? display : undefined;
+        }
+      }
+      return undefined;
+    })();
     const outcomes: Awaited<ReturnType<typeof runSkillPass>>[] = [];
     for (const skill of request.skills) {
       if (skill.degradedReason !== undefined || skill.name.length === 0) {
@@ -885,6 +1166,7 @@ export async function runAgentReviewLoop(
         ...(inputs.modelId !== undefined ? { modelId: inputs.modelId } : {}),
         ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
         runtime,
+        ...(inputs.abortSignal !== undefined ? { abortSignal: inputs.abortSignal } : {}),
         onProgress: emitProgress,
         ...(request.docMode !== undefined ? { docMode: request.docMode } : {}),
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
@@ -920,12 +1202,25 @@ export async function runAgentReviewLoop(
         idPrefix: `round-${String(round)}-skill-${String(index)}-candidate-`,
       });
       candidateNormalizations.push(...normalized.records);
-      return { skill: outcome.record.skill, candidates: normalized.candidates };
+      return {
+        skill: outcome.record.skill,
+        ...(outcome.record.kind !== undefined ? { lane: outcome.record.kind } : {}),
+        candidates: normalized.candidates,
+      };
     });
+    // 与 normalizedBatches / survivingBatches 同序：归并只保留候选，不携带
+    // 全部 skill 元数据（车道会保留），显示名在这里按批序对齐。
+    const batchDisplayNames = outcomes.map(
+      (outcome) =>
+        displayNameBySkill.get(
+          skillKey(outcome.record.kind ?? "rule", outcome.record.skill),
+        ) ?? outcome.record.skill,
+    );
 
-    // 被呈现层抑制的主候选不占同根因键：skill 候选先合并，抑制候选追加到
-    // 末尾。候选门看到 skill 在前，同根因时 skill 胜出；抑制候选若存活，只
-    // 进全量真源、不进 presentationFindings。
+    // 流程 Skill 优先（ADR-0144）：批次按执行顺序先占键——流程 Skill 在前、
+    // 规则 Skill 在后；同车道内先执行者胜出，主候选重复最后被合并。被呈现层
+    // 抑制的主候选不参与去重，追加到末尾；它们若存活，只进全量真源、不进
+    // presentationFindings。
     const primaryVisible = roundCandidates.filter(
       (candidate) => !suppressedCandidates.has(candidate),
     );
@@ -935,9 +1230,36 @@ export async function runAgentReviewLoop(
     const merged = mergeSkillCandidates({
       primary: primaryVisible,
       batches: normalizedBatches,
+      priority: "skill",
     });
     roundCandidates = [...merged.candidates, ...primarySuppressed];
     roundSkillBatches = merged.survivingBatches;
+    // 来源表（ADR-0133 / ADR-0144）：存活 skill 候选按内容键登记归属。
+    // - 流程 Skill 发现的意见：skillName = 发现者；
+    // - 规则 Skill 发现的意见：ruleSkillName = 规则 Skill，skillName = 第一个
+    //   流程 Skill（没有流程 Skill 时缺席）；
+    // - 通用主检视：不入表，两个字段都缺席。
+    merged.survivingBatches.forEach((batch, index) => {
+      const display = batchDisplayNames[index] ?? batch.skill;
+      const lane = batch.lane ?? "rule";
+      for (const candidate of batch.candidates) {
+        const key = candidateContentKeyOf(candidate);
+        if (key === undefined || skillByMergeKey.has(key)) {
+          continue;
+        }
+        skillByMergeKey.set(
+          key,
+          lane === "flow"
+            ? { skillName: display }
+            : {
+                ...(firstFlowSkillName !== undefined
+                  ? { skillName: firstFlowSkillName }
+                  : {}),
+                ruleSkillName: display,
+              },
+        );
+      }
+    });
     outcomes.forEach((outcome, index) => {
       usageScope.ledger.record({
         scope: usageScope.id,
@@ -1027,50 +1349,80 @@ export async function runAgentReviewLoop(
   }
 
   /**
-   * 阶段压缩的附带解析（ADR-0113）：
-   * - Phase 1：取出合并回复里的 riskClass（只写审计 note，v1 不驱动预算）；
-   * - Phase 3：取出 neededContext；缺失/非法 = null（fail-open，不跳过 Phase 4）。
+   * 阶段附带解析：
+   * - Phase 1（compact）：取合并回复里的 riskClass（只写审计 note）；
+   * - Phase 3：结构化 neededContext；缺失/非法 = fail-open（不启用计划门）。
    */
-  function parseCompactSupport(replyText: string): void {
-    if (!compactStages) {
-      return;
-    }
+  function parsePhaseSupport(replyText: string): string | undefined {
     if (phaseIndex === 0) {
+      if (!compactStages) {
+        return undefined;
+      }
       const parsed = extractJsonObject(replyText);
       if (isRecord(parsed) && typeof parsed.riskClass === "string") {
         phase1RiskClass = parsed.riskClass;
       }
-      return;
+      return undefined;
     }
-    if (phaseIndex === 2) {
-      const parsed = extractJsonObject(replyText);
-      if (!isRecord(parsed) || !Array.isArray(parsed.neededContext)) {
-        phase3NeededContext = null;
-        return;
+    if (phaseIndex !== 2) {
+      return undefined;
+    }
+    const parsed = extractJsonObject(replyText);
+    if (!isRecord(parsed) || !Array.isArray(parsed.neededContext)) {
+      phase3Plan = null;
+      phase3NeededContext = null;
+      return undefined;
+    }
+    const maxItems = runtime.limits.exploration.maxPlanItems;
+    const items: ExplorationPlanItem[] = [];
+    let invalid = 0;
+    for (const entry of parsed.neededContext.slice(0, maxItems)) {
+      const item = parseExplorationPlanItem(entry);
+      if (item === undefined) {
+        invalid += 1;
+      } else {
+        items.push(item);
       }
-      phase3NeededContext = parsed.neededContext.filter(
-        (item): item is string => typeof item === "string" && item.trim().length > 0,
-      );
     }
+    if (items.length === 0 && parsed.neededContext.length > 0) {
+      phase3Plan = null;
+      phase3NeededContext = null;
+      return "探索计划格式无效：neededContext 条目必须是结构化对象；Phase 4 不启用计划门";
+    }
+    phase3Plan = items;
+    phase3NeededContext = items.map((item) =>
+      [item.file, item.symbol, item.direction].filter((part) => part !== undefined).join(":"),
+    );
+    return invalid > 0 ? `探索计划忽略 ${String(invalid)} 条非法条目` : undefined;
   }
 
   function parsePhaseReply(replyText: string): {
     readonly note?: string;
     readonly parseFailure?: PhaseParseFailure;
   } {
-    parseCompactSupport(replyText);
+    const supportNote = parsePhaseSupport(replyText);
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
+      const coverage = parseExplorationCoverage(replyText);
+      if (coverage !== undefined) {
+        explorationCoverageItems = coverage;
+      }
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
       candidateNormalizations.push(...normalized.records);
       if (phase5SweepState === "requested") {
         phase5SweepCandidates = normalized.candidates;
-      } else {
+      } else if (!(coverageRetryRequested && parsed.candidates.length === 0)) {
+        // coverage 补全回复可以只带 explorationCoverage；此时保留首轮候选。
         roundCandidates = normalized.candidates;
       }
+      const coverageOnly =
+        inputs.lite === true &&
+        coverage !== undefined &&
+        parsed.candidates.length === 0 &&
+        parsed.failure === "missing-key";
       return {
-        ...(parsed.note !== undefined ? { note: parsed.note } : {}),
-        ...(parsed.failure !== undefined
+        ...(parsed.note !== undefined && !coverageOnly ? { note: parsed.note } : {}),
+        ...(parsed.failure !== undefined && !coverageOnly
           ? { parseFailure: { expected: "candidates", kind: parsed.failure } }
           : {}),
       };
@@ -1086,7 +1438,65 @@ export async function runAgentReviewLoop(
           : {}),
       };
     }
+    if (phaseIndex === 2) {
+      return supportNote !== undefined ? { note: supportNote } : {};
+    }
     return {};
+  }
+
+  /** Phase 4 收口：计划条目 → executed / skipped（budget > disabled > not-called）。 */
+  function finalizeExplorationPlan(): void {
+    if (phase3Plan === null) {
+      return;
+    }
+    const items: ExplorationPlanItemAudit[] = phase3Plan.map((item, index) => {
+      const executions = planExecutions.get(index) ?? 0;
+      if (executions > 0) {
+        return { ...item, status: "executed" as const, executions };
+      }
+      const skipReason = runtime.limits.retrieval.diffOnly
+        ? ("diff-only" as const)
+        : planDisabledDenied.has(index)
+          ? ("disabled" as const)
+          : planBudgetDenied.has(index)
+            ? ("budget" as const)
+            : ("not-called" as const);
+      return { ...item, status: "skipped" as const, executions: 0, skipReason };
+    });
+    explorationPlanAudit = {
+      source: explorationPlanSource,
+      planned: items.length,
+      executed: items.filter((item) => item.status === "executed").length,
+      unplanned: planDeniedCalls + planUnplannedCalls,
+      mustReserve: items.filter((item) => item.priority === "must").length,
+      mustSkipped: items.filter(
+        (item) => item.priority === "must" && item.status === "skipped",
+      ).length,
+      denied: { plan: planDeniedCalls },
+      items,
+    };
+  }
+
+  /** lite Phase 5 收口：模型自报覆盖 → 计划文件缺失清单。 */
+  function finalizeExplorationCoverage(): void {
+    if (inputs.lite !== true) {
+      return;
+    }
+    const expectedFiles = [
+      ...new Set(
+        (phase3Plan ?? [])
+          .map((item) => item.file)
+          .filter((file): file is string => file !== undefined),
+      ),
+    ];
+    const items = explorationCoverageItems ?? [];
+    const present = new Set(items.map((item) => item.file));
+    explorationCoverageAudit = {
+      source: "model",
+      items,
+      missingFiles: expectedFiles.filter((file) => !present.has(file)),
+      retried: coverageRetryRequested,
+    };
   }
 
   function resetPhaseCounters(): void {
@@ -1168,6 +1578,7 @@ ${raw}`,
       responseFormat: "json_object",
       purpose: "reply-repair",
       usageScope,
+      ...(inputs.abortSignal !== undefined ? { signal: inputs.abortSignal } : {}),
       ...(replyRepairExtras !== undefined ? { wireExtras: replyRepairExtras } : {}),
       ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     });
@@ -1215,6 +1626,18 @@ ${raw}`,
       content,
       // 相位推进时刻（ADR-0015：不再写 0——转录与 view 的消息时间以此为准；
       // timestamp 不进 wire，字节门不受影响）
+      timestamp: Date.now(),
+    };
+  }
+
+  /** lite Phase 5：缺失 explorationCoverage 时同一会话补一次，不重发候选。 */
+  function explorationCoverageRetryMessage(): AgentMessage {
+    return {
+      role: "user",
+      content:
+        "上一次 Phase 5 回复缺少 explorationCoverage。请只补充覆盖结论，不要重复候选：\n" +
+        '{"explorationCoverage":[{"file":"<本片文件>","status":"checked" | "skipped","reason":"<中文原因，skipped 必填>"}]}\n' +
+        "本片每个文件恰好一条。",
       timestamp: Date.now(),
     };
   }
@@ -1279,6 +1702,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 规则 Skill 显示名（ADR-0133）：**传入路径的最后一层目录名**。
+ * zip 形态没有目录层，取压缩包文件名（含 `.zip`），与「路径最后一段」同口径。
+ */
+function skillDisplayNameOf(skill: { readonly source: { readonly path: string } }): string {
+  const segments = skill.source.path
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  return segments.at(-1) ?? "";
+}
+
+/** 存活 skill 候选的内容键（定位三字段在场才可入来源表）。 */
+function candidateContentKeyOf(candidate: unknown): string | undefined {
+  if (!isRecord(candidate)) {
+    return undefined;
+  }
+  const { file, line, title } = candidate;
+  if (typeof file !== "string" || typeof line !== "number" || typeof title !== "string") {
+    return undefined;
+  }
+  return findingContentKey({ file, line, title });
+}
+
 /** 两个候选对象之间值有差异的顶层键（修复留痕用；不记录值本身） */
 function changedFields(before: unknown, after: Record<string, unknown>): readonly string[] {
   const source = isRecord(before) ? before : {};
@@ -1324,4 +1771,248 @@ function appendReason(reasons: string[], reason: string): void {
   if (!reasons.includes(reason)) {
     reasons.push(reason);
   }
+}
+
+const EXPLORATION_DIRECTIONS: ReadonlySet<string> = new Set([
+  "file",
+  "definition",
+  "references",
+  "callers",
+  "callees",
+  "search",
+]);
+
+/** 单条 neededContext 的结构校验；非法条目返回 undefined（由调用方计数）。 */
+function parseExplorationPlanItem(value: unknown): ExplorationPlanItem | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const direction = typeof value.direction === "string" ? value.direction : "";
+  if (!EXPLORATION_DIRECTIONS.has(direction)) {
+    return undefined;
+  }
+  const priority = value.priority;
+  if (priority !== "must" && priority !== "should") {
+    return undefined;
+  }
+  const reason = typeof value.reason === "string" ? value.reason.trim() : "";
+  if (reason === "") {
+    return undefined;
+  }
+  const file = typeof value.file === "string" && value.file.trim() !== "" ? value.file.trim() : undefined;
+  const symbol =
+    typeof value.symbol === "string" && value.symbol.trim() !== "" ? value.symbol.trim() : undefined;
+  if (file === undefined && symbol === undefined) {
+    return undefined;
+  }
+  if (direction === "file" && file === undefined) {
+    return undefined;
+  }
+  if (
+    (direction === "definition" ||
+      direction === "references" ||
+      direction === "callers" ||
+      direction === "callees") &&
+    symbol === undefined
+  ) {
+    return undefined;
+  }
+  const hop = value.hop === 2 ? 2 : 1;
+  return {
+    ...(file !== undefined ? { file } : {}),
+    ...(symbol !== undefined ? { symbol } : {}),
+    direction: direction as ExplorationDirection,
+    hop,
+    reason,
+    priority,
+  };
+}
+
+function readToolArguments(argumentsJson: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(argumentsJson) as unknown;
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** lite Phase 5 的 explorationCoverage：缺失返回 undefined；空数组算已给出。 */
+function parseExplorationCoverage(
+  replyText: string,
+): readonly ExplorationCoverageItem[] | undefined {
+  const parsed = extractJsonObject(replyText);
+  if (!isRecord(parsed) || !Array.isArray(parsed.explorationCoverage)) {
+    return undefined;
+  }
+  const items: ExplorationCoverageItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of parsed.explorationCoverage) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const file = typeof entry.file === "string" ? entry.file.trim() : "";
+    const status = entry.status;
+    if (file === "" || seen.has(file) || (status !== "checked" && status !== "skipped")) {
+      continue;
+    }
+    const reason = typeof entry.reason === "string" ? entry.reason.trim() : undefined;
+    seen.add(file);
+    items.push({
+      file,
+      status,
+      ...(reason !== undefined && reason !== "" ? { reason } : {}),
+    });
+  }
+  return items;
+}
+
+/** 工具调用是否命中某条计划；Phase 4 计划门与执行统计共用。 */
+function matchExplorationPlanItem(
+  call: { readonly name: string; readonly argumentsJson: string },
+  plan: readonly ExplorationPlanItem[],
+): number | undefined {
+  const args = readToolArguments(call.argumentsJson);
+  const path = typeof args.path === "string" ? args.path : "";
+  const symbol = typeof args.symbol === "string" ? args.symbol : "";
+  const query = typeof args.query === "string" ? args.query : "";
+  for (const [index, item] of plan.entries()) {
+    if (item.direction === "file") {
+      if (call.name === "review.get_file" && item.file === path) {
+        return index;
+      }
+      continue;
+    }
+    if (item.direction === "definition") {
+      if (call.name === "review.get_symbol" && item.symbol === symbol) {
+        return index;
+      }
+      continue;
+    }
+    if (item.direction === "references") {
+      if (call.name === "review.find_references" && item.symbol === symbol) {
+        return index;
+      }
+      continue;
+    }
+    if (item.direction === "callers" || item.direction === "callees") {
+      if (call.name === "review.get_call_chain") {
+        if (item.symbol === symbol) {
+          return index;
+        }
+        if (item.symbol === undefined && item.file !== undefined && args.file === item.file) {
+          return index;
+        }
+      }
+      continue;
+    }
+    if (item.direction === "search" && call.name === "review.search_code") {
+      if (item.symbol !== undefined && query.includes(item.symbol)) {
+        return index;
+      }
+      if (item.file !== undefined && query.includes(item.file)) {
+        return index;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 工具调用 → 预算分类（方案 §8.2）：
+ * - get_file：片内文件进文件级保底 / 上限，片外文件进 externalFileCap；
+ * - get_call_chain：调用链，深度缺省 1（工具 schema 无 hops 参数）；
+ * - 其余（get_diff / symbol / references / search）走共享池。
+ */
+function toBudgetCall(
+  call: { readonly name: string; readonly argumentsJson: string },
+  phase: number,
+  budget: ToolBudget,
+): ToolBudgetCall {
+  if (call.name === "review.get_file") {
+    let file: string | undefined;
+    try {
+      const args = JSON.parse(call.argumentsJson) as { path?: unknown };
+      file = typeof args.path === "string" && args.path.length > 0 ? args.path : undefined;
+    } catch {
+      file = undefined;
+    }
+    if (file === undefined) {
+      return { name: call.name, kind: "shared", phase };
+    }
+    return {
+      name: call.name,
+      kind: budget.isShardFile(file) ? "shardFile" : "externalFile",
+      file,
+      phase,
+    };
+  }
+  if (call.name === "review.get_call_chain") {
+    let hopDepth: 1 | 2 = 1;
+    try {
+      const args = JSON.parse(call.argumentsJson) as { hops?: unknown };
+      if (args.hops === 2) {
+        hopDepth = 2;
+      }
+    } catch {
+      // 入参非法由工具层报错；预算按 1-hop 记
+    }
+    return { name: call.name, kind: "callChain", phase, hopDepth };
+  }
+  return { name: call.name, kind: "shared", phase };
+}
+
+/** 拒绝时回给模型的动态剩余（仅在拒绝路径出现，成功调用不追加）。 */
+function budgetDeniedText(
+  reason: ToolBudgetDenyReason,
+  audit: ReturnType<ToolBudget["snapshot"]>,
+): string {
+  const unread =
+    audit.unreadFiles.length > 0
+      ? ` Unread files: ${audit.unreadFiles.slice(0, 8).join(", ")}${
+          audit.unreadFiles.length > 8 ? " …" : ""
+        }.`
+      : "";
+  return (
+    `Tool budget denied (${reason}): ` +
+    `total ${String(audit.executed)}/${String(audit.total)}, ` +
+    `sharedPool ${String(audit.sharedUsed)}/${String(audit.sharedPool)}, ` +
+    `phase6 ${String(audit.phase6Used)}/${String(audit.phase6Pool)}.` +
+    `${unread} Proceed with the evidence you already have.`
+  );
+}
+
+/**
+ * 外部取消 → `agent.abort()`（ADR-0148）。返回解绑函数；signal 已取消时
+ * 立即 abort。监听器只覆盖本次 prompt，不跨回合泄漏。
+ */
+function bindAgentAbort(signal: AbortSignal | undefined, agent: Agent): () => void {
+  if (signal === undefined) {
+    return () => undefined;
+  }
+  const onAbort = (): void => {
+    agent.abort();
+  };
+  if (signal.aborted) {
+    onAbort();
+    return () => undefined;
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    signal.removeEventListener("abort", onAbort);
+  };
+}
+
+/** signal 已取消？（拆成函数调用，避免 TS 对属性重复比较的窄化误判） */
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** 取消原因转人话（ADR-0149）：带上 deadline / group timeout 的原始原因。 */
+function abortMessage(signal: AbortSignal | undefined): string {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error && reason.message.length > 0) {
+    return `review run aborted: ${reason.message}`;
+  }
+  return "review run aborted";
 }

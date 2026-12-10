@@ -1,4 +1,3 @@
-import { DEFAULT_TASKS_ROOT_LABEL } from "../shared/tasks-dir.js";
 import type { ReviewCliArgs } from "./args.js";
 
 /**
@@ -24,10 +23,10 @@ export interface ReviewArgsEcho {
   readonly mrPath: string;
   /** 本次任务 id（产物落 `<tasksRoot>/<taskId>/`，ADR-0033） */
   readonly taskId: string;
-  /** tasks 根目录解析后的绝对路径（`--tasks-dir` 或 `~/.PiAgent/tasks`） */
+  /** tasks 根目录解析后的绝对路径（`--tasks-dir` / 配置 tasksDir / 缺省根） */
   readonly tasksRoot: string;
-  /** `--tasks-dir` 是否显式传入 */
-  readonly tasksDirFromFlag: boolean;
+  /** tasks 根的来源：旗标最高，其次 PiAgent.jsonc，最后缺省根（ADR-0137） */
+  readonly tasksDirSource: "flag" | "config" | "default";
   /** 生效配置文件路径（显式 `--config` 或用户级缺省） */
   readonly configPath: string;
   /** 生效评审模型 id（恒为配置 `model.default`，已按 stripModelPrefix 剥前缀） */
@@ -72,7 +71,12 @@ export function formatReviewArgs(args: ReviewCliArgs, echo: ReviewArgsEcho): str
       ? "(未传)"
       : `${echo.ignoredModel.raw !== undefined ? echo.ignoredModel.raw : "（未带值）"}（已废弃，已忽略）`;
   const configSuffix = echo.configFromFlag ? "" : "（缺省用户级路径）";
-  const tasksDirSuffix = echo.tasksDirFromFlag ? "" : `（缺省：${DEFAULT_TASKS_ROOT_LABEL}）`;
+  const tasksDirSuffix =
+    echo.tasksDirSource === "flag"
+      ? ""
+      : echo.tasksDirSource === "config"
+        ? "（PiAgent.jsonc tasksDir）"
+        : "（缺省）";
   const progressSuffix = echo.progressOn ? "（缺省打印）" : "";
   return [
     "review-pi: 本次 review 传入参数",

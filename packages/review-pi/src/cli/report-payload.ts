@@ -1,6 +1,8 @@
 import type { Finding } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import { findingMergeKey } from "../run/findings-merge.js";
+import { normalizeRuleId } from "../finding/rule-id.js";
 import {
   agentReviewTipFromUnknown,
   normalizeReportFilePath,
@@ -42,13 +44,19 @@ export const LEVEL_BY_SEVERITY: Readonly<Record<Finding["severity"], AgentReview
   P3: "Suggestion",
 };
 
-/** 规则会话候选 id 前缀（单源在 `knowledge/skill-pass-brief.ts` 的模板） */
+/** 规则 / 流程会话候选 id 前缀（单源在 `knowledge/skill-pass-brief.ts` 的模板） */
 const RULE_REVIEWER_ID_PREFIX = "RULE-CHECK@";
+const FLOW_REVIEWER_ID_PREFIX = "FLOW-CHECK@";
 
 export interface ShardReportInput {
   readonly findings: readonly Finding[];
   /** 键 = finding id（CLI 按 `--repo` 抽的源码行；缺席 = 该条 code 无材料，跳过报文） */
   readonly codeByFinding: Readonly<Record<string, string>>;
+  /**
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属。命中时按归属给该条
+   * 报文带 `skillName` / `ruleSkillName`；主会话产出的意见不命中。
+   */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }
 
 /**
@@ -93,8 +101,12 @@ export interface SemanticTipEntry {
   readonly suggestion: string;
   readonly category: string;
   readonly subcategory: string;
-  /** 判据来源：规则会话（rule-reviewer）还是主会话（common-reviewer） */
-  readonly source: "rule-reviewer" | "common-reviewer";
+  /**
+   * 判据来源：规则会话（rule-reviewer）、流程 Skill（flow-reviewer）还是
+   * 主会话（common-reviewer）。MCP 另用 `skillName` / `ruleSkillName` 表达
+   * 具体来源（ADR-0144）。
+   */
+  readonly source: "rule-reviewer" | "flow-reviewer" | "common-reviewer";
   /** 规则会话产出才带（finding.rule），否则空串 */
   readonly ruleId: string;
 }
@@ -128,14 +140,27 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
     const review = tips.review.trim() !== "" ? tips.review : finding.description;
     const suggestion = tips.suggestion;
 
-    const isRuleSession = finding.id.startsWith(RULE_REVIEWER_ID_PREFIX);
+    // 来源以归并处打标的表为准（ADR-0133 / ADR-0144）：不解析模型抄写的候选
+    // id 判断归属；表命中时按 `ruleSkillName` 区分规则/流程来源。
+    const attribution = input.skillByMergeKey?.get(findingMergeKey(finding));
+    const source: SemanticTipEntry["source"] =
+      attribution !== undefined
+        ? attribution.ruleSkillName !== undefined
+          ? "rule-reviewer"
+          : "flow-reviewer"
+        : finding.id.startsWith(FLOW_REVIEWER_ID_PREFIX)
+          ? "flow-reviewer"
+          : finding.id.startsWith(RULE_REVIEWER_ID_PREFIX)
+            ? "rule-reviewer"
+            : "common-reviewer";
+    const isRuleSession = source === "rule-reviewer";
     semanticByKey.set(findingMergeKey(finding), {
       review,
       suggestion,
       category,
       subcategory,
-      source: isRuleSession ? "rule-reviewer" : "common-reviewer",
-      ruleId: isRuleSession && finding.rule.trim() !== "" ? finding.rule : "",
+      source,
+      ruleId: isRuleSession ? normalizeRuleId(finding.rule) : "",
     });
 
     // ---- mrReviewResult 报文的附加结构要求（不影响 tips 登记） ----
@@ -154,7 +179,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       skippedTips.push(`${filePath}:${String(finding.line)} (${finding.id}): 读不到源码行（code 不允许编造）`);
       continue;
     }
-    const ruleId = isRuleSession && finding.rule.trim() !== "" ? finding.rule : null;
+    const ruleId = isRuleSession ? normalizeRuleId(finding.rule) || null : null;
     const composed = {
       code,
       review,
@@ -163,6 +188,12 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       subcategory,
       level: LEVEL_BY_SEVERITY[finding.severity],
       ruleId,
+      ...(attribution?.skillName !== undefined
+        ? { skillName: attribution.skillName }
+        : {}),
+      ...(attribution?.ruleSkillName !== undefined
+        ? { ruleSkillName: attribution.ruleSkillName }
+        : {}),
       lineNum: String(finding.line),
     };
     // 终检（防实现 bug）：按构造应恒过；不过 = bug，跳过并原样留痕

@@ -14,12 +14,12 @@ import { parseCliArgs, USAGE_TEXT } from "./args.js";
 test("空 argv 与未知子命令 → 用法错误（不抛异常）", () => {
   expect(parseCliArgs([])).toEqual({
     ok: false,
-    message: "missing command (expected `review`, `smoke`, `config`, `export`, `repo-review`, `repo-spike` or `version`)",
+    message: "missing command (expected `review`, `smoke`, `config`, `export`, `clean`, `repo-review`, `repo-spike` or `version`)",
   });
   expect(parseCliArgs(["deploy"])).toEqual({
     ok: false,
     message:
-      'unknown command "deploy" (expected `review`, `smoke`, `config`, `export`, `repo-review`, `repo-spike` or `version`)',
+      'unknown command "deploy" (expected `review`, `smoke`, `config`, `export`, `clean`, `repo-review`, `repo-spike` or `version`)',
   });
 });
 
@@ -239,7 +239,7 @@ test("--out 已移除：给专用迁移提示（不是裸 unknown flag）", () =
   ).toEqual({
     ok: false,
     message:
-      "--out 已移除（ADR-0033）：产物改落 ~/.PiAgent/tasks/<taskId>/，改用 --taskId <id>（--tasks-dir <dir> 只覆盖 tasks 根目录）",
+      "--out 已移除（ADR-0033）：产物改落 <tasks 根>/<taskId>/（缺省 /opt/review-pi/tasks 或 ~/.PiAgent/tasks），改用 --taskId <id>（--tasks-dir <dir> 只覆盖 tasks 根目录）",
   });
 });
 
@@ -388,7 +388,7 @@ test("--rule-skill 可重复（目录形态）；与 --rule-skill-zip 共存且�
   ]);
 });
 
-test("--skill 与 --rule-skill 同义（目录形态）：各自可重复，合并时 --rule-skill 在前（ADR-0018 顺序纪律）", () => {
+test("--skill 与 --rule-skill 分车道（ADR-0144）：各自保持 CLI 顺序、互不合并", () => {
   const parsed = parseCliArgs([
     "review",
     "--repo",
@@ -1215,4 +1215,113 @@ test("多条正则必须重复旗标：裸 token 仍然报 unknown flag（不做
     return;
   }
   expect(parsed.message).toContain('unknown flag "^pkg/"');
+});
+
+// ---------------------------------------------------------------------------
+// clean（ADR-0138）
+// ---------------------------------------------------------------------------
+
+test("clean：批量模式解析（默认 dry-run；older-than / keep-latest / roots / 布尔旗标）", () => {
+  expect(
+    parseCliArgs([
+      "clean",
+      "--older-than",
+      "30d",
+      "--keep-latest",
+      "3",
+      "--root",
+      "/a",
+      "--root",
+      "/b",
+      "--all-known",
+      "--only-logs",
+      "--json",
+      "--quiet",
+    ]),
+  ).toEqual({
+    ok: true,
+    command: "clean",
+    args: {
+      apply: false,
+      olderThanMs: 30 * 86_400_000,
+      keepLatest: 3,
+      roots: ["/a", "/b"],
+      allKnown: true,
+      onlyLogs: true,
+      json: true,
+      quiet: true,
+    },
+  });
+});
+
+test("clean：--apply 与各时长单位", () => {
+  const parsed = parseCliArgs(["clean", "--apply", "--older-than", "12H"]);
+  expect(parsed.ok && parsed.command === "clean").toBe(true);
+  if (!parsed.ok || parsed.command !== "clean") {
+    return;
+  }
+  expect(parsed.args.apply).toBe(true);
+  expect(parsed.args.olderThanMs).toBe(12 * 3_600_000);
+});
+
+test("clean：--task 定向模式（可重复、去重、校验 taskId）", () => {
+  const parsed = parseCliArgs([
+    "clean",
+    "--apply",
+    "--task",
+    "a",
+    "--task",
+    "b",
+    "--task",
+    "a",
+  ]);
+  expect(parsed.ok && parsed.command === "clean").toBe(true);
+  if (!parsed.ok || parsed.command !== "clean") {
+    return;
+  }
+  expect(parsed.args.tasks).toEqual(["a", "b"]);
+  expect(parsed.args.apply).toBe(true);
+
+  expect(parseCliArgs(["clean", "--task", "a/b"])).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("must not contain path separators"),
+  });
+});
+
+test("clean：边界必备、模式互斥、--apply/--dry-run 互斥", () => {
+  expect(parseCliArgs(["clean", "--apply"])).toEqual({
+    ok: false,
+    message: "clean requires one of --task <id>, --older-than <duration>, or --keep-latest <n>",
+  });
+  expect(
+    parseCliArgs(["clean", "--apply", "--task", "a", "--older-than", "1d"]),
+  ).toMatchObject({ ok: false, message: expect.stringContaining("choose one cleanup mode") });
+  expect(
+    parseCliArgs(["clean", "--apply", "--dry-run", "--older-than", "1d"]),
+  ).toMatchObject({ ok: false, message: expect.stringContaining("conflicting flags") });
+});
+
+test("clean：非法时长 / keep-latest / root / 重复布尔旗标", () => {
+  expect(parseCliArgs(["clean", "--older-than", "30"])).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("expected <n><s|m|h|d|w>"),
+  });
+  expect(parseCliArgs(["clean", "--older-than", "30d", "--keep-latest", "-1"])).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("non-negative integer"),
+  });
+  expect(parseCliArgs(["clean", "--older-than", "1d", "--root", " "])).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("non-empty directory path"),
+  });
+  expect(parseCliArgs(["clean", "--older-than", "1d", "--apply", "--apply"])).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("duplicate flag --apply"),
+  });
+});
+
+test("usage 文案包含 clean", () => {
+  expect(USAGE_TEXT).toContain(
+    "review-pi clean (--task <id>... | --older-than <duration> [--keep-latest <n>])",
+  );
 });

@@ -7,6 +7,7 @@ import type { Finding } from "../contracts/finding.js";
 import type { TaskCallResult } from "../contracts/mcp-task.js";
 import type { FullRepoLifecycle } from "../mcp/full-repo-lifecycle.js";
 import type { MrReviewResultArgs } from "../mcp/task-tools.js";
+import { findingMergeKey } from "../run/findings-merge.js";
 import { reportFullRepoBatch } from "./full-repo-report.js";
 
 const dirs: string[] = [];
@@ -86,8 +87,8 @@ test("按文件上报：有意见带 8 字段 tip，无意见文件补空包", a
   const tip = lifecycle.calls[0]?.reviewTips[0];
   expect(tip).toEqual({
     code: "export const b = 2;",
-    review: "[缺陷类型] 未判空。\n\n影响评估：请求路径 NPE。",
-    suggestion: "[重构思路] 判空。\n\n代码示例：\n```if (a == null) return;```",
+    review: "#### [问题描述]\n\n未判空。\n\n#### [影响评估]\n\n请求路径 NPE。",
+    suggestion: "#### [重构思路]\n\n判空。\n\n#### [修改示例]\n\n```\nif (a == null) return;\n```",
     category: "可靠性",
     subcategory: "空指针安全",
     level: "Major",
@@ -96,6 +97,34 @@ test("按文件上报：有意见带 8 字段 tip，无意见文件补空包", a
   });
   expect(lifecycle.calls[1]?.reviewTips).toEqual([]);
   expect(logs.join("\n")).toContain("已上报 2 文件 / 1 条意见（补空 1）");
+});
+
+test("ADR-0144：来源表命中的全仓规则意见带 ruleSkillName", async () => {
+  const repoPath = tempRepo();
+  const lifecycle = fakeLifecycle();
+  const target = finding();
+
+  await reportFullRepoBatch({
+    taskId: "repo-1",
+    repoPath,
+    batch: {
+      index: 1,
+      key: "src",
+      files: ["src/a.ts"],
+      findings: [target],
+      skillByMergeKey: new Map([
+        [findingMergeKey(target), { ruleSkillName: "java-review" }],
+      ]),
+    },
+    lifecycle,
+    log: () => undefined,
+  });
+
+  expect(lifecycle.calls[0]?.reviewTips[0]).toMatchObject({
+    lineNum: "2",
+    ruleSkillName: "java-review",
+  });
+  expect(lifecycle.calls[0]?.reviewTips[0]).not.toHaveProperty("skillName");
 });
 
 test("零意见组：每个文件各报一次空 tips（不合并成一条）", async () => {

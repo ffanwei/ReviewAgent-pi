@@ -1,9 +1,10 @@
 import type { Finding, FindingTips } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
 import { findingMergeKey } from "../run/findings-merge.js";
+import { normalizeRuleId } from "../finding/rule-id.js";
 import { isSeverityBelow, severityRankOf } from "../shared/severity-filter.js";
 import { isConfidenceBelow } from "../shared/tips-filter.js";
-import { formatTipReview, formatTipSuggestion } from "./tip-format.js";
+import { formatTipBlocksPair } from "./tip-format.js";
 import type { ReviewTipsDocumentLike, ReviewTipLike } from "./presentation-projection.js";
 import { LEVEL_BY_SEVERITY, type SemanticTipEntry } from "./report-payload.js";
 
@@ -305,21 +306,26 @@ function confidenceBucketDropped(bucket: string, minConfidence: number): boolean
 /**
  * `Finding.tips` → 语义登记（ADR-0090 兜底）：片级未登记时直接取候选产出。
  * `source` / `ruleId` 按 id 前缀推导（分片合并重编号后不可推导——与旧
- * 「业务关闭」口径一致，回落 common-reviewer / 空串）。
+ * 「业务关闭」口径一致，回落 common-reviewer / 空串）；ADR-0144 起
+ * `FLOW-CHECK@` 回落 flow-reviewer。
  */
 function tipsEntryOf(finding: Finding): SemanticTipEntry | undefined {
   const tips: FindingTips | undefined = finding.tips;
   if (tips === undefined || tips.review.trim() === "") {
     return undefined;
   }
-  const isRuleSession = finding.id.startsWith("RULE-CHECK@");
+  const source: SemanticTipEntry["source"] = finding.id.startsWith("FLOW-CHECK@")
+    ? "flow-reviewer"
+    : finding.id.startsWith("RULE-CHECK@")
+      ? "rule-reviewer"
+      : "common-reviewer";
   return {
     review: tips.review,
     suggestion: tips.suggestion,
     category: isReviewCategory(finding.category) ? finding.category : "可维护",
     subcategory: tips.subcategory.trim() !== "" ? tips.subcategory : "未细分",
-    source: isRuleSession ? "rule-reviewer" : "common-reviewer",
-    ruleId: isRuleSession && finding.rule.trim() !== "" ? finding.rule : "",
+    source,
+    ruleId: source === "rule-reviewer" ? normalizeRuleId(finding.rule) : "",
   };
 }
 
@@ -368,11 +374,12 @@ function toUnifiedTip(
   entry: SemanticTipEntry,
   code: string,
 ): ReviewTipLike {
+  const formatted = formatTipBlocksPair(entry.review, entry.suggestion);
   return {
     id: finding.id,
     code,
-    review: formatTipReview(entry.review),
-    suggestion: formatTipSuggestion(entry.suggestion),
+    review: formatted.review,
+    suggestion: formatted.suggestion,
     category: entry.category,
     subcategory: entry.subcategory,
     severity: TIP_SEVERITY_BY_CODE[finding.severity],

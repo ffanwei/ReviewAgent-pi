@@ -226,3 +226,71 @@ test("入参不被原地修改", () => {
   expect(primary).toHaveLength(1);
   expect(batches[0]?.candidates).toHaveLength(1);
 });
+
+// ADR-0143：规则 Skill 优先（priority: "skill"）——同根因冲突时 skill 胜出。
+test("skill 优先：与 skill 同根因的主候选被合并，skill 候选保留", () => {
+  const out = mergeSkillCandidates({
+    primary: [candidate()],
+    batches: [{ skill: "a", candidates: [candidate({ id: "S001" })] }],
+    priority: "skill",
+  });
+  expect(out.candidates.map((entry) => (entry as { id: string }).id)).toEqual(["S001"]);
+  expect(out.mergedCounts).toEqual([0]);
+  expect(out.mergedPrimaryCount).toBe(1);
+});
+
+test("skill 优先：多个 skill 重复时第一个批次（CLI 顺序）胜出", () => {
+  const out = mergeSkillCandidates({
+    primary: [],
+    batches: [
+      { skill: "a", candidates: [candidate({ id: "S001" })] },
+      { skill: "b", candidates: [candidate({ id: "S002" })] },
+      { skill: "c", candidates: [candidate({ id: "S003", line: 60 })] },
+    ],
+    priority: "skill",
+  });
+  expect(out.candidates.map((entry) => (entry as { id: string }).id)).toEqual(["S001", "S003"]);
+  expect(out.mergedCounts).toEqual([0, 1, 0]);
+  expect(out.mergedPrimaryCount).toBe(0);
+});
+
+test("skill 优先：不与 skill 重复的主候选原样保留（候选流顺序不变，主候选在前）", () => {
+  const out = mergeSkillCandidates({
+    primary: [candidate({ id: "F001", line: 60 })],
+    batches: [{ skill: "a", candidates: [candidate({ id: "S001" })] }],
+    priority: "skill",
+  });
+  expect(out.candidates.map((entry) => (entry as { id: string }).id)).toEqual(["F001", "S001"]);
+  expect(out.mergedCounts).toEqual([0]);
+  expect(out.mergedPrimaryCount).toBe(0);
+});
+
+test("skill 优先：同根因主候选被合并、无关主候选保留且仍在 skill 之前", () => {
+  const out = mergeSkillCandidates({
+    primary: [candidate(), candidate({ id: "F002", line: 60 })],
+    batches: [{ skill: "a", candidates: [candidate({ id: "S001" })] }],
+    priority: "skill",
+  });
+  expect(out.candidates.map((entry) => (entry as { id: string }).id)).toEqual(["F002", "S001"]);
+  expect(out.mergedCounts).toEqual([0]);
+  expect(out.mergedPrimaryCount).toBe(1);
+});
+
+test("skill 优先：无 skill 批次时主候选原样返回", () => {
+  const primary = [candidate(), candidate({ id: "F002", line: 50 })];
+  const out = mergeSkillCandidates({ primary, batches: [], priority: "skill" });
+  expect(out.candidates).toEqual(primary);
+  expect(out.mergedCounts).toEqual([]);
+  expect(out.mergedPrimaryCount).toBe(0);
+});
+
+test("skill 优先：schema 非法候选仍不参与去重（主候选不被误合并）", () => {
+  const out = mergeSkillCandidates({
+    primary: [candidate({ line: 0 })],
+    batches: [{ skill: "a", candidates: [candidate({ id: "S001", line: 0 })] }],
+    priority: "skill",
+  });
+  expect(out.candidates).toHaveLength(2);
+  expect(out.mergedCounts).toEqual([0]);
+  expect(out.mergedPrimaryCount).toBe(0);
+});

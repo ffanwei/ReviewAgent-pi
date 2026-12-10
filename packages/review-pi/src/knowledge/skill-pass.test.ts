@@ -8,7 +8,7 @@ import { reviewToolSchemas } from "../tools/registry.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
 import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import type { RuleSkill } from "./rule-skill.js";
-import { runSkillPass, SKILL_PRIORITY_SUFFIX } from "./skill-pass.js";
+import { runSkillPass, settleWithinGrace, SKILL_PRIORITY_SUFFIX } from "./skill-pass.js";
 
 // 单个 skill 检视会话（ADR-0014 决策 3/4/6/11）：
 // - 独立 Agent，种子 = 主会话 Phase 5 末 messages 快照；
@@ -126,8 +126,8 @@ test("独立会话：复用 system prompt、种子历史原样、可见工具面
   expect(text).toContain(`<skill name="sample-rule" location="${PACK_ROOT}\\SKILL.md">`);
   expect(text).toContain(`References are relative to ${PACK_ROOT}.`);
   expect(text).toContain(SKILL.content);
-  expect(text).toContain('"rule" 字段填该意见违反的本 skill rules/ 里具体规则的 frontmatter id');
-  expect(text).toContain('只有无法对应到单条规则时才用 "sample-rule"');
+  expect(text).toContain('1) skill 的 rules/ 文件里该规则若有 `#### 规则ID：<数字>`');
+  expect(text).toContain('3) 只有无法对应到单条规则时才用 "sample-rule"');
   // 工具面 = 空语料下的可见检视工具 + bash
   expect((body.tools ?? []).map((tool) => tool.function?.name)).toEqual([
     "review_get_diff",
@@ -335,4 +335,14 @@ test("候选文本里的 pack 根被净化成 <rule-skill>（含正斜杠写法�
     .map((block) => block.text ?? "")
     .join("");
   expect(replyText).toContain(PACK_ROOT.replaceAll("\\", "\\\\"));
+});
+
+test("settleWithinGrace：永不 settle 的会话在宽限后返回，rejection 不泄漏（ADR-0150）", async () => {
+  const startedAt = Date.now();
+  await settleWithinGrace(new Promise<never>(() => undefined), 20);
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+  await expect(
+    settleWithinGrace(Promise.reject(new Error("late failure")), 100),
+  ).resolves.toBeUndefined();
 });

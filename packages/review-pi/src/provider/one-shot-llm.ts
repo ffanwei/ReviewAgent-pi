@@ -79,6 +79,11 @@ export interface OneShotLlmInput {
   /** 传输层注入（测试确定性）；缺省 globalThis.fetch */
   readonly fetch?: FetchFunction;
   /**
+   * 外部取消信号（ADR-0149）：与单次 `timeoutMs` 合并；触发后本次调用
+   * 不重试、直接失败。缺省 = 只受 timeout 约束。
+   */
+  readonly signal?: AbortSignal;
+  /**
    * 空 content / 截断回包的一次预算感知重试（F-17，缺省开启）：
    * 推理模型可能把 completion 预算花在隐藏推理上，content 为空或
    * `finish_reason=length`；此时用双倍 maxTokens 再发一次，仍失败则返回第二次结果。
@@ -93,6 +98,7 @@ export type OneShotPurpose =
   | "summary"
   | "candidate-repair"
   | "reply-repair"
+  | "tips-format-repair"
   | "coverage-repair"
   | "finding-verification"
   | "history-verdict";
@@ -201,6 +207,7 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
   // F-17：空 content / 截断回包只重发一次，预算翻倍（调用方仍按 ok/reason 处理）
   if (
     result.ok &&
+    !isSignalAborted(input.signal) &&
     input.retryOnTruncation !== false &&
     (result.text.trim() === "" || result.finishReason === "length")
   ) {
@@ -227,6 +234,11 @@ export async function completeOneShot(input: OneShotLlmInput): Promise<OneShotLl
 /** 供应商明确拒绝 response_format 的状态；其余 4xx 不降级，避免掩盖坏请求 */
 function isUnsupportedFormatStatus(status: number | undefined): boolean {
   return status === 400 || status === 422;
+}
+
+/** 外部取消（ADR-0149）：不重试、不降级，直接把调用收口为失败 */
+function abortedFailure(): RetryFailure {
+  return { retryable: false, kind: "timeout", reason: "request aborted" };
 }
 
 /**
@@ -374,7 +386,16 @@ async function attemptOneShot(
   policy: RetryPolicy,
   timeline: TimelineRecorder | null,
 ): Promise<RetryAttempt<OneShotCompletion>> {
+  const externalSignal = input.signal;
+  if (isSignalAborted(externalSignal)) {
+    return { ok: false, failure: abortedFailure() };
+  }
   const fetch = input.fetch ?? globalThis.fetch;
+  const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
+  const signal =
+    externalSignal !== undefined
+      ? AbortSignal.any([externalSignal, timeoutSignal])
+      : timeoutSignal;
   // extras 先展开：标准字段写在后面，任何同名键都以标准字段为准。
   const body = JSON.stringify({
     ...(input.wireExtras ?? {}),
@@ -401,10 +422,13 @@ async function attemptOneShot(
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${input.apiKey}` },
       body,
-      signal: AbortSignal.timeout(input.timeoutMs),
+      signal,
     });
   } catch (error) {
-    const failure = classifyThrownFailure(error, "request failed");
+    const failure =
+      isSignalAborted(externalSignal)
+        ? abortedFailure()
+        : classifyThrownFailure(error, "request failed");
     timeline?.endAttempt(probe, { error: describeThrownError(error) });
     return { ok: false, failure };
   }
@@ -430,12 +454,15 @@ async function attemptOneShot(
   try {
     bodyText = await response.text();
   } catch (error) {
-    const failure: RetryFailure = {
-      retryable: true,
-      kind: "transport",
-      reason: `response body read failed: ${errorMessage(error)}`,
-      cause: error,
-    };
+    const failure: RetryFailure =
+      isSignalAborted(externalSignal)
+        ? abortedFailure()
+        : {
+            retryable: true,
+            kind: "transport",
+            reason: `response body read failed: ${errorMessage(error)}`,
+            cause: error,
+          };
     timeline?.endAttempt(probe, {
       headersAt,
       status: response.status,
@@ -681,3 +708,8 @@ function sumUsage(
 
 /** 失败归因的类型别名（调用方需要时可直接 import） */
 export type OneShotFailure = RetryFailure;
+
+/** signal 已取消？（拆成函数调用，避免 TS 对属性重复比较的窄化误判） */
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}

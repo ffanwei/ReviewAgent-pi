@@ -252,5 +252,50 @@ describe("planShards：按文件块贪心装箱（绝不切 hunk）", () => {
     expect(() => planShards(block("a.ts"), { ...LIMITS, maxShards: 0 })).toThrow(
       /maxShards 必须是正整数/,
     );
+    expect(() =>
+      planShards(block("a.ts"), { ...LIMITS, maxFilesPerShard: 0 }),
+    ).toThrow(/maxFilesPerShard 必须是正整数/);
+  });
+
+  test("按文件数装箱：50 文件 → 10 片，每片 5 个文件", () => {
+    const files = Array.from({ length: 50 }, (_, index) =>
+      block(`src/F${String(index + 1).padStart(2, "0")}.java`),
+    );
+    const input = files.join("\n");
+    const plan = planShards(input, {
+      ...LIMITS,
+      maxShardChars: 1_000_000,
+      maxFilesPerShard: 5,
+    });
+    expect(plan.shards).toHaveLength(10);
+    expect(plan.shards.every((shard) => shard.files.length === 5)).toBe(true);
+    expect(plan.shards.map((shard) => shard.files).flat()).toHaveLength(50);
+    expect(plan.shards.map((shard) => shard.diff).join("\n")).toBe(input);
+  });
+
+  test("同一文件的多个块归到同一片，不因文件数上限被拆开", () => {
+    const a1 = block("src/A.java");
+    const b = block("src/B.java");
+    const a2 = block("src/A.java");
+    const input = [a1, b, a2].join("\n");
+    const plan = planShards(input, {
+      ...LIMITS,
+      maxShardChars: 1_000_000,
+      maxFilesPerShard: 1,
+    });
+    expect(plan.shards).toHaveLength(2);
+    expect(plan.shards[0]?.files).toEqual(["src/A.java"]);
+    expect(plan.shards[0]?.diff).toBe([a1, a2].join("\n"));
+    expect(plan.shards[1]?.files).toEqual(["src/B.java"]);
+  });
+
+  test("文件数上限优先于字符预算：6 文件 → 2 片（5+1）", () => {
+    const files = Array.from({ length: 6 }, (_, index) => block(`src/F${String(index)}.java`));
+    const plan = planShards(files.join("\n"), {
+      ...LIMITS,
+      maxShardChars: 1_000_000,
+      maxFilesPerShard: 5,
+    });
+    expect(plan.shards.map((shard) => shard.files.length)).toEqual([5, 1]);
   });
 });

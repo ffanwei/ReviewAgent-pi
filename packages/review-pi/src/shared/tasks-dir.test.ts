@@ -1,30 +1,128 @@
 import { describe, expect, test } from "vitest";
 
-import { checkTaskId, resolveTasksRoot, taskDirPath, TASK_ID_MAX_CHARS } from "./tasks-dir.js";
+import {
+  checkTaskId,
+  PREFERRED_TASKS_ROOT,
+  resolveTasksRoot,
+  taskDirPath,
+  TASK_ID_MAX_CHARS,
+} from "./tasks-dir.js";
 
-describe("resolveTasksRoot：缺省 `<home>/.PiAgent/tasks`", () => {
-  test("Windows 读 USERPROFILE、POSIX 读 HOME", () => {
+describe("resolveTasksRoot：缺省根（ADR-0137）", () => {
+  test("Windows 读 USERPROFILE、POSIX 读 HOME（/opt 不可用时）", () => {
     expect(
-      resolveTasksRoot({ env: { USERPROFILE: "C:\\Users\\Li" }, platform: "win32" }),
+      resolveTasksRoot({
+        env: { USERPROFILE: "C:\\Users\\Li" },
+        platform: "win32",
+      }),
     ).toBe("C:\\Users\\Li\\.PiAgent\\tasks");
-    expect(resolveTasksRoot({ env: { HOME: "/home/li" }, platform: "linux" })).toBe(
-      "/home/li/.PiAgent/tasks",
-    );
+    expect(
+      resolveTasksRoot({
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: false,
+      }),
+    ).toBe("/home/li/.PiAgent/tasks");
   });
 
-  test("--tasks-dir 相对路径按 cwd 解析，且不碰 home", () => {
+  test("POSIX 上 /opt 可用 → /opt/review-pi/tasks；Windows 恒回 home", () => {
     expect(
-      resolveTasksRoot({ tasksDir: "sandbox/tasks", cwd: "C:\\work", env: {}, platform: "win32" }),
+      resolveTasksRoot({
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: true,
+      }),
+    ).toBe(PREFERRED_TASKS_ROOT);
+    // Windows 不探测 /opt；注入值也不能越过平台门槛
+    expect(
+      resolveTasksRoot({
+        env: { USERPROFILE: "C:\\Users\\Li" },
+        platform: "win32",
+        preferredRootAvailable: true,
+      }),
+    ).toBe("C:\\Users\\Li\\.PiAgent\\tasks");
+  });
+
+  test("--tasks-dir 相对路径按 cwd 解析，且不碰 home / /opt", () => {
+    expect(
+      resolveTasksRoot({
+        tasksDir: "sandbox/tasks",
+        cwd: "C:\\work",
+        env: {},
+        platform: "win32",
+        preferredRootAvailable: true,
+      }),
     ).toBe("C:\\work\\sandbox\\tasks");
     expect(
-      resolveTasksRoot({ tasksDir: "/tmp/tasks", cwd: "/work", env: {}, platform: "linux" }),
+      resolveTasksRoot({
+        tasksDir: "/tmp/tasks",
+        cwd: "/work",
+        env: {},
+        platform: "linux",
+        preferredRootAvailable: true,
+      }),
     ).toBe("/tmp/tasks");
   });
 
-  test("home 为空 = fail fast（提示 --tasks-dir，不猜路径）", () => {
-    expect(() => resolveTasksRoot({ env: {}, platform: "linux" })).toThrow(/--tasks-dir/);
+  test("配置 tasksDir：低于旗标、高于 /opt 与 home；相对路径按 cwd 解析", () => {
+    expect(
+      resolveTasksRoot({
+        configTasksDir: "/srv/review/tasks",
+        cwd: "/work",
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: true,
+      }),
+    ).toBe("/srv/review/tasks");
+    expect(
+      resolveTasksRoot({
+        tasksDir: "/tmp/flag",
+        configTasksDir: "/srv/review/tasks",
+        cwd: "/work",
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: true,
+      }),
+    ).toBe("/tmp/flag");
+    expect(
+      resolveTasksRoot({
+        configTasksDir: "relative/tasks",
+        cwd: "/work",
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: true,
+      }),
+    ).toBe("/work/relative/tasks");
+  });
+
+  test("配置 tasksDir 为 null / 空白 = 不参与（回落缺省根）", () => {
+    expect(
+      resolveTasksRoot({
+        configTasksDir: null,
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: true,
+      }),
+    ).toBe(PREFERRED_TASKS_ROOT);
+    expect(
+      resolveTasksRoot({
+        configTasksDir: "   ",
+        env: { HOME: "/home/li" },
+        platform: "linux",
+        preferredRootAvailable: false,
+      }),
+    ).toBe("/home/li/.PiAgent/tasks");
+  });
+
+  test("home 为空且 /opt 不可用 = fail fast（提示 --tasks-dir，不猜路径）", () => {
     expect(() =>
-      resolveTasksRoot({ env: { USERPROFILE: "  " }, platform: "win32" }),
+      resolveTasksRoot({ env: {}, platform: "linux", preferredRootAvailable: false }),
+    ).toThrow(/--tasks-dir/);
+    expect(() =>
+      resolveTasksRoot({
+        env: { USERPROFILE: "  " },
+        platform: "win32",
+      }),
     ).toThrow(/--tasks-dir/);
   });
 });

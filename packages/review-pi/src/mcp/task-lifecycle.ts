@@ -36,10 +36,12 @@ export function resolveTaskToolSettleMs(
   return Number.isSafeInteger(parsed) ? parsed : TASK_TOOL_SETTLE_MS;
 }
 
-/** facade 只依赖 reporter 的四个业务方法（结构子集） */
+/** facade 只依赖 reporter 的业务方法（结构子集） */
 export interface TaskTransport {
   startTask(args: TaskIdArgs): Promise<TaskCallResult>;
   endTask(args: TaskIdArgs): Promise<TaskCallResult>;
+  /** 跳过检视的终态上报（ADR-0132）：替代 `endTask` */
+  mrReviewSkip(args: TaskIdArgs): Promise<TaskCallResult>;
   saveReviewSummary(args: SaveReviewSummaryArgs): Promise<TaskCallResult>;
   reportFileResult(args: MrReviewResultArgs): Promise<TaskCallResult>;
 }
@@ -62,7 +64,16 @@ export interface TaskLifecycle {
     args: Omit<SaveReviewSummaryArgs, "taskId">,
     options?: { readonly settleBefore?: boolean },
   ): Promise<SettledTaskResult>;
-  /** 第二段沉降（仅当发过总结）→ `endTask`（仅当 start 成功）；幂等 */
+  /**
+   * 标记本次 run 是「跳过检视」（diff 超界 / 无可检视文件）：`finish()` 改用
+   * `mrReviewSkip` 替代 `endTask`（ADR-0132）。纯状态、无 I/O；须在 `finish()`
+   * 之前调用。
+   */
+  markSkipped(): void;
+  /**
+   * 第二段沉降（仅当发过总结）→ 终态调用：正常检视 `endTask`，跳过检视
+   * `mrReviewSkip`（仅当 start 成功）；幂等。
+   */
   finish(): Promise<SettledTaskResult>;
 }
 
@@ -82,6 +93,7 @@ export function createTaskLifecycle(
   const { task, taskId, settleMs, now, sleep, log } = options;
   let started = false;
   let summaryCalled = false;
+  let skipped = false;
   let finished: SettledTaskResult | undefined;
 
   const settle = async (boundary: string): Promise<number> => {
@@ -120,6 +132,9 @@ export function createTaskLifecycle(
         ? { ok: true, waitedMs }
         : { ok: false, reason: outcome.reason, waitedMs };
     },
+    markSkipped() {
+      skipped = true;
+    },
     async finish() {
       if (finished !== undefined) {
         return finished;
@@ -128,10 +143,13 @@ export function createTaskLifecycle(
         finished = { ok: true, waitedMs: 0 };
         return finished;
       }
+      const terminalTool = skipped ? "mrReviewSkip" : "endTask";
       const waitedMs = summaryCalled
-        ? await settle("saveReviewSummary → endTask")
+        ? await settle(`saveReviewSummary → ${terminalTool}`)
         : 0;
-      const outcome = await task.endTask({ taskId });
+      const outcome = skipped
+        ? await task.mrReviewSkip({ taskId })
+        : await task.endTask({ taskId });
       finished = outcome.ok
         ? { ok: true, waitedMs }
         : { ok: false, reason: outcome.reason, waitedMs };

@@ -9,10 +9,14 @@
  * `report.ts`（发送）使用；`loop/` / `run/` / `contracts/` 不感知它。
  */
 
-/** 四个业务 tool 名（服务端契约；ADR-0045 决策 1） */
+/**
+ * 业务 tool 名（服务端契约；ADR-0045 决策 1）。`mrReviewSkip` 是跳过检视
+ * （diff 超界 / 无可检视文件）的终态 tool，替代 `endTask`（ADR-0132）。
+ */
 export const MCP_TASK_TOOL_NAMES = {
   startTask: "startTask",
   endTask: "endTask",
+  mrReviewSkip: "mrReviewSkip",
   saveReviewSummary: "saveReviewSummary",
   mrReviewResult: "mrReviewResult",
 } as const;
@@ -60,9 +64,9 @@ export interface SaveReviewSummaryArgs {
 export interface AgentReviewTip {
   /** 定位到问题代码行的源码；限制单行、不允许换行符 */
   readonly code: string;
-  /** 审查意见描述（Markdown）：必须含 `[缺陷类型]` + 具体描述 + 影响评估 */
+  /** 审查意见描述（Markdown）：`#### [问题描述]` + `#### [影响评估]` */
   readonly review: string;
-  /** 改进建议（Markdown）：必须含 `[重构思路]` + 代码示例 */
+  /** 改进建议（Markdown）：`#### [重构思路]` + `#### [修改示例]` */
   readonly suggestion: string;
   /** 问题类别（服务端枚举） */
   readonly category: AgentReviewCategory;
@@ -72,6 +76,17 @@ export interface AgentReviewTip {
   readonly level: AgentReviewLevel;
   /** 规则 id；未匹配到场景规则 = null */
   readonly ruleId: string | null;
+  /**
+   * 产出该条意见的流程 Skill 名（ADR-0144）：流程 Skill 发现时 = 发现者；
+   * 规则 Skill 发现时 = 本次第一个流程 Skill；通用主检视 / 无流程 Skill 时省略。
+   * 取传入路径的最后一层目录名。
+   */
+  readonly skillName?: string;
+  /**
+   * 产出该条意见的规则 Skill 名（ADR-0144）：规则 Skill 发现时取值（传入路径
+   * 最后一层目录名 / zip 文件名）；流程 Skill 或主会话产出时省略。
+   */
+  readonly ruleSkillName?: string;
   /** 问题代码行号（单行号，字符串形态） */
   readonly lineNum: string;
 }
@@ -231,6 +246,15 @@ export function agentReviewTipFromUnknown(input: unknown): TipParseOutcome {
   if (lineNum === undefined) {
     return { problem: "lineNum must be a single positive integer" };
   }
+  // 可选：skill 归属（ADR-0133 / ADR-0144）。空串 / 缺席 = 省略；非字符串或含换行 = 非法。
+  const skillName = optionalSingleLine(record.skillName);
+  if (skillName.problem !== undefined) {
+    return { problem: `skillName ${skillName.problem}` };
+  }
+  const ruleSkillName = optionalSingleLine(record.ruleSkillName);
+  if (ruleSkillName.problem !== undefined) {
+    return { problem: `ruleSkillName ${ruleSkillName.problem}` };
+  }
   return {
     tip: {
       code,
@@ -240,9 +264,30 @@ export function agentReviewTipFromUnknown(input: unknown): TipParseOutcome {
       subcategory,
       level: level as AgentReviewLevel,
       ruleId,
+      ...(skillName.value !== undefined ? { skillName: skillName.value } : {}),
+      ...(ruleSkillName.value !== undefined
+        ? { ruleSkillName: ruleSkillName.value }
+        : {}),
       lineNum,
     },
   };
+}
+
+/** 可选单行字符串：缺席 / null / 空串 ⇒ 无值；非字符串或含换行 ⇒ problem。 */
+function optionalSingleLine(
+  raw: unknown,
+): { readonly value?: string; readonly problem?: string } {
+  if (raw === null || raw === undefined) {
+    return {};
+  }
+  if (typeof raw !== "string") {
+    return { problem: "must be a string" };
+  }
+  if (/[\r\n]/.test(raw)) {
+    return { problem: "must be a single line (no newlines)" };
+  }
+  const trimmed = raw.trim();
+  return trimmed === "" ? {} : { value: trimmed };
 }
 
 function nonEmptyString(value: unknown): string | undefined {

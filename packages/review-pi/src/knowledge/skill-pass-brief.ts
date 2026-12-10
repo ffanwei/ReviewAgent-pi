@@ -16,9 +16,14 @@ import type { RuleSkill } from "./rule-skill.js";
  *    不持有相位下标）。
  */
 
-/** 候选 id 形态（跨轮稳定：不含 round；同 file/line 同 skill 恒同 id） */
-export function skillCandidateIdTemplate(skillName: string): string {
-  return `RULE-CHECK@${skillName}@<file>:<line>`;
+/** 规则 Skill 候选 id 形态（跨轮稳定：不含 round；同 file/line 同 skill 恒同 id） */
+export function skillCandidateIdTemplate(
+  skillName: string,
+  lane: "flow" | "rule" = "rule",
+): string {
+  return lane === "flow"
+    ? `FLOW-CHECK@${skillName}@<file>:<line>`
+    : `RULE-CHECK@${skillName}@<file>:<line>`;
 }
 
 /** skill 会话的平台注入缝（缺省当前进程；测试用） */
@@ -32,24 +37,41 @@ function invocationContract(
   name: string,
   runtime: SkillPassRuntimeInfo,
   docMode: boolean,
+  lane: "flow" | "rule",
 ): string {
-  const opening = docMode
-    ? "上面的会话是主检视会话到 Phase 5 为止的内容。以它为上下文，按本 skill 的规则检查本次变更文件（代码与文档）。你可以调用检视工具，也可以用 `bash` 工具运行本 skill 的辅助命令（PATH 上的任意可执行文件；工作目录是本 skill 的根目录；检视被检对象请用 review.* 工具）。"
-    : "上面的会话是主检视会话到 Phase 5 为止的内容。以它为上下文，再按本 skill 的规则检查变更代码。你可以调用检视工具，也可以用 `bash` 工具运行本 skill 的辅助命令（PATH 上的任意可执行文件；工作目录是本 skill 的根目录）。";
+  const isFlow = lane === "flow";
+  const opening = isFlow
+    ? docMode
+      ? "上面的会话是主检视会话到 Phase 5 为止的内容。以它为上下文，按本 skill 的检视流程检查本次变更文件（代码与文档）。你可以调用检视工具，也可以用 `bash` 工具运行本 skill 的辅助命令（PATH 上的任意可执行文件；工作目录是本 skill 的根目录；检视被检对象请用 review.* 工具）。"
+      : "上面的会话是主检视会话到 Phase 5 为止的内容。以它为上下文，按本 skill 的检视流程检查变更代码。你可以调用检视工具，也可以用 `bash` 工具运行本 skill 的辅助命令（PATH 上的任意可执行文件；工作目录是本 skill 的根目录）。"
+    : docMode
+      ? "上面的会话是主检视会话到 Phase 5 为止的内容。以它为上下文，按本 skill 的规则检查本次变更文件（代码与文档）。你可以调用检视工具，也可以用 `bash` 工具运行本 skill 的辅助命令（PATH 上的任意可执行文件；工作目录是本 skill 的根目录；检视被检对象请用 review.* 工具）。"
+      : "上面的会话是主检视会话到 Phase 5 为止的内容。以它为上下文，再按本 skill 的规则检查变更代码。你可以调用检视工具，也可以用 `bash` 工具运行本 skill 的辅助命令（PATH 上的任意可执行文件；工作目录是本 skill 的根目录）。";
   const evidence = docMode
     ? "- 证据必填：代码用符号 + 行号 + 摘录；文档用引文 + 目标文件:行 + review.get_file 的结果。没有证据的候选会被丢弃。"
     : "- 证据必填（符号 + 行号 + 摘录）；没有证据的候选会被丢弃。";
-  const precedence = [
-    "- 本会话按用户规则 Skill 检视；SKILL.md 对规则、证据、严重级与报告范围有最终解释权，不受通用“少提建议类”口径限制。",
-    ...(docMode
-      ? ["- 若本 skill 的 SKILL.md 对证据、示例或严重级有更具体规定，以其为准。"]
-      : []),
-  ];
-  const closing = docMode
-    ? '- 若检查后没有规则违例或文档问题存活，回复 {"candidates": []}。'
-    : '- 若检查后没有规则违例存活，回复 {"candidates": []}。';
+  const precedence = isFlow
+    ? [
+        "- 本会话按用户流程 Skill 检视；SKILL.md 对检视方法、规则、证据、严重级与报告范围有最终解释权，不受通用“少提建议类”口径限制。",
+        ...(docMode
+          ? ["- 若本 skill 的 SKILL.md 对证据、示例或严重级有更具体规定，以其为准。"]
+          : []),
+      ]
+    : [
+        "- 本会话按用户规则 Skill 检视；SKILL.md 对规则、证据、严重级与报告范围有最终解释权，不受通用“少提建议类”口径限制。",
+        ...(docMode
+          ? ["- 若本 skill 的 SKILL.md 对证据、示例或严重级有更具体规定，以其为准。"]
+          : []),
+      ];
+  const closing = isFlow
+    ? docMode
+      ? '- 若检查后没有流程要求或文档问题存活，回复 {"candidates": []}。'
+      : '- 若检查后没有流程要求的问题存活，回复 {"candidates": []}。'
+    : docMode
+      ? '- 若检查后没有规则违例或文档问题存活，回复 {"candidates": []}。'
+      : '- 若检查后没有规则违例存活，回复 {"candidates": []}。';
   return [
-    "## 规则 Skill 检视遍（本会话）",
+    isFlow ? "## 流程 Skill 检视遍（本会话）" : "## 规则 Skill 检视遍（本会话）",
     opening,
     `- ${formatHostPlatformNote(runtime.platform, runtime.arch)}`,
     "",
@@ -58,9 +80,9 @@ function invocationContract(
     "- 输出格式以本节契约为准；SKILL.md 只覆盖规则、证据与严重级，不得改变 JSON 外壳。",
     "- 即使没有候选，也必须输出 {\"candidates\": []}；不要使用 findings / issues / violations 等其它键，也不要在 JSON 前后添加解释或总结。",
     "- 多条候选必须是多个独立对象；每个对象只出现一次 id，用 },{ 分隔，不要把后一条候选的字段追加到前一个对象里。",
-    `- 每条候选的 id 形如 \`${skillCandidateIdTemplate(name)}\`（不含轮次号）。`,
+    `- 每条候选的 id 形如 \`${skillCandidateIdTemplate(name, lane)}\`（不含轮次号）。`,
     "- 本 skill 包内的文件（SKILL.md 引用的 rules/、references/、scripts/ 等）用 review.get_file 读取：直接写包内相对路径即可（仓库里找不到时回退到包根）；也可写成 skill://<包内相对路径> 强制读包。被检视仓库的文件仍用普通相对路径。",
-    `- "rule" 字段填该意见违反的本 skill rules/ 里具体规则的 frontmatter id（如 "GEN-SQL-001"）；只有无法对应到单条规则时才用 "${name}"。`,
+    `- "rule" 字段按以下优先级填：1) skill 的 rules/ 文件里该规则若有 \`#### 规则ID：<数字>\`，只填其中的数字（如 "1852"）；2) 否则填该规则 frontmatter 的 id（如 "GEN-SQL-001"）；3) 只有无法对应到单条规则时才用 "${name}"。`,
     "- 自然语言字段（title / description / tips 各字段）一律中文；代码标识符与专有名词保留英文。",
     evidence,
     ...precedence,
@@ -91,7 +113,7 @@ export function buildSkillPassInvocation(
   };
   return formatSkillInvocation(
     raw,
-    invocationContract(skill.name, runtime, options.docMode === true),
+    invocationContract(skill.name, runtime, options.docMode === true, skill.lane ?? "rule"),
   );
 }
 
@@ -139,22 +161,32 @@ export function buildSkillCandidatesBrief(
   if (nonEmpty.length === 0) {
     return undefined;
   }
-  const lines: string[] = [
-    "## 规则 Skill 候选",
-    "Phase 5 之后独立运行的规则 Skill 检视遍产出了以下候选。请把它们与你自己的候选一起核验，采用同一标准。",
-    "",
-  ];
+  const hasFlow = nonEmpty.some((batch) => batch.lane === "flow");
+  const lines: string[] = hasFlow
+    ? [
+        "## Skill 候选",
+        "Phase 5 之后独立运行的 Skill 检视遍产出了以下候选。请把它们与你自己的候选一起核验，采用同一标准。",
+        "",
+      ]
+    : [
+        "## 规则 Skill 候选",
+        "Phase 5 之后独立运行的规则 Skill 检视遍产出了以下候选。请把它们与你自己的候选一起核验，采用同一标准。",
+        "",
+      ];
   for (const batch of nonEmpty) {
-    lines.push(`<skill name="${batch.skill}">`);
+    const tag = batch.lane === "flow" ? "flow-skill" : "skill";
+    lines.push(`<${tag} name="${batch.skill}">`);
     for (const candidate of batch.candidates) {
       lines.push(serializeCandidate(candidate));
     }
-    lines.push("</skill>");
+    lines.push(`</${tag}>`);
   }
   lines.push(
     "",
     "上面每条候选 id 都必须出现在你的 verdicts 数组里。只复述候选自身主张的证据不算核验。",
-    "这些候选来自用户规则 Skill，按 Skill 的规则与严重级核验；不要以“只是建议/风格/文档/测试”为由驳回。",
+    hasFlow
+      ? "这些候选来自用户提供的 Skill（流程 / 规则），按 Skill 的规则与严重级核验；不要以“只是建议/风格/文档/测试”为由驳回。"
+      : "这些候选来自用户规则 Skill，按 Skill 的规则与严重级核验；不要以“只是建议/风格/文档/测试”为由驳回。",
   );
   return lines.join("\n");
 }

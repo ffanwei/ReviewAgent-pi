@@ -40,6 +40,11 @@ export interface ExportSessionsInput {
   readonly taskId?: string;
   /** tasks 根覆盖（只在 cwd 没有索引时生效；有索引以索引里的绝对根为准） */
   readonly tasksDir?: string;
+  /**
+   * 配置 `tasksDir`（ADR-0137）：只在没有索引、也没有 `--tasks-dir` 时生效。
+   * 由调用方 best-effort 读取并传入——本模块不加载配置，保持纯文件系统可测。
+   */
+  readonly configTasksDir?: string | null;
   /** 复制目标目录（相对 cwd）；缺席 = 只返回源路径 */
   readonly destPath?: string;
   /** 表示切换（ADR-0072）：true = 返回 pi 原生转录；缺席 = OpenCode 兼容版 */
@@ -163,13 +168,15 @@ async function sessionsFromTask(
   input: ExportSessionsInput,
   taskId: string,
 ): Promise<SessionPaths> {
-  // 任务根的判定顺序（已与使用方确认）：cwd 索引里的 tasksDir → --tasks-dir → 缺省根
+  // 任务根的判定顺序（与使用方确认，ADR-0137 追加配置层）：
+  // cwd 索引里的 tasksDir → --tasks-dir → 配置 tasksDir → 缺省根
   const index = await tryReadSessionIndex(input.cwd);
   const tasksRoot =
     index?.tasksDir ??
     resolveTasksRoot({
       cwd: input.cwd,
       ...(input.tasksDir !== undefined ? { tasksDir: input.tasksDir } : {}),
+      configTasksDir: input.configTasksDir ?? null,
     });
   const runsRoot = taskDirPath(tasksRoot, taskId);
   return sessionsFromRunRecord(runsRoot);

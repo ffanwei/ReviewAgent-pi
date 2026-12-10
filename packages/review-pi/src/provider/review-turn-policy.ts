@@ -15,18 +15,51 @@ import type { StreamReplayPolicy } from "./pi-client.js";
 export interface ReviewTurnStreamOptions {
   readonly maxRetries: number;
   readonly maxRetryDelayMs: number;
-  readonly timeoutMs: number;
+  readonly timeoutMs: number | (() => number);
+  readonly idleTimeoutMs: number | (() => number);
   readonly replay: StreamReplayPolicy;
+}
+
+export interface ReviewTurnPhaseOptions {
+  /** 当前阶段（1-based；P4 = 4）。运行时在每次请求发出时求值。 */
+  readonly phase?: () => number;
+  /** Skill 会话等固定走 slow 档的调用点。 */
+  readonly slow?: boolean;
 }
 
 export function reviewTurnStreamOptions(
   runtime: ReviewRuntime,
+  phaseOptions?: ReviewTurnPhaseOptions,
 ): ReviewTurnStreamOptions {
   const policy = retryPolicyFor(runtime.limits.retry, "reviewTurn");
+  const phaseTimeouts = runtime.phaseTimeouts;
+  const usePhaseTimeouts =
+    phaseTimeouts !== undefined &&
+    (phaseOptions?.slow === true || phaseOptions?.phase !== undefined);
+
+  const fastTurnMs = phaseTimeouts?.fastTurnMs ?? runtime.limits.timeouts.reviewTurnMs;
+  const fastIdleMs =
+    phaseTimeouts?.fastIdleMs ?? runtime.limits.timeouts.reviewTurnIdleMs;
+
+  const resolveSlot = (): { turn: number; idle: number } => {
+    if (phaseTimeouts === undefined) {
+      return { turn: fastTurnMs, idle: fastIdleMs };
+    }
+    if (phaseOptions?.slow === true) {
+      return { turn: phaseTimeouts.slowTurnMs, idle: phaseTimeouts.slowIdleMs };
+    }
+    const phase = phaseOptions?.phase?.();
+    if (phase !== undefined && phase >= phaseTimeouts.slowFromPhase) {
+      return { turn: phaseTimeouts.slowTurnMs, idle: phaseTimeouts.slowIdleMs };
+    }
+    return { turn: fastTurnMs, idle: fastIdleMs };
+  };
+
   return {
     maxRetries: Math.max(0, policy.maxAttempts - 1),
     maxRetryDelayMs: policy.maxRetryAfterMs,
-    timeoutMs: runtime.limits.timeouts.reviewTurnMs,
+    timeoutMs: usePhaseTimeouts ? () => resolveSlot().turn : fastTurnMs,
+    idleTimeoutMs: usePhaseTimeouts ? () => resolveSlot().idle : fastIdleMs,
     replay: {
       attempts: runtime.limits.retry.streamAttempts,
       budgetMs: runtime.limits.retry.streamReplayBudgetMs,

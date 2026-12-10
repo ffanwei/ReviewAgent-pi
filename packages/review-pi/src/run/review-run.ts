@@ -21,6 +21,9 @@ import type {
   RunResult,
   ShardAuditRecord,
   ShardTruncationRecord,
+  SkillAttribution,
+  TimeBudgetAudit,
+  TipsFormatAudit,
 } from "../contracts/run.js";
 import {
   buildRunRecord,
@@ -29,17 +32,20 @@ import {
   type ShardRecord,
 } from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
+import { attachSkillAttribution } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
+import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
 import { LOCKED_EFFORT_LABEL, REVIEW_MODEL_ID } from "../provider/pi-client.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedger } from "../observability/usage-ledger.js";
-import type { ConfigSnapshot, SplitLimits } from "../shared/config.js";
+import type { ConfigSnapshot, Limits, SplitLimits } from "../shared/config.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { guardMrBoundary, type MrBoundaryDecision } from "./mr-boundary-guard.js";
+import { measureDiffChangeMetrics, type DiffChangeMetrics } from "../diff/metrics.js";
 import { diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
 import {
   detectRepoSnapshotSide,
@@ -48,6 +54,11 @@ import {
 import { findingContentKey } from "../finding/finding-key.js";
 import { mergeShardFindings } from "./findings-merge.js";
 import { mergeCoverageLedgers } from "./coverage-ledger.js";
+import {
+  buildCoverageLedger,
+  closeCoverage,
+  truncatedRangesFromShardRecords,
+} from "./coverage-ledger.js";
 import { mergeCoverageRepairAudits } from "./coverage-repair.js";
 import {
   buildRunContext,
@@ -57,6 +68,7 @@ import {
 } from "./pass-runner.js";
 import {
   planShards,
+  TooManyShardsError,
   type Shard,
   type ShardPlan,
 } from "./shard-planner.js";
@@ -131,12 +143,27 @@ export interface ReviewRunInput {
   readonly persistRecord?: boolean;
   /** 起始时间戳（测试确定性钩子；缺省当前时间） */
   readonly startedAt?: Date;
+  /** 时钟注入（R-31 时间预算测试；缺省 `Date.now`） */
+  readonly now?: () => number;
+  /**
+   * 外部取消信号（ADR-0148 / ADR-0149）：触发后所有在飞 Agent 回合
+   * （主会话 + Skill 会话）与 one-shot 调用都会停下。
+   * 缺省 = 不取消（CLI / MR 行为不变）。
+   */
+  readonly abortSignal?: AbortSignal;
+  /**
+   * 测试 / 嵌入形状：MR deadline abort 后等待在飞 run 落定的宽限（毫秒）。
+   * CLI 不传，缺省 5,000；repo 组不套用。
+   */
+  readonly deadlineAbortGraceMs?: number;
   /** 规则 Skill 显式 zip 路径（--rule-skill-zip；单数兼容入口） */
   readonly ruleSkillZip?: string;
   /** 规则 Skill 显式 zip 列表（--rule-skill-zip 可重复；顺序 = 执行顺序） */
   readonly ruleSkillZips?: readonly string[];
-  /** 规则 Skill 显式**已解压目录**列表（--rule-skill / --skill；排在全部 zip 之后） */
+  /** 规则 Skill 显式**已解压目录**列表（--rule-skill；排在全部 zip 之后） */
   readonly ruleSkillDirs?: readonly string[];
+  /** 流程 Skill 显式已解压目录列表（--skill，ADR-0144；排在全部规则 Skill 之前） */
+  readonly skillDirs?: readonly string[];
   /** 规则 Skill 严格模式（--strict-rule-skill）：装载失败抛错而非降级 */
   readonly strictRuleSkill?: boolean;
   /**
@@ -188,6 +215,11 @@ export type ReviewShardFindingsHook = (
   label: { readonly index: number; readonly total: number },
   findings: readonly Finding[],
   files: readonly string[],
+  /**
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属（skillName /
+   * ruleSkillName）。上报方据此给意见带对应字段；无 skill 时为空 Map。
+   */
+  skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
 ) => Promise<void>;
 
 export interface ReviewRunResult {
@@ -211,6 +243,12 @@ export interface ReviewRunResult {
    * 无抑制时缺席。
    */
   readonly presentationFindings?: readonly Finding[];
+  /**
+   * Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属（skillName /
+   * ruleSkillName）。键与 `findingMergeKey` 同源，跨分片重编号稳定；无 skill
+   * 时为空 Map。
+   */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   /**
    * 收尾摘要用的观测值（**不进审计 / RunRecord 字节**）：
    * Context Ledger 命中次数（重复读取返回 "Already loaded" 引用的次数，
@@ -245,6 +283,10 @@ export interface ReviewRunResult {
    * 与审计尾键 `coverage` 同源（同一投影，不另算）。
    */
   readonly coverage?: CoverageLedger;
+  /**
+   * 分片时间预算留痕（R-31）：只有发生停派 / 中止时出现；与审计尾键同源。
+   */
+  readonly timeBudget?: TimeBudgetAudit;
   /**
    * 仓库快照侧别判定（旁路观测，**不进审计 / RunRecord / stdout 字节**）：
    * `head` = `--repo` 停在 diff 改后侧；`base` = 改前侧（`get_file` 会返回
@@ -291,7 +333,7 @@ interface ReviewOutcome {
   readonly findings: readonly Finding[];
 }
 
-/** 预期内的跳过结果（ADR-0075 / ADR-0078）：数据，不是异常 */
+/** 预期内的跳过结果（ADR-0075 / ADR-0078 / 大 diff 方案 §4）：数据，不是异常 */
 export type ReviewSkip =
   | {
       readonly reason: "diff-too-large";
@@ -304,7 +346,49 @@ export type ReviewSkip =
       readonly message: string;
       readonly droppedFiles: number;
       readonly droppedChars: number;
+    }
+  | {
+      readonly reason: "too-many-files";
+      readonly message: string;
+      readonly maxFiles: number;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "too-many-changed-lines";
+      readonly message: string;
+      readonly maxChangedLines: number;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "too-many-shards";
+      readonly message: string;
+      readonly shards: number;
+      readonly maxShards: number;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "all-files-deleted";
+      readonly message: string;
+      readonly metrics: DiffChangeMetrics | null;
+    }
+  | {
+      readonly reason: "budget-exhausted";
+      readonly message: string;
+      readonly files: readonly string[];
+      readonly shards: readonly number[];
+      readonly totalShards: number;
     };
+
+/** 分片全部因时间预算未完成：入口转成 `mrReviewSkip`（数据，不是异常）。 */
+export class TimeBudgetExhaustedError extends Error {
+  readonly skip: ReviewSkip;
+
+  constructor(skip: Extract<ReviewSkip, { reason: "budget-exhausted" }>) {
+    super(skip.message);
+    this.name = "TimeBudgetExhaustedError";
+    this.skip = skip;
+  }
+}
 
 /** 一次入口调用的结果：完成检视，或预期内跳过 */
 export type ReviewRunOutcome =
@@ -321,6 +405,9 @@ interface PreparedReview {
   readonly diff: string;
   readonly boundary: MrBoundaryDecision;
   readonly mrFilter?: MrFilterRecord;
+  /** lite 阶段档（整份 MR 判定一次，所有分片共用） */
+  readonly lite: boolean;
+  readonly liteTrigger?: string;
   readonly shards: readonly Shard[] | null;
   readonly shardTotal: number;
 }
@@ -369,10 +456,77 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     };
   }
   const diff = filtered.diff;
+  // 大 diff 跳过门（方案 §4）：纯删除 → 文件数 → 变更行数 → 片数。
+  // 指标用过滤后的 diff；整文件删除计入 files、不计入 dispatchFiles。
+  const changeMetrics = measureDiffChangeMetrics(diff);
+  if (changeMetrics !== null) {
+    if (changeMetrics.dispatchFiles === 0) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "all-files-deleted",
+          message:
+            `全部 ${String(changeMetrics.files)} 个变更文件均为整文件删除，` +
+            `没有可检视内容（整次跳过，不派发）。`,
+          metrics: changeMetrics,
+        },
+      };
+    }
+    const { maxFiles, maxChangedLines } = runtime.limits.mrSkip;
+    if (maxFiles !== null && changeMetrics.files > maxFiles) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "too-many-files",
+          message:
+            `过滤后有 ${String(changeMetrics.files)} 个变更文件，` +
+            `超过上限 ${String(maxFiles)}（整次跳过，不派发）。`,
+          maxFiles,
+          metrics: changeMetrics,
+        },
+      };
+    }
+    if (
+      maxChangedLines !== null &&
+      changeMetrics.changedLines !== null &&
+      changeMetrics.changedLines > maxChangedLines
+    ) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "too-many-changed-lines",
+          message:
+            `变更行数 ${String(changeMetrics.changedLines)} 超过上限 ` +
+            `${String(maxChangedLines)}（整次跳过，不派发）。`,
+          maxChangedLines,
+          metrics: changeMetrics,
+        },
+      };
+    }
+  }
+  // lite 判定（方案 §6）：整份 MR 一次；所有分片共用同一阶段档。
+  const liteDecision = decideLite(runtime.limits.lite, changeMetrics);
   // F-02：分片优先于体积门。`split.enabled=true` 且 diff 需要分片时，
-  // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 由 planShards 显式抛错
+  // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 按整次跳过处理
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
-  const shards = planReviewShards(diff, runtime.limits.split);
+  let shards: readonly Shard[] | null;
+  try {
+    shards = planReviewShards(diff, runtime.limits.split, changeMetrics, liteDecision.lite);
+  } catch (error) {
+    if (error instanceof TooManyShardsError) {
+      return {
+        kind: "skipped",
+        skip: {
+          reason: "too-many-shards",
+          message: error.message,
+          shards: error.shards,
+          maxShards: error.maxShards,
+          metrics: changeMetrics,
+        },
+      };
+    }
+    throw error;
+  }
   if (shards === null) {
     const maxChars = runtime.limits.boundary.maxDiffChars;
     const tooLarge = diffTooLargeError(diff, maxChars);
@@ -401,9 +555,135 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     diff,
     boundary,
     ...(mrFilter !== undefined ? { mrFilter } : {}),
+    lite: liteDecision.lite,
+    ...(liteDecision.trigger !== undefined ? { liteTrigger: liteDecision.trigger } : {}),
     shards,
     shardTotal: shards === null ? 1 : shards.length,
   };
+}
+
+interface RunDeadline {
+  readonly signal?: AbortSignal;
+  /** MR 硬截止时刻（epoch ms）：只有真实 MR deadline 才有 */
+  readonly hardDeadlineAt?: number;
+  readonly budgetMs?: number;
+  dispose(): void;
+}
+
+/** MR deadline abort 后等待单遍落定的缺省宽限（ADR-0150）。 */
+const DEFAULT_DEADLINE_ABORT_GRACE_MS = 5_000;
+
+class MrHardDeadlineError extends Error {
+  constructor(budgetMs: number) {
+    super(`MR hard deadline exceeded after ${String(budgetMs)}ms (mrHardMs - mrWrapUpMs)`);
+    this.name = "MrHardDeadlineError";
+  }
+}
+
+/**
+ * MR 总硬截止（ADR-0149）：`mrHardMs - mrWrapUpMs` 后 abort。
+ *
+ * - repo 模式不套用（组级 `groupMaxMs` 才是全仓的墙）；
+ * - 注入 `now` 的确定性测试沿用 `runPasses` 的预算时钟，不在这里再起真实
+ *   定时器（否则固定的 `startedAt` 会让测试一启动就超时）；
+ * - 定时器 unref，run 正常结束在 `finally` 清掉。
+ */
+function createMrDeadline(
+  input: ReviewRunInput,
+  runtime: ReviewRuntime,
+  startedAt: Date,
+): RunDeadline {
+  if (input.reviewMode === "repo" || input.now !== undefined) {
+    return {
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
+      dispose: () => undefined,
+    };
+  }
+  const budgetMs = Math.max(
+    0,
+    runtime.limits.timeouts.mrHardMs - runtime.limits.timeouts.mrWrapUpMs,
+  );
+  if (budgetMs <= 0) {
+    return {
+      ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
+      dispose: () => undefined,
+    };
+  }
+  const controller = new AbortController();
+  // 与分片路径的 `abortAt` 同源（startedAt + mrHardMs − mrWrapUpMs），
+  // 让取消和“停止派发”落在同一时刻；prepare 已消耗的时间也扣掉。
+  const remainingMs = Math.max(0, startedAt.getTime() + budgetMs - Date.now());
+  const timer =
+    remainingMs <= 0
+      ? undefined
+      : setTimeout(() => {
+          controller.abort(new MrHardDeadlineError(budgetMs));
+        }, remainingMs);
+  (timer as { unref?: () => void } | undefined)?.unref?.();
+  if (remainingMs <= 0) {
+    controller.abort(new MrHardDeadlineError(budgetMs));
+  }
+  const signal =
+    input.abortSignal !== undefined
+      ? AbortSignal.any([input.abortSignal, controller.signal])
+      : controller.signal;
+  return {
+    signal,
+    hardDeadlineAt: startedAt.getTime() + budgetMs,
+    budgetMs,
+    dispose: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+/**
+ * 单遍外层 race（ADR-0150）：deadline 到点后最多等 `graceMs`；底层仍不落定
+ * 就按硬截止失败返回。底层 promise 的 rejection 由 `waited` 吞掉，避免
+ * race 胜出后产生 unhandled rejection。
+ */
+async function executeSinglePassWithDeadline(
+  context: ReviewRunContext,
+  diff: string,
+  deadline: RunDeadline,
+  graceMs: number,
+): Promise<ReviewOutcome> {
+  const pass = executeSinglePass(context, diff);
+  if (deadline.hardDeadlineAt === undefined) {
+    return pass;
+  }
+  const hardDeadlineAt = deadline.hardDeadlineAt;
+  const budgetMs = deadline.budgetMs ?? 0;
+  const waited = pass.then(
+    (value) => ({ kind: "pass" as const, value }),
+    (error: unknown) => ({ kind: "error" as const, error }),
+  );
+  const remainingMs = Math.max(0, hardDeadlineAt + graceMs - Date.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "timeout" }), remainingMs);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  try {
+    const raced = await Promise.race([waited, timeout]);
+    if (raced.kind === "timeout") {
+      throw new MrHardDeadlineError(budgetMs);
+    }
+    if (raced.kind === "error") {
+      throw raced.error;
+    }
+    // deadline 之后才返回的“成功”不算成功：硬截止已经生效。
+    if (Date.now() >= hardDeadlineAt) {
+      throw new MrHardDeadlineError(budgetMs);
+    }
+    return raced.value;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 /** 执行已准入的 run：`run.start` / `run.end` 只在这里发 */
@@ -411,8 +691,23 @@ async function executeReview(
   input: ReviewRunInput,
   prepared: PreparedReview,
 ): Promise<ReviewRunResult> {
-  const { startedAt, emit, runtime, modelId, diff, boundary, mrFilter, shards, shardTotal } =
-    prepared;
+  const {
+    startedAt,
+    emit,
+    runtime,
+    modelId,
+    diff,
+    boundary,
+    mrFilter,
+    lite,
+    liteTrigger,
+    shards,
+    shardTotal,
+  } = prepared;
+  // MR 总硬截止（ADR-0149）：单遍与分片共用。分片路径的 `runPasses` 还会在
+  // 同一时刻停止派发；这里额外把 signal 传到 Agent / one-shot，确保在飞请求
+  // 真正停下，而不是只丢弃 Promise。repo 模式由组级 `groupMaxMs` 管，不套用。
+  const deadline = createMrDeadline(input, runtime, startedAt);
   emit({
     kind: "run",
     state: "start",
@@ -437,12 +732,20 @@ async function executeReview(
       emit,
       boundary,
       ...(mrFilter !== undefined ? { mrFilter } : {}),
+      ...(lite ? { lite: true } : {}),
+      ...(liteTrigger !== undefined ? { liteTrigger } : {}),
       repoSnapshotSide,
+      ...(deadline.signal !== undefined ? { abortSignal: deadline.signal } : {}),
     });
     const outcome =
       shards === null
-        ? await executeSinglePass(context, diff)
-        : await executeShardedPasses(context, shards);
+        ? await executeSinglePassWithDeadline(
+            context,
+            diff,
+            deadline,
+            input.deadlineAbortGraceMs ?? DEFAULT_DEADLINE_ABORT_GRACE_MS,
+          )
+        : await executeShardedPasses(context, shards, input.now);
     emit({
       kind: "run",
       state: "end",
@@ -453,11 +756,30 @@ async function executeReview(
       truncated: outcome.truncated,
       findings: summarizeFindings(outcome.findings),
       ...(shards !== null
-        ? { shards: { total: shardTotal, ok: shardTotal, failed: 0 } }
+        ? {
+            shards: {
+              total: shardTotal,
+              ok: outcome.result.timeBudget?.completedShards ?? shardTotal,
+              failed: 0,
+            },
+          }
         : {}),
     });
     return outcome.result;
   } catch (error) {
+    if (error instanceof TimeBudgetExhaustedError) {
+      // 零片完成是「预期内跳过」，不是进程失败：进度终点仍记 ok，
+      // 由 runReviewOutcome 转成 mrReviewSkip。
+      emit({
+        kind: "run",
+        state: "end",
+        status: "ok",
+        durationMs: Math.max(0, Date.now() - startedAt.getTime()),
+        findings: { count: 0, bySeverity: { P0: 0, P1: 0, P2: 0, P3: 0 } },
+        ...(shards !== null ? { shards: { total: shardTotal, ok: 0, failed: 0 } } : {}),
+      });
+      throw error;
+    }
     emit({
       kind: "run",
       state: "end",
@@ -465,6 +787,8 @@ async function executeReview(
       durationMs: Math.max(0, Date.now() - startedAt.getTime()),
     });
     throw error;
+  } finally {
+    deadline.dispose();
   }
 }
 
@@ -477,13 +801,24 @@ export async function runReviewOutcome(input: ReviewRunInput): Promise<ReviewRun
   if (prepared.kind === "skipped") {
     return prepared;
   }
-  return { kind: "reviewed", result: await executeReview(input, prepared) };
+  try {
+    return { kind: "reviewed", result: await executeReview(input, prepared) };
+  } catch (error) {
+    if (error instanceof TimeBudgetExhaustedError) {
+      return { kind: "skipped", skip: error.skip };
+    }
+    throw error;
+  }
 }
 
 function errorFromSkip(skip: ReviewSkip): Error {
-  return skip.reason === "diff-too-large"
-    ? new MrDiffTooLargeError(skip.diffLength, skip.maxChars)
-    : new NoReviewableFilesError(skip.droppedFiles, skip.droppedChars);
+  if (skip.reason === "diff-too-large") {
+    return new MrDiffTooLargeError(skip.diffLength, skip.maxChars);
+  }
+  if (skip.reason === "no-reviewable-files") {
+    return new NoReviewableFilesError(skip.droppedFiles, skip.droppedChars);
+  }
+  return new Error(skip.message);
 }
 
 /**
@@ -507,13 +842,32 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
   return outcome.result;
 }
 
-/** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更） */
-function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | null {
-  if (!split.enabled || diff.length <= split.maxShardChars) {
+/** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更）。
+ * lite=true 时优先使用 `maxFilesPerShardLite`（0 = 跟随 maxFilesPerShard）。 */
+export function planReviewShards(
+  diff: string,
+  split: SplitLimits,
+  metrics?: DiffChangeMetrics | null,
+  lite = false,
+): readonly Shard[] | null {
+  if (!split.enabled) {
+    return null;
+  }
+  // 触发条件双维度：字符超限，或可派发文件数超过每片上限。
+  // 行数不可度量不影响文件维度；整文件删除已由 metrics 从 dispatchFiles 排除。
+  const changeMetrics = metrics === undefined ? measureDiffChangeMetrics(diff) : metrics;
+  const maxFilesPerShard =
+    lite && split.maxFilesPerShardLite > 0
+      ? split.maxFilesPerShardLite
+      : split.maxFilesPerShard;
+  const tooManyFiles =
+    changeMetrics !== null && changeMetrics.dispatchFiles > maxFilesPerShard;
+  if (diff.length <= split.maxShardChars && !tooManyFiles) {
     return null;
   }
   const plan: ShardPlan = planShards(diff, {
     maxShardChars: split.maxShardChars,
+    maxFilesPerShard,
     maxShards: split.maxShards,
     contextSummaryChars: split.contextSummaryChars,
   });
@@ -523,6 +877,36 @@ function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | 
   // 单块超预算（整份 diff 就是一个文件块）：唯一一片也是**截取片**，必须走
   // 分片路径，否则截取结果被丢弃、原始超预算 diff 会被整份发给模型（ADR-0070）。
   return plan.shards.some((shard) => shard.truncated.length > 0) ? plan.shards : null;
+}
+
+/** lite 判定（整份 MR 一次）：mode=on 恒开；auto 按 dispatchFiles / 变更行阈值 */
+function decideLite(
+  limits: Limits["lite"],
+  metrics: DiffChangeMetrics | null,
+): { readonly lite: boolean; readonly trigger?: string } {
+  if (limits.mode === "on") {
+    return { lite: true, trigger: "mode=on" };
+  }
+  if (limits.mode !== "auto" || metrics === null) {
+    return { lite: false };
+  }
+  if (metrics.dispatchFiles > limits.minFiles) {
+    return {
+      lite: true,
+      trigger: `dispatchFiles=${String(metrics.dispatchFiles)}>${String(limits.minFiles)}`,
+    };
+  }
+  if (
+    limits.minChangedLines > 0 &&
+    metrics.changedLines !== null &&
+    metrics.changedLines > limits.minChangedLines
+  ) {
+    return {
+      lite: true,
+      trigger: `changedLines=${String(metrics.changedLines)}>${String(limits.minChangedLines)}`,
+    };
+  }
+  return { lite: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +970,7 @@ async function executeSinglePass(
       ...(pass.suppressedFindingKeys.length > 0
         ? { presentationFindings: pass.presentationFindings }
         : {}),
+      skillByMergeKey: pass.skillByMergeKey,
       ledgerHitCount: pass.ledgerHitCount,
       modelCalls: pass.modelCalls,
       usageLedger: context.usageLedger,
@@ -614,21 +999,82 @@ async function executeSinglePass(
  * 分片路径（ADR-0039）：串行跑每片，片间执行上报回调，最后聚合。
  * 目录布局、片标签与 `startedAt` 递进由 `buildPass` 与这里共同保证。
  */
+interface SkippedShard {
+  readonly shard: Shard;
+  readonly reason: "not-started" | "aborted";
+}
+
+interface ShardTimeBudget {
+  readonly dispatchCutoffAt: number;
+  readonly abortAt: number;
+}
+
+function shardTimeBudgetOf(context: ReviewRunContext): ShardTimeBudget {
+  const startedAt = context.startedAt.getTime();
+  const hardAt = startedAt + context.runtime.limits.timeouts.mrHardMs;
+  const abortAt = hardAt - context.runtime.limits.timeouts.mrWrapUpMs;
+  const dispatchCutoffAt = abortAt - context.runtime.limits.split.shardEstimateMs;
+  return { dispatchCutoffAt, abortAt };
+}
+
 async function executeShardedPasses(
   context: ReviewRunContext,
   shards: readonly Shard[],
+  nowInput?: () => number,
 ): Promise<ReviewOutcome> {
   const total = shards.length;
+  const now = nowInput ?? Date.now;
+  const budget = shardTimeBudgetOf(context);
+  const skipped: SkippedShard[] = [];
+  let dispatchStoppedAt: number | undefined;
+  let abortedAt: number | undefined;
   const descriptors = shards.map((shard) => ({ kind: "shard" as const, shard, total }));
   const executed = await runPasses(context, descriptors, {
     concurrency: context.runtime.limits.split.concurrency,
+    now,
+    timeBudget: { ...budget, now },
+    onSkipped: (descriptor, reason) => {
+      if (descriptor.kind !== "shard") {
+        return;
+      }
+      if (reason === "not-started") {
+        dispatchStoppedAt ??= now();
+      } else {
+        abortedAt ??= now();
+      }
+      skipped.push({ shard: descriptor.shard, reason });
+    },
   });
-  return aggregateShards(context, executed);
+  if (executed.length === 0 && skipped.length > 0) {
+    const files = [...new Set(skipped.flatMap((entry) => entry.shard.files))];
+    throw new TimeBudgetExhaustedError({
+      reason: "budget-exhausted",
+      message:
+        `时间预算已耗尽：0/${String(total)} 片完成，` +
+        `${String(skipped.length)} 片未到达（停止派发 ${new Date(budget.dispatchCutoffAt).toISOString()}，` +
+        `中止 ${new Date(budget.abortAt).toISOString()}）。整次跳过，不输出虚假结论。`,
+      files,
+      shards: skipped.map((entry) => entry.shard.index),
+      totalShards: total,
+    });
+  }
+  return aggregateShards(context, executed, skipped, {
+    ...budget,
+    ...(dispatchStoppedAt !== undefined ? { dispatchStoppedAt } : {}),
+    ...(abortedAt !== undefined ? { abortedAt } : {}),
+  });
 }
 
 async function aggregateShards(
   context: ReviewRunContext,
   executed: readonly ExecutedPass[],
+  skipped: readonly SkippedShard[] = [],
+  timeBudget?:
+    | (ShardTimeBudget & {
+        readonly dispatchStoppedAt?: number;
+        readonly abortedAt?: number;
+      })
+    | undefined,
 ): Promise<ReviewOutcome> {
   const findings = mergeShardFindings(executed.map((entry) => entry.pass.findings));
   // 呈现层抑制（genericReview）：内容键跨片合并；reviews_all 仍用全量 findings。
@@ -638,8 +1084,32 @@ async function aggregateShards(
   const presentationFindings = findings.filter(
     (finding) => !suppressedFindingKeySet.has(findingContentKey(finding)),
   );
+  // 来源表按内容键合片（ADR-0133 / ADR-0144）：合并后的 id 已重编号，键不受影响。
+  const skillByMergeKey = new Map<string, SkillAttribution>();
+  for (const entry of executed) {
+    for (const [key, display] of entry.pass.skillByMergeKey) {
+      if (!skillByMergeKey.has(key)) {
+        skillByMergeKey.set(key, display);
+      }
+    }
+  }
   // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
-  const coverage = mergeCoverageLedgers(executed.map((entry) => entry.pass.coverage));
+  // 未到达片按本片 diff 补一份 not-reached(budget)，让覆盖分母完整。
+  const skippedCoverage = skipped.map((entry) =>
+    closeCoverage(
+      buildCoverageLedger(
+        entry.shard.diff,
+        entry.shard.truncated.length > 0
+          ? { truncated: truncatedRangesFromShardRecords(entry.shard.truncated) }
+          : {},
+      ),
+      "budget",
+    ),
+  );
+  const coverage = mergeCoverageLedgers([
+    ...executed.map((entry) => entry.pass.coverage),
+    ...skippedCoverage,
+  ]);
   // 覆盖缺口补漏（F-01b）：各片补漏审计求和；未启用时整键不写。
   const coverageRepair = mergeCoverageRepairAudits(
     executed.flatMap((entry) =>
@@ -665,6 +1135,7 @@ async function aggregateShards(
   // 否则分片路径的 stderr 提示无从取数（成功 run 仍为空数组，零漂移）。
   const phaseParseFailures: PhaseRecord[] = [];
   const candidateNormalizations: CandidateNormalizationRecord[] = [];
+  let tipsFormat: TipsFormatAudit | undefined;
   const rejectionCounts: Record<RejectionStage, number> = {
     SCHEMA_INVALID: 0,
     NO_EVIDENCE: 0,
@@ -706,6 +1177,7 @@ async function aggregateShards(
     }
     // 候选字段修复 / 拦截计数：片级诊断，聚合层保留（账目闭合）
     candidateNormalizations.push(...(pass.audit.candidateNormalizations ?? []));
+    tipsFormat = mergeTipsFormatAudits(tipsFormat, pass.audit.tipsFormat);
     for (const [stage, count] of Object.entries(pass.audit.rejectionCounts ?? {})) {
       rejectionCounts[stage as RejectionStage] += count;
     }
@@ -732,6 +1204,36 @@ async function aggregateShards(
       });
     }
   }
+
+  if (skipped.length > 0) {
+    truncated = true;
+    if (!truncationReasons.includes("SHARD_NOT_REACHED")) {
+      truncationReasons.push("SHARD_NOT_REACHED");
+    }
+  }
+  const notReachedFiles = [...new Set(skipped.flatMap((entry) => entry.shard.files))];
+  const timeBudgetAudit: TimeBudgetAudit | undefined =
+    timeBudget === undefined || skipped.length === 0
+      ? undefined
+      : {
+          dispatchCutoffAt: new Date(timeBudget.dispatchCutoffAt).toISOString(),
+          abortAt: new Date(timeBudget.abortAt).toISOString(),
+          ...(timeBudget.dispatchStoppedAt !== undefined
+            ? { dispatchStoppedAt: new Date(timeBudget.dispatchStoppedAt).toISOString() }
+            : {}),
+          ...(timeBudget.abortedAt !== undefined
+            ? { abortedAt: new Date(timeBudget.abortedAt).toISOString() }
+            : {}),
+          completedShards: executed.length,
+          totalShards: executed.length + skipped.length,
+          notReachedShards: skipped
+            .filter((entry) => entry.reason === "not-started")
+            .map((entry) => entry.shard.index),
+          abortedShards: skipped
+            .filter((entry) => entry.reason === "aborted")
+            .map((entry) => entry.shard.index),
+          notReachedFiles,
+        };
 
   const finishedAt = executed.at(-1)?.pass.finishedAt ?? new Date();
   const aggRunId = executed[0]?.pass.runId;
@@ -780,6 +1282,22 @@ async function aggregateShards(
       toolCalls: pass.toolCalls,
     };
   });
+  for (const entry of skipped) {
+    shardAudits.push({
+      index: entry.shard.index,
+      files: entry.shard.files.length,
+      chars: entry.shard.chars,
+      filePaths: entry.shard.files,
+      runId: "",
+      status: entry.reason === "aborted" ? "aborted" : "not-reached",
+      complete: false,
+      truncated: true,
+      usage: ZERO_USAGE,
+      rounds: 0,
+      toolCalls: 0,
+    });
+  }
+  shardAudits.sort((left, right) => left.index - right.index);
 
   const tipsFilter = summarizeTipsFilter(findings, context.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(findings, context.tipsSeverityMin);
@@ -793,10 +1311,14 @@ async function aggregateShards(
     cacheBreaks: [],
     truncated,
     truncationReasons,
-    // 规则 Skill 装载审计在聚合层记一次（ADR-0039 决策 4 / 7）
+    // 规则/流程 Skill 装载审计在聚合层记一次（ADR-0039 决策 4 / 7）
     ruleSkill: context.ruleSkillAudit,
+    ...(context.flowSkillAudit !== undefined && context.flowSkillAudit.length > 0
+      ? { flowSkill: context.flowSkillAudit }
+      : {}),
     shards: shardAudits,
     coverage,
+    ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
     ...(coverageRepair.enabled ? { coverageRepair } : {}),
     ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
@@ -804,6 +1326,7 @@ async function aggregateShards(
     ...(severityFilter !== undefined ? { severityFilter } : {}),
     ...(genericReview !== undefined ? { genericReview } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
+    ...(tipsFormat !== undefined ? { tipsFormat } : {}),
     ...(Object.values(rejectionCounts).some((count) => count > 0) ? { rejectionCounts } : {}),
     ...(evidenceGroundingMode !== undefined && evidenceGroundingCounts.checked > 0
       ? { evidenceGrounding: { mode: evidenceGroundingMode, ...evidenceGroundingCounts } }
@@ -842,7 +1365,8 @@ async function aggregateShards(
       caseId: context.caseId,
       rep: context.rep,
       model: context.modelId,
-      findings,
+      // ADR-0145：只给 reviews_all 附加 skill 归属；findings / baseline 不变。
+      findings: attachSkillAttribution(findings, skillByMergeKey),
     }),
   );
 
@@ -901,6 +1425,7 @@ async function aggregateShards(
       transcriptPaths: executed.map((entry) => entry.pass.transcriptPath),
       reviewsPath,
       ...(suppressedFindingKeySet.size > 0 ? { presentationFindings } : {}),
+      ...(skillByMergeKey.size > 0 ? { skillByMergeKey } : {}),
       ledgerHitCount,
       modelCalls,
       usageLedger: context.usageLedger,
@@ -911,6 +1436,7 @@ async function aggregateShards(
         : {}),
       ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
       coverage,
+      ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
       timings,
     },
     runId: aggRunId,

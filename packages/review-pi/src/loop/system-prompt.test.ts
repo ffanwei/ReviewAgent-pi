@@ -47,8 +47,7 @@ test("SCAN_SYSTEM_PROMPT：既有仓库语义，不复用 MR 的变更措辞", (
     "evidence:",
     "rule: string",
     "confidence:",
-    "tips.review:",
-    "tips.suggestion:",
+    "tips.review / tips.suggestion:",
     "tips.subcategory:",
   ]) {
     expect(SCAN_SYSTEM_PROMPT).toContain(field);

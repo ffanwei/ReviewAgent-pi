@@ -3,6 +3,7 @@
 // 内容可演进（ADR-0038 退役了对外部真源的逐字节对照）。仍须满足的装配性质：
 // 非空、首尾无游离空白、点名六阶段（提示词与阶段机不能各说各话）。
 import { PLAIN_TIPS_SECTION } from "./tips-style.js";
+import { TIPS_SECTION_CONTRACT } from "./tips-sections.js";
 
 export const SYSTEM_PROMPT = `你是一名资深软件工程师，在受控的检视框架中担任代码评审（code reviewer）。
 
@@ -50,8 +51,7 @@ ${PLAIN_TIPS_SECTION}
 - evidence: 字符串数组，每条引用具体符号、行号或代码摘录
 - rule: string，规则或模式标识，如 "CORRECTNESS-001"
 - confidence: 0 到 1 之间的数字
-- tips.review: string，中文 Markdown，包含「[缺陷类型]」「影响评估」
-- tips.suggestion: string，中文 Markdown，包含「[重构思路]」「代码示例」
+- tips.review / tips.suggestion: ${TIPS_SECTION_CONTRACT}
 - tips.subcategory: string，中文细分类型（收窄 category）
 
 Schema 检查清单（全部满足，否则候选被拒绝）：
@@ -68,7 +68,7 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 - [ ] tips.review / tips.suggestion / tips.subcategory 为非空字符串
 
 合法候选回复的完整示例：
-{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — findUser(id) 之后调用 user.getName()","当没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"[缺陷类型] 未判空的用户对象解引用。影响评估：请求路径抛 NPE，接口 500。","suggestion":"[重构思路] 判空后走缺省分支。代码示例：\`if (user == null) { return NOT_FOUND; }\`","subcategory":"空指针安全"}}]}
+{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — findUser(id) 之后调用 user.getName()","当没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE，接口 500。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return NOT_FOUND; }\\n\`\`\`","subcategory":"空指针安全"}}]}
 
 多条候选时，每个候选是 candidates 数组中的独立对象，用 },{ 分隔；禁止在一个对象里重复写 id。
 
@@ -136,8 +136,7 @@ ${PLAIN_TIPS_SECTION}
 - evidence: 字符串数组，每条引用具体符号、行号或代码摘录
 - rule: string，规则或模式标识，如 "CORRECTNESS-001"
 - confidence: 0 到 1 之间的数字
-- tips.review: string，中文 Markdown，包含「[缺陷类型]」「影响评估」
-- tips.suggestion: string，中文 Markdown，包含「[重构思路]」「代码示例」
+- tips.review / tips.suggestion: ${TIPS_SECTION_CONTRACT}
 - tips.subcategory: string，中文细分类型（收窄 category）
 
 Schema 检查清单（全部满足，否则候选被拒绝）：
@@ -154,7 +153,7 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 - [ ] tips.review / tips.suggestion / tips.subcategory 为非空字符串
 
 合法候选回复的完整示例：
-{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — findUser(id) 之后调用 user.getName()","当没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"[缺陷类型] 未判空的用户对象解引用。影响评估：请求路径抛 NPE，接口 500。","suggestion":"[重构思路] 判空后走缺省分支。代码示例：\`if (user == null) { return NOT_FOUND; }\`","subcategory":"空指针安全"}}]}
+{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — findUser(id) 之后调用 user.getName()","当没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE，接口 500。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return NOT_FOUND; }\\n\`\`\`","subcategory":"空指针安全"}}]}
 
 多条候选时，每个候选是 candidates 数组中的独立对象，用 },{ 分隔；禁止在一个对象里重复写 id。
 

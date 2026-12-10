@@ -1,6 +1,7 @@
 import type { CoverageLedger } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 
@@ -26,10 +27,6 @@ export interface RepoSpikeOptions {
   readonly maxGroups: number;
   readonly maxFiles: number;
   readonly maxFileChars: number;
-  /** 每文件平均工具调用预算；缺省 8 */
-  readonly maxToolCallsPerFile?: number;
-  /** 单组工具调用硬上限；缺省 40 */
-  readonly maxToolCallsPerGroup?: number;
   readonly maxRounds: number;
   readonly groupConcurrency: number;
   /** 是否把测试文件纳入检视（缺省 false，与全仓扫描契约一致） */
@@ -42,6 +39,11 @@ export interface RepoSpikeOptions {
   readonly dryRun: boolean;
   /** 从 `<out>/job.json` 续跑：校验快照 / 配置 / 计划 hash 后跳过已完成组 */
   readonly resume?: boolean;
+  /**
+   * 续跑时放行配置变化（模型 / 规则 Skill / 运行参数，ADR-0135）：已完成组
+   * 保留旧结果，剩余组按本次配置跑；快照与分组计划仍必须一致。
+   */
+  readonly allowConfigChange?: boolean;
   /** 总 token 预算（含缓存）；0 / 缺省 = 不限；达到后停止派发新组 */
   readonly maxTotalTokens?: number;
   /** 单组最多尝试次数（仅临时错误重试；缺省 3） */
@@ -52,6 +54,8 @@ export interface RepoSpikeOptions {
    * 0 = 不设上限。
    */
   readonly groupTimeBudgetMs?: number;
+  /** 单组硬时限（毫秒；0 = 不限）：按组累计（含重试），到点记 failed 并继续其他组（ADR-0148） */
+  readonly groupMaxMs?: number;
   /** 只检视该仓库相对路径前缀（POSIX，空 = 全仓） */
   readonly pathPrefix?: string;
   /** 只检视这些仓库相对路径（POSIX，精确匹配；用于补跑指定组/文件） */
@@ -62,6 +66,8 @@ export interface RepoSpikeOptions {
   readonly excludeRegexes?: readonly RegExp[];
   readonly ruleSkillZips?: readonly string[];
   readonly ruleSkillDirs?: readonly string[];
+  /** 流程 Skill 目录（`--skill`，ADR-0144）；排在规则 Skill 之前执行 */
+  readonly skillDirs?: readonly string[];
   readonly strictRuleSkill?: boolean;
   readonly onProgress?: (line: string) => void;
 }
@@ -122,6 +128,8 @@ export interface RepoReviewedBatch {
   /** 该组实际送检的文件（仓库相对 POSIX 路径；不含组内跳过） */
   readonly files: readonly string[];
   readonly findings: readonly Finding[];
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属 */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }
 
 export interface RepoSpikeGroupOutcome {
@@ -138,6 +146,8 @@ export interface RepoSpikeGroupOutcome {
    * `reviews_all` 仍是全量 `findings`。内部用，写结果文件时同样剥掉。
    */
   readonly presentationFindings?: readonly Finding[];
+  /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属；内部用，写结果文件时剥掉 */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   readonly runId?: string;
   readonly usage?: LlmUsage;
   /** 组账本摘要（含 Agent / 一次性 / 覆盖补漏 / 失败 attempt） */
@@ -148,6 +158,8 @@ export interface RepoSpikeGroupOutcome {
   readonly reviewsPath?: string;
   readonly transcriptPath?: string;
   readonly error?: string;
+  /** 结构化失败原因（ADR-0149）：当前只有硬时限 `timeout`；普通错误仍看 error */
+  readonly failureReason?: "timeout";
   readonly skipReason?: string;
 }
 

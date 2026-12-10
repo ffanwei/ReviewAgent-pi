@@ -6,6 +6,7 @@ import type { LlmUsage } from "../contracts/llm.js";
 import type { Finding } from "../contracts/finding.js";
 import { ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
+import type { ToolBudgetLimits } from "../shared/config-limits.js";
 import { groupSlug } from "./output.js";
 import type {
   RepoSpikeGroupOutcome,
@@ -29,6 +30,8 @@ export interface RepoJobGroup {
   /** 组账本摘要（resume 时恢复；含一次性调用与失败 attempt） */
   usageLedger?: UsageLedgerSummary | undefined;
   error?: string | undefined;
+  /** 结构化失败原因（ADR-0149）：当前只有硬时限 `timeout`；普通错误仍看 error */
+  failureReason?: "timeout" | undefined;
   skipReason?: string | undefined;
 }
 
@@ -92,8 +95,8 @@ export function fingerprintConfig(input: {
   readonly maxRounds: number;
   readonly includeTests: boolean;
   readonly groupBy: string;
-  readonly maxToolCallsPerFile: number;
-  readonly maxToolCallsPerGroup: number;
+  /** 工具预算（唯一入口）；内容整体进 hash，配置改动时 resume 会要求放行 */
+  readonly toolBudget?: ToolBudgetLimits;
   readonly ruleSkillsHash: string;
   readonly strictRuleSkill: boolean;
 }): string {
@@ -103,19 +106,24 @@ export function fingerprintConfig(input: {
     maxRounds: input.maxRounds,
     includeTests: input.includeTests,
     groupBy: input.groupBy,
-    maxToolCallsPerFile: input.maxToolCallsPerFile,
-    maxToolCallsPerGroup: input.maxToolCallsPerGroup,
+    toolBudget: input.toolBudget ?? null,
     ruleSkillsHash: input.ruleSkillsHash,
     strictRuleSkill: input.strictRuleSkill,
   });
 }
 
-/** 规则包内容指纹：zip 读字节；目录递归读相对路径 + 内容。 */
+/** 规则/流程 Skill 内容指纹：zip 读字节；目录递归读相对路径 + 内容。 */
 export async function fingerprintRuleSkills(
   zips: readonly string[] | undefined,
   dirs: readonly string[] | undefined,
+  flowDirs?: readonly string[],
 ): Promise<string> {
   const hash = createHash("sha256");
+  for (const dir of flowDirs ?? []) {
+    hash.update(`flow-dir:${dir}\u0000`);
+    await hashDirectory(hash, dir, dir);
+    hash.update("\u0000");
+  }
   for (const zip of zips ?? []) {
     hash.update(`zip:${zip}\u0000`);
     try {
@@ -203,22 +211,41 @@ export async function loadJob(outDir: string): Promise<RepoJobManifest | undefin
   }
 }
 
-export function validateJob(job: RepoJobManifest, expected: ExpectedJobHashes): void {
+export interface ValidateJobOptions {
+  /**
+   * `--allow-config-change`（ADR-0135）：configHash 不一致时放行——已完成组
+   * 保留旧结果，剩余组按本次配置跑；快照与分组计划仍必须一致。
+   */
+  readonly allowConfigChange?: boolean;
+}
+
+export interface JobValidationResult {
+  /** true = 记录里的 configHash 与本次配置不同，且已按 allowConfigChange 放行 */
+  readonly configChanged: boolean;
+}
+
+export function validateJob(
+  job: RepoJobManifest,
+  expected: ExpectedJobHashes,
+  options: ValidateJobOptions = {},
+): JobValidationResult {
   const mismatches: string[] = [];
   if (job.snapshotHash !== expected.snapshotHash) {
     mismatches.push("snapshot");
   }
-  if (job.configHash !== expected.configHash) {
-    mismatches.push("config/model/rule skills");
-  }
   if (job.planHash !== expected.planHash) {
     mismatches.push("plan/grouping");
+  }
+  const configChanged = job.configHash !== expected.configHash;
+  if (configChanged && options.allowConfigChange !== true) {
+    mismatches.push("config/model/rule skills");
   }
   if (mismatches.length > 0) {
     throw new Error(
       `repo-review: cannot resume: ${mismatches.join(", ")} changed since the job was recorded; start a new --out directory or remove ${jobPath(job.outDir)}`,
     );
   }
+  return { configChanged };
 }
 
 /** 原子写 job.json：临时文件 + rename；Windows 上 rename 覆盖失败时先删再 rename。 */

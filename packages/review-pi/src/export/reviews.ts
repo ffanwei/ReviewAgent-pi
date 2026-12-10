@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Finding } from "../contracts/finding.js";
+import type { ReviewsFinding } from "./reviews-attribution.js";
 
 // 检视意见导出（ADR-0013 / ADR-0090）：把 Finding 清单落成明确给下游读的
 // 产物——`reviews_all.json` 是全部意见的真源口径（中文自然语言 + 结构化
@@ -10,7 +11,7 @@ import type { Finding } from "../contracts/finding.js";
 // - 信封（非裸数组）：`{ generatedAt, runId, source, caseId, rep, model,
 //   findings }`——provenance 显式，不靠路径推断；
 // - `findings` = 完整 `Finding` 对象，**保序**（与 `record.baseline.findings`
-//   同序深相等）；
+//   同序；skill 来源的可选归属键见 ADR-0145，无归属时与 baseline 深相等）；
 // - 按 `rep` **覆盖重写**（与转录"每 run 独立留档"相反）；
 // - JSON 纪律同既有产物：2 空格缩进 + 尾换行；失败显式抛错。
 
@@ -25,7 +26,7 @@ export interface ReviewsEnvelope {
   readonly caseId: string;
   readonly rep: number;
   readonly model: string;
-  readonly findings: readonly Finding[];
+  readonly findings: readonly ReviewsFinding[];
 }
 
 export interface BuildReviewsInput {

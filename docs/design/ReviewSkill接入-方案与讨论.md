@@ -105,8 +105,7 @@ Review Runtime 的一致性（阶段骨架、证据纪律、规则合并、分�
 
 - 目录：`skills/review-pi/`
 - frontmatter `name: review-pi`
-- 与 CLI `--skill` 旗标**同名但不同物**：`--skill` 是 `--rule-skill` 的同义输入
-  （ADR-0034），本 skill 是宿主侧接入包。文档里必须显式区分（见 §8.6）。
+- 与 CLI `--skill` 旗标**同名但不同物**：`--skill` 是流程 Skill 车道（ADR-0144，早期曾是 `--rule-skill` 的同义输入，ADR-0034），本 skill 是宿主侧接入包。文档里必须显式区分（见 §8.6）。
 
 ### 4.3 输入统一
 
@@ -285,8 +284,10 @@ Skill 默认 `--tasks-dir <workDir>/tasks`，让一次检视自包含、易清�
 
 ### 8.6 `--skill` 命名冲突
 
-CLI 的 `--skill` 是 `--rule-skill` 的同义词（ADR-0034），而本仓现在又有
+CLI 的 `--skill` 是**流程 Skill**（ADR-0144；早期曾是 `--rule-skill` 的同义输入，ADR-0034），而本仓现在又有
 `skills/review-pi/` 这个宿主侧 Skill。用户看到两个 "skill" 很容易混淆。
+
+> **2026-12-08 更新（ADR-0144）**：`--skill` 已独立为流程 Skill 车道，不再与 `--rule-skill` 同义；本节「是否 deprecated」的待定项随之作废——三者是不同物：CLI 流程 Skill / CLI 规则 Skill / 宿主侧接入 Skill。
 
 **待定**：
 

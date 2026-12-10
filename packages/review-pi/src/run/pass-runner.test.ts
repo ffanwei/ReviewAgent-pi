@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { RunProgressEvent } from "../contracts/progress.js";
 import { DEFAULT_REVIEW_RUNTIME } from "../shared/review-runtime.js";
@@ -205,6 +205,7 @@ function passResult(finishedAt: Date): ReviewPassResult {
     findings: [],
     presentationFindings: [],
     suppressedFindingKeys: [],
+    skillByMergeKey: new Map(),
     usage: { inputTokens: 0, outputTokens: 0 },
     rounds: 1,
     toolCalls: 0,
@@ -443,4 +444,90 @@ test("ruleSkillCacheRoot：Windows 深路径回落到短临时根，短路径保
   expect(ruleSkillCacheRoot(longPosix, "darwin")).toBe(
     path.join(longPosix, ".cache", "rule-skills"),
   );
+});
+
+test("runPasses 时间预算：到停派时刻后剩余片记 not-started，不再执行", async () => {
+  let current = 0;
+  const skipped: Array<{ index: number; reason: string }> = [];
+  const shards: Shard[] = [
+    { ...SHARD, index: 1, files: ["x.ts"] },
+    { ...SHARD, index: 2, files: ["y.ts"] },
+  ];
+  const executed = await runPasses(
+    context(),
+    shards.map((shard) => ({ kind: "shard" as const, shard, total: 2 })),
+    {
+      now: () => current,
+      timeBudget: { dispatchCutoffAt: 10, abortAt: 100, now: () => current },
+      onSkipped: (descriptor, reason) => {
+        if (descriptor.kind === "shard") {
+          skipped.push({ index: descriptor.shard.index, reason });
+        }
+      },
+      runPass: async () => {
+        current = 10;
+        return passResult(new Date("2026-11-14T00:00:01.000Z"));
+      },
+    },
+  );
+
+  expect(executed.map((entry) => entry.descriptor.kind === "shard" ? entry.descriptor.shard.index : 0)).toEqual([1]);
+  expect(skipped).toEqual([{ index: 2, reason: "not-started" }]);
+});
+
+test("runPasses 时间预算：在飞片到中止时刻返回 aborted，结果丢弃", async () => {
+  vi.useFakeTimers();
+  try {
+    const skipped: Array<{ index: number; reason: string }> = [];
+    const pending = runPasses(
+      context(),
+      [{ kind: "shard", shard: SHARD, total: 1 }],
+      {
+        now: () => 0,
+        timeBudget: { dispatchCutoffAt: 1, abortAt: 10, now: () => 0 },
+        onSkipped: (descriptor, reason) => {
+          if (descriptor.kind === "shard") {
+            skipped.push({ index: descriptor.shard.index, reason });
+          }
+        },
+        runPass: () => new Promise<ReviewPassResult>(() => {}),
+      },
+    );
+    await vi.advanceTimersByTimeAsync(11);
+    const executed = await pending;
+    expect(executed).toEqual([]);
+    expect(skipped).toEqual([{ index: 2, reason: "aborted" }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("runPasses 外部取消：在飞分片按 aborted 跳过，不升级为整次失败（ADR-0149）", async () => {
+  const controller = new AbortController();
+  const skipped: Array<{ index: number; reason: string }> = [];
+  const pending = runPasses(
+    context({ abortSignal: controller.signal }),
+    [{ kind: "shard", shard: { ...SHARD, index: 1 }, total: 1 }],
+    {
+      now: () => Date.now(),
+      onSkipped: (descriptor, reason) => {
+        if (descriptor.kind === "shard") {
+          skipped.push({ index: descriptor.shard.index, reason });
+        }
+      },
+      runPass: (input) =>
+        new Promise<ReviewPassResult>((_, reject) => {
+          const onAbort = (): void => reject(new Error("aborted by deadline"));
+          if (input.abortSignal?.aborted === true) {
+            onAbort();
+            return;
+          }
+          input.abortSignal?.addEventListener("abort", onAbort, { once: true });
+        }),
+    },
+  );
+  setTimeout(() => controller.abort(new Error("MR hard deadline")), 10);
+  const executed = await pending;
+  expect(executed).toEqual([]);
+  expect(skipped).toEqual([{ index: 1, reason: "aborted" }]);
 });

@@ -108,7 +108,8 @@ test("repo-spike：分组、上限、路径过滤、规则包与进度旗标", (
       excludePatterns: [".*\\.test\\.ts$"],
       configPath: "cfg.json",
       ruleSkillZips: ["z.zip"],
-      ruleSkillDirs: ["a", "b", "c", "s"],
+      ruleSkillDirs: ["a", "b", "c"],
+      skillDirs: ["s"],
       strictRuleSkill: true,
       progress: false,
     },
@@ -175,6 +176,51 @@ test("repo-review：--resume / 总预算 / 组尝试次数 / 组墙钟预算", (
       groupAttempts: 3,
       groupTimeBudgetMs: 1_200_000,
     },
+  });
+});
+
+test("repo-review：--allow-config-change 与 --resume 组合", () => {
+  const parsed = parseCliArgs([
+    "repo-review",
+    "--repo",
+    "r",
+    "--taskId",
+    "t",
+    "--resume",
+    "--allow-config-change",
+  ]);
+  expect(parsed).toMatchObject({
+    ok: true,
+    command: "repo-review",
+    args: { resume: true, allowConfigChange: true },
+  });
+});
+
+test("repo-review：--group-concurrency 上限 16", () => {
+  expect(
+    parseCliArgs([
+      "repo-review",
+      "--repo",
+      "r",
+      "--taskId",
+      "t",
+      "--group-concurrency",
+      "16",
+    ]),
+  ).toMatchObject({ ok: true, args: { groupConcurrency: 16 } });
+  expect(
+    parseCliArgs([
+      "repo-review",
+      "--repo",
+      "r",
+      "--taskId",
+      "t",
+      "--group-concurrency",
+      "17",
+    ]),
+  ).toEqual({
+    ok: false,
+    message: 'invalid --group-concurrency "17": expected 1..16',
   });
 });
 

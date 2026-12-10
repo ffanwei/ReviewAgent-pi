@@ -25,7 +25,7 @@ function echo(overrides: Partial<ReviewArgsEcho> = {}): ReviewArgsEcho {
     mrPath: "D:\\in\\VUL4J-1.diff",
     taskId: "VUL4J-1",
     tasksRoot: "C:\\Users\\me\\.PiAgent\\tasks",
-    tasksDirFromFlag: false,
+    tasksDirSource: "default",
     configPath: "C:\\Users\\me\\.PiAgent\\PiAgent.jsonc",
     modelId: "deepseek-v4-flash",
     configFromFlag: false,
@@ -44,7 +44,7 @@ describe("formatReviewArgs", () => {
     expect(lines).toContain(row("--issue", "(未传)"));
     expect(lines).toContain(row("--taskId", "VUL4J-1"));
     expect(lines).toContain(
-      row("--tasks-dir", "C:\\Users\\me\\.PiAgent\\tasks（缺省：~/.PiAgent/tasks）"),
+      row("--tasks-dir", "C:\\Users\\me\\.PiAgent\\tasks（缺省）"),
     );
     expect(lines).toContain(row("--model", "(未传)"));
     expect(lines).toContain(row("model.default", "deepseek-v4-flash（生效值）"));
@@ -58,6 +58,16 @@ describe("formatReviewArgs", () => {
     expect(lines).toContain(row("--no-progress", "未启用（缺省打印）"));
     // 头部 + 16 个参数行（新增 生效模型 行，ADR-0093）
     expect(lines).toHaveLength(17);
+  });
+
+  it("tasks 根来自配置：标注 PiAgent.jsonc 来源（ADR-0137）", () => {
+    const text = formatReviewArgs(
+      BASE_ARGS,
+      echo({ tasksRoot: "/srv/review/tasks", tasksDirSource: "config" }),
+    );
+    expect(text.split("\n")).toContain(
+      row("--tasks-dir", "/srv/review/tasks（PiAgent.jsonc tasksDir）"),
+    );
   });
 
   it("JSON 形态：标签换成 --mr-json；--issue 多行转义后不破行", () => {
@@ -93,7 +103,7 @@ describe("formatReviewArgs", () => {
         modelId: "deepseek-v4-flash",
         ignoredModel: { raw: "glm-5.3" },
         configFromFlag: true,
-        tasksDirFromFlag: true,
+        tasksDirSource: "flag",
         progressOn: false,
       }),
     );

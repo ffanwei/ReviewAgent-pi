@@ -169,6 +169,12 @@ export interface ResolvedConfig {
   readonly version: typeof CONFIG_VERSION;
   readonly reviewer: ReviewerSettings;
   readonly model: ModelSettings;
+  /**
+   * tasks 根目录（ADR-0137）：null = 自动（POSIX 且 `/opt` 可用时
+   * `/opt/review-pi/tasks`，否则 `~/.PiAgent/tasks`）；非 null 时按 cwd 解析相对路径。
+   * 显式 `--tasks-dir` 仍优先于本键。
+   */
+  readonly tasksDir: string | null;
   readonly codeintel: CodeIntelSettings;
   readonly limits: Limits;
   /** MCP 上报（ADR-0037）：未配置 = null */
@@ -422,7 +428,7 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
       nullable: true,
     }) ?? null;
   // 模型 id 前缀剥离：缺省 false（原样直发的现行契约）；非布尔 fail fast
-  const stripModelPrefix = boolOr(reviewerObj.stripModelPrefix, "reviewer.stripModelPrefix", false);
+  const stripModelPrefix = boolOr(reviewerObj.stripModelPrefix, "reviewer.stripModelPrefix", true);
   // 模型降级（ADR-0080）在 ADR-0093 阶段 1 失效：`--model` 的值已不参与，
   // 键本身保留到阶段 2（旧配置不突然报错），装载期只给一条废弃告警，
   // 生效值恒 off（探测 / 替换代码路径不再被调用）。
@@ -444,6 +450,14 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
     throw new ConfigError(`${CONFIG_FILE_NAME}: model.presentation must be a non-empty model id or null`);
   }
 
+  // tasks 根（ADR-0137）：null / 缺席 = 自动根；非空字符串 = 显式根（相对路径按 cwd 解析）。
+  // 注意：这里只做「非空」校验，路径存在性与可写性在首次落盘时暴露。
+  const tasksDirRaw = optionalString(root.tasksDir, "tasksDir");
+  const tasksDir = tasksDirRaw === undefined ? null : tasksDirRaw.trim();
+  if (tasksDir !== null && tasksDir === "") {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: tasksDir must be a non-empty path or null`);
+  }
+
   const limits = parseLimits(root.limits, warnings);
   const mcp = parseMcp(root.mcp, warnings);
   const codeintel = parseCodeIntel(root.codeintel, warnings);
@@ -452,6 +466,7 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
     version: CONFIG_VERSION,
     reviewer: { apiKey: apiKey === "" ? null : apiKey, baseUrl, maxOutputTokens, contextWindow, stripModelPrefix, modelFallback },
     model: { default: modelDefault.trim(), presentation: modelPresentation?.trim() ?? null },
+    tasksDir,
     codeintel,
     limits,
     mcp,
@@ -483,8 +498,9 @@ function buildDefaults({
   void warnings;
   const base: ResolvedConfig = {
     version: CONFIG_VERSION,
-    reviewer: { apiKey: null, baseUrl: OFFICIAL_REVIEWER_BASE_URL, maxOutputTokens: null, contextWindow: null, stripModelPrefix: false, modelFallback: "off" },
+    reviewer: { apiKey: null, baseUrl: OFFICIAL_REVIEWER_BASE_URL, maxOutputTokens: null, contextWindow: null, stripModelPrefix: true, modelFallback: "off" },
     model: { default: DEFAULT_MODEL_ID, presentation: null },
+    tasksDir: null,
     codeintel: DEFAULT_CODEINTEL,
     limits: DEFAULT_LIMITS,
     mcp: null,
@@ -496,7 +512,7 @@ function buildDefaults({
   return { ...base, digest: digestOf(effectiveValues(base)) };
 }
 
-const ROOT_KEYS = ["$schema", "version", "reviewer", "model", "codeintel", "limits", "mcp"] as const;
+const ROOT_KEYS = ["$schema", "version", "reviewer", "model", "tasksDir", "codeintel", "limits", "mcp"] as const;
 const REVIEWER_KEYS = ["apiKey", "baseUrl", "maxOutputTokens", "contextWindow", "stripModelPrefix", "modelFallback"] as const;
 const MODEL_KEYS = ["default", "presentation"] as const;
 const CODEINTEL_KEYS = ["languages", "excludeGlobs"] as const;
@@ -579,6 +595,7 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
     "reviewer.modelFallback": config.reviewer.modelFallback,
     "model.default": config.model.default,
     "model.presentation": config.model.presentation,
+    "tasksDir": config.tasksDir,
     "codeintel.languages": config.codeintel.languages,
     "codeintel.excludeGlobs": config.codeintel.excludeGlobs,
   };
@@ -612,6 +629,7 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
     values["mcp.report.queue.maxEvents"] = mcp.report.queue.maxEvents;
     values["mcp.report.server"] = mcp.report.server;
     values["mcp.report.task"] = mcp.report.task;
+    values["mcp.report.legacySkillNameOnly"] = mcp.report.legacySkillNameOnly;
     if (mcp.report.tool !== undefined) {
       values["mcp.report.tool"] = mcp.report.tool;
     }
@@ -651,6 +669,9 @@ function recordOverrides(root: Record<string, unknown>, overridden: Set<string>)
   };
   mark("reviewer", asRecordOrUndefined(root.reviewer));
   mark("model", asRecordOrUndefined(root.model));
+  if (root.tasksDir !== undefined) {
+    overridden.add("tasksDir");
+  }
   mark("codeintel", asRecordOrUndefined(root.codeintel));
   const mcp = asRecordOrUndefined(root.mcp);
   if (mcp !== undefined) {
@@ -781,8 +802,9 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
   // PiAgent 运行配置（ADR-0025）。JSONC：允许注释与尾逗号。
   // 秘密（reviewer.apiKey / mcp 的 headers）只写在这里；环境变量不再被读取。
   // 配置版本：当前只支持 1，不匹配即 fail fast。
-  // 分区导航：reviewer / model（模型接入）→ codeintel（代码智能）
-  // → mcp（外发上报，缺省整块注释）→ limits（资源与行为护栏）。
+  // 分区导航：reviewer / model（模型接入）→ tasksDir（落盘根）
+  // → codeintel（代码智能）→ mcp（外发上报，缺省整块注释）
+  // → limits（资源与行为护栏）。
   "version": 1,
 
   "reviewer": {
@@ -798,11 +820,9 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
     "contextWindow": null,
     // 模型 id 前缀剥离：true = 发往网关的模型 id 剥掉最后一个 / 前的所有
     // （pan/deeseek → deeseek，覆盖 model.default / model.presentation）。
-    // 缺省 false = 原样直发（OpenRouter 等网关的合法 id 本身就带斜杠）。
-    "stripModelPrefix": false,
-    // 已废弃（ADR-0093 阶段 1）：本版不生效，保留一个版本以免旧配置突然报错；
-    // 阶段 2 删除。检视模型一律取 model.default。
-    "modelFallback": "off"
+    // 缺省 true = 只发最后一段；网关需要保留完整 id（如 OpenRouter 的
+    // vendor/model）时显式设为 false。
+    "stripModelPrefix": true
   },
 
   "model": {
@@ -811,6 +831,12 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
     // 收尾总结模型（ADR-0090 后报文 / tips 零模型调用）：null = 跟随本次检视模型。
     "presentation": ${modelPresentation}
   },
+
+  // 运行记录根（ADR-0137）：一次 run 的全部产物落 <tasksDir>/<taskId>/（runs/ + audit/ + .cache/）。
+  // null = 自动：POSIX 上 /opt 存在且可写时用 /opt/review-pi/tasks（首次运行自动创建），
+  // 否则用 ~/.PiAgent/tasks（Windows 恒走后者）。相对路径按进程 cwd 解析。
+  // 显式 --tasks-dir <dir> 优先于本键（测试 / CI / 沙箱）。
+  "tasksDir": null,
 
   // 代码智能（符号 / 引用 / 调用链）启用哪些语言。检视本体读 diff，本来就不限语言；
   // 这里只控制符号级工具的扫描范围，不影响普通检视。
@@ -854,6 +880,12 @@ ${excludeGlobLines}
   //     "tool": "report_events",
   //     // 业务 tool 开关（ADR-0045）：false = 一个业务 tool 都不调；缺省 true。
   //     "task": true,
+  //     // 临时兼容开关（ADR-0151，缺省 true）：生产 MCP server 目前只认 skillName。
+  //     // true = 只发 skillName：规则 Skill 名回填到 skillName，不发 ruleSkillName；
+  //     // false = 恢复 skillName + ruleSkillName 双字段。
+  //     // 生产 server 支持 ruleSkillName 后，删除本键与 reporter 的 legacy 转换，
+  //     // 固定回双字段；本条仅用于过渡期，不应长期保留。
+  //     "legacySkillNameOnly": true,
   //     // 事件类型收窄（仅事件通道生效）；缺省四类：run.start / run.end / phase / request.end。
   //     "include": ["run.start", "run.end", "phase", "request.end"],
   //     // 批量：积满 maxEvents 条或距首条超过 maxDelayMs 即发（毫秒）。
@@ -889,7 +921,10 @@ ${excludeGlobLines}
       "probeHealthMs": 15000,            // smoke 网关健康探针超时。
       "probeModelMs": 120000,            // smoke 模型 / 流式 / thinking 探针单次请求超时。
       "reviewTurnMs": 180000,            // 主检视回合 / 规则 Skill 会话单次请求的建立超时（流开始前的等待）。
+      "reviewTurnIdleMs": 180000,        // 流级空闲超时：响应头到达后连续无新字节即 abort 并重放；0 = 关闭。
       "oneShotMs": 300000,               // 片级报文 / 收尾总结单次请求超时。
+      "mrHardMs": 7200000,               // MR 整体硬截止（2 小时）。
+      "mrWrapUpMs": 600000               // 收尾预留（10 分钟）。
     },
     // LLM 调用重试（ADR-0051）：次数一律是「总尝试次数（含首次）」。
     // 主检视回合 / 规则 Skill 会话走 pi-ai 的流请求重试；总结 / smoke 走本仓统一重试。只有请求建立阶段可重试——流已开始后断开会显式报错，不做整回合重放。
@@ -913,8 +948,8 @@ ${excludeGlobLines}
     },
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
-    // 0–1，缺省 0.3（保留 Medium / Low 长尾，ADR-0114 / ADR-0116）；0 = 不过滤。
-    "confidence": { "min": 0.3 },
+    // 0–1，缺省 0.5（只保留 Medium / High 置信度）；0 = 不过滤。
+    "confidence": { "min": 0.5 },
     // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
@@ -949,9 +984,11 @@ ${excludeGlobLines}
     // maxGroupChars=80000 约 2,270 行；maxFileChars=120000 约 3,400 行（按 35.2 B/行）。
     // 单文件估算超过 maxGroupChars 但不超过 maxFileChars 时单独成组（大文件例外），
     // 不再整文件跳过；超过 maxFileChars 才在枚举阶段跳过。
-    // 工具预算按文件数分配：min(maxToolCallsPerGroup, maxToolCallsPerFile × 文件数)；
-    // 5 文件组默认 8 × 5 = 40 次。
+    // 工具预算统一由 limits.toolBudget.repo 决定（base 8 / perFile 8 / min 16 / max 40）；
+    // 5 文件组默认 40 次，1 文件组 16 次。
     // includeRegex / excludeRegex 匹配仓库相对 POSIX 路径；exclude 优先。
+    // 缺省 excludeRegex 跳过仓库根级隐藏路径（.github/**、.vscode/**、.eslintrc.json 等）；
+    // 只匹配以 "." 开头的相对路径，嵌套的 src/.foo 仍会检视。[] = 不按隐藏路径过滤。
     "repoScan": {
       "groupBy": "directory",            // 分组维度：directory（按目录）/ files / language / none。
       "maxFilesPerGroup": 5,             // 每组最多文件数。
@@ -959,15 +996,34 @@ ${excludeGlobLines}
       "maxGroups": 500,                  // 组数上限；超出直接报错，需收窄 --path 或显式调高。
       "maxFiles": 2000,                  // 参与扫描的文件总数上限；枚举后截断，其余记为 max-files。
       "maxFileChars": 120000,            // 单文件字符上限；超过则在枚举阶段跳过。
-      "maxToolCallsPerFile": 8,          // 每文件工具调用预算。
-      "maxToolCallsPerGroup": 40,        // 每组工具调用总预算（按文件数分配，见上方公式）。
       "maxRounds": 1,                    // 每组检视轮次上限。
-      "groupConcurrency": 1,             // 组并发数（1 = 串行）。
+      "groupConcurrency": 5,             // 组并发数（1–16，缺省 5）。
       "maxTotalTokens": 0,               // 整轮 token 上限（0 = 不限）；到达后不再启动新组。
       // groupAttempts：单组最多尝试次数（仅临时错误重试）；groupTimeBudgetMs：
-      // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试。
-      "groupAttempts": 3,
-      "groupTimeBudgetMs": 600000,
+      // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试；groupMaxMs：
+      // 单组硬时限（毫秒，0 = 不限），到点直接记 failed，其他组继续。
+      "groupAttempts": 1,
+      "groupTimeBudgetMs": 1800000,
+      "groupMaxMs": 3600000,
+      // A2 慢模型分阶段超时（仅 repo-review；PR 不读本块）：
+      // P1–P3 用 reviewTurnMs/reviewTurnIdleMs；P4–P6 用 slowPhase*。
+      // slowFromPhase 是 1-based 阶段号，P4 = 4。
+      // 660000 = 600s 首 token + 10% 余量。
+      "timeouts": {
+        "reviewTurnMs": 90000,
+        "reviewTurnIdleMs": 180000,
+        "slowPhaseTurnMs": 660000,
+        "slowPhaseIdleMs": 660000,
+        "slowFromPhase": 4,
+        "oneShotMs": 660000
+      },
+      "retry": {
+        "streamReplayBudgetMs": 1800000,
+        "reviewTurnAttempts": 2,
+        "streamAttempts": 2
+      },
+      // P4 单组检索最多读取字符（0 = 不限）；慢模型实验可降到 60000。
+      "retrievalMaxReadChars": 120000,
       "includeTests": false,             // 是否纳入测试文件（缺省 false = 跳过）。
       // git 仓库默认只检视已跟踪文件；false = 同时纳入未被 .gitignore 排除的
       // untracked 文件（旧行为）。非 git 仓库此开关不生效。
@@ -984,13 +1040,12 @@ ${excludeGlobLines}
         "semanticVerdict": { "enabled": true }  // 中间地带是否发一次性 LLM 语义裁决；false = 保守保留。
       },
       "includeRegex": [],
-      "excludeRegex": []
+      "excludeRegex": ["^\\\\."]
     },
     // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
     // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
-    // 缺省关闭，避免改变既有测量面；开启后 MR 的 Phase 5 请求字节会变化，
-    // 需要重录 replay 并重跑基线。
-    "languageRules": { "mr": false, "repo": false },
+    // 缺省开启；开启后 MR 的 Phase 5 请求字节会变化，回放 trace 需按需钉住旧值。
+    "languageRules": { "mr": true, "repo": true },
     // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
     // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
     // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；
@@ -998,13 +1053,21 @@ ${excludeGlobLines}
     // contextLines 取值 0–2000；0 = 只保留 hunk 内。
     "findingScope": { "enabled": true, "contextLines": 10 },
     // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
-    // 候选豁免。缺省在中文 tips / MCP 上报中隐藏 P2/P3 且 category 属于
-    // 可维护/可读性/可测试性的意见；reviews_all / stdout 仍保留全量。
-    // severities 空数组 = 不过滤；categories 空数组 = 不按类别限制。
+    // 候选豁免。suppress.rules 是「severity × category」规则列表：命中任一规则
+    // 即抑制；单条规则 severities 为空 = 该规则不生效，categories 为空 = 不限类别。
+    // 缺省：可测试性全等级抑制；可读性只抑制 P3。reviews_all / stdout 仍保留全量。
     "genericReview": {
       "suppress": {
-        "severities": ["P2", "P3"],      // 要抑制的严重级；空数组 = 不按严重级过滤。
-        "categories": ["可维护", "可读性", "可测试性"]  // 要抑制的类别；空数组 = 不按类别限制。
+        "rules": [
+          {
+            "severities": ["P0", "P1", "P2", "P3"],
+            "categories": ["可测试性"]
+          },
+          {
+            "severities": ["P3"],
+            "categories": ["可读性"]
+          }
+        ]
       }
     },
     // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。
@@ -1017,19 +1080,68 @@ ${excludeGlobLines}
       "maxDiffLines": 2000,              // 变更行数上限。
       "maxDiffChars": 1000000            // 过滤后 diff 字符数上限（超限直接报错；约 1.6 万–2.9 万变更行）。
     },
+    // 大 MR 整次跳过门：过滤后 files > maxFiles 或 changedLines > maxChangedLines
+    // 任一超限即整次跳过（exit 0、逐文件空 tips、mrReviewSkip）。null = 关闭该维度。
+    // files 含整文件删除；changedLines = added + removed，不含 context / 文件头 / hunk 头。
+    "mrSkip": {
+      "maxFiles": 50,
+      "maxChangedLines": 6000
+    },
     // 大 MR 分片（ADR-0039）：过滤后的 diff 超过一片预算时，按 diff --git 文件块切开
     // 分别检视（绝不切 hunk），最后把各片 findings 合并去重。
     // 单个文件本身超过 maxShardChars 时，只保留文件头 + 前缀若干个完整 hunk（尾部
     // 整 hunk 丢弃并留痕，ADR-0070），不再报错。
     // 注意：maxShardChars 应小于 maxDiffChars，否则体积门先报错、分片永不触发。
-    // 片尺寸按 128K 上下文定（ADR-0071）：单片 12 万字符 ≈ 3.1 万 tokens diff，
-    // 叠加工具往返 + 输出的固定增长 ≈ 4.5 万，峰值 ≈ 8 万（实测口径见 ADR-0071）。
+    // maxFilesPerShard 与每文件工具保底模型对齐：5 文件 full 分片总预算 64；
+    // lite 档 10 文件、总预算 80（floor 2 / cap 6，ADR-0146）。
+    // 片数 > maxShardsWarn 只告警；> maxShards 在发请求前整次跳过。
     "split": {
       "enabled": true,                   // 是否启用自动分片；false = 超预算仍单遍跑（旧行为，窗口风险自负）。
       "maxShardChars": 120000,           // 单片字符目标（约 1900–3500 变更行；峰值上下文约 8 万 tokens）。
-      "maxShards": 12,                   // 片数上限（成本护栏）；1000000/120000 最坏 9 片，12 片留余量。
+      "maxFilesPerShard": 5,             // 每片最多去重文件数。
+      "maxFilesPerShardLite": 10,        // lite 阶段档每片最多去重文件数；0 = 跟随 maxFilesPerShard。
+      "maxShards": 15,                   // 片数硬上限；超过整次跳过。
+      "maxShardsWarn": 12,               // 片数告警线；超过只告警，仍继续检视。
       "contextSummaryChars": 8000,       // 每片附带的「其他文件变更摘要」字符上限（不是证据源）。
-      "concurrency": 1                   // 同一次 review 内并行片数（1 = 串行旧行为；1–8）。
+      "concurrency": 4,                  // 同一次 review 内并行片数（1–8，缺省 4）。
+      "shardEstimateMs": 1500000         // 单波分片耗时预估（毫秒）；用于推算停止派发时间。
+    },
+    // lite 模式：跳过 Phase 1–4，只跑 Phase 5/6，固定 1 轮。
+    // auto = dispatchFiles > minFiles 或 changedLines > minChangedLines 时触发；
+    // on = 所有 MR 走 lite；off = 从不。minChangedLines = 0 表示不按行数触发。
+    "lite": {
+      "mode": "auto",
+      "minFiles": 20,
+      "minChangedLines": 0
+    },
+    // 探索计划：full 用 Phase 3 结构化 neededContext；lite 从 diff 生成确定性计划。
+    // maxPlanItems 是每片计划条目上限。
+    "exploration": {
+      "planMode": "phase3",
+      "maxPlanItems": 6,
+      "litePlanMode": "deterministic"
+    },
+    // 每文件工具预算：total = clamp(base + perFile × files, minCalls, maxCalls)；
+    // floor = min(perFileFloor, floor(total × 0.25 / files))；Phase 6 预留 phase6ReserveRatio。
+    // mode 作用于 lite 分片，modeFull 作用于 full 分片 / 单遍，modeRepo 作用于 repo 组。
+    // 上线顺序 off → shadow → enforce；full 缺省 shadow 先观察。
+    // disabledTools 只接受已实现的 review 工具名。
+    "toolBudget": {
+      "perFileFloor": 2,
+      "perFileCap": 6,
+      "perFileCapFull": 10,
+      "phase6ReserveRatio": 0.2,
+      "externalFileCap": 2,
+      "maxHopDepth": 1,
+      "mode": "enforce",
+      "modeFull": "shadow",
+      "modeRepo": "enforce",
+      "attemptMultiplier": 2,
+      "lite": { "base": 10, "perFile": 8, "minCalls": 20, "maxCalls": 80 },
+      "repo": { "base": 8, "perFile": 8, "minCalls": 16, "maxCalls": 40 },
+      "fullShard": { "base": 24, "perFile": 8, "minCalls": 32, "maxCalls": 64 },
+      "singlePass": { "maxCalls": 100 },
+      "disabledTools": ["review.search_rule", "review.search_history"]
     },
     // 规则包 zip 解压前的审计上限。
     "archive": {
