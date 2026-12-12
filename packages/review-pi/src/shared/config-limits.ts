@@ -9,6 +9,7 @@ import {
   boolOr,
   ConfigError,
   CONFIG_FILE_NAME,
+  describe,
   intOr,
   isPlainObject,
   numberOr,
@@ -24,6 +25,9 @@ import {
   type ReviewCategory,
   type ReviewSeverity,
 } from "../contracts/finding.js";
+
+/** 配置文件里 archive 大小单位：MiB（1 MiB = 1,048,576 字节）；内部一律字节 */
+const MIB = 1024 * 1024;
 
 export interface TimeoutLimits {
   readonly skillPassMs: number;
@@ -294,6 +298,10 @@ export interface ToolBudgetLimits {
 }
 
 export interface ArchiveLimits {
+  /**
+   * 两个大小字段在**配置文件里**是 MiB 整数（O-01：`maxArchiveBytes: 200` =
+   * 200 MiB），解析后在本接口及下游一律是字节。缺省 200 MiB / 400 MiB。
+   */
   readonly maxArchiveBytes: number;
   readonly maxEntries: number;
   readonly maxTotalUncompressed: number;
@@ -613,9 +621,10 @@ export const DEFAULT_LIMITS: Limits = {
     disabledTools: ["review.search_rule", "review.search_history"],
   },
   archive: {
-    maxArchiveBytes: 8 * 1024 * 1024,
+    // 配置面单位是 MiB（整数），内部一律字节：200 MiB / 400 MiB。
+    maxArchiveBytes: 200 * MIB,
     maxEntries: 2_000,
-    maxTotalUncompressed: 64 * 1024 * 1024,
+    maxTotalUncompressed: 400 * MIB,
     maxCompressionRatio: 100,
   },
   retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
@@ -1231,9 +1240,23 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   const archiveObj = optionalObject(limits.archive, "limits.archive", warnings);
   assertKnownKeys(archiveObj, ARCHIVE_KEYS, "limits.archive", warnings);
   const archive: ArchiveLimits = {
-    maxArchiveBytes: intOr(archiveObj.maxArchiveBytes, "limits.archive.maxArchiveBytes", 1, 1_000_000_000, DEFAULT_LIMITS.archive.maxArchiveBytes),
+    // 两个大小键的配置单位是 MiB；范围收紧到 M 量级，旧字节值（如 8388608）
+    // 会越界 fail fast，避免被静默当成 8,388,608 MiB。
+    maxArchiveBytes: mibOr(
+      archiveObj.maxArchiveBytes,
+      "limits.archive.maxArchiveBytes",
+      1,
+      4_096,
+      200,
+    ),
     maxEntries: intOr(archiveObj.maxEntries, "limits.archive.maxEntries", 1, 100_000, DEFAULT_LIMITS.archive.maxEntries),
-    maxTotalUncompressed: intOr(archiveObj.maxTotalUncompressed, "limits.archive.maxTotalUncompressed", 1, 10_000_000_000, DEFAULT_LIMITS.archive.maxTotalUncompressed),
+    maxTotalUncompressed: mibOr(
+      archiveObj.maxTotalUncompressed,
+      "limits.archive.maxTotalUncompressed",
+      1,
+      65_536,
+      400,
+    ),
     maxCompressionRatio: intOr(archiveObj.maxCompressionRatio, "limits.archive.maxCompressionRatio", 1, 10_000, DEFAULT_LIMITS.archive.maxCompressionRatio),
   };
 
@@ -1568,6 +1591,36 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   }
 
   return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+}
+
+/**
+ * 配置里的 MiB 整数 → 内部字节（O-01）：缺省值按 MiB 给出，解析成功一律
+ * 乘 1,048,576。越界 / 非整数 fail fast，错误里写明单位与旧字节值的迁移口径。
+ */
+function mibOr(
+  value: unknown,
+  path: string,
+  min: number,
+  max: number,
+  fallbackMiB: number,
+): number {
+  if (value === undefined) {
+    return fallbackMiB * MIB;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: ${path} must be an integer number of MiB ` +
+        `(got ${describe(value)}); the unit is MiB (1 = 1 MiB)`,
+    );
+  }
+  if (value < min || value > max) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: ${path} must be in ${String(min)}…${String(max)} MiB ` +
+        `(got ${String(value)}); the unit is MiB (1 = 1 MiB) — ` +
+        `legacy byte values must be divided by 1048576`,
+    );
+  }
+  return value * MIB;
 }
 
 /** 工具预算块（方案 §8）：profile 公式 + 分池比例 + 模式 + 禁用工具 */

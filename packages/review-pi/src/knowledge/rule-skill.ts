@@ -38,11 +38,11 @@ export interface RuleSkillSource {
 }
 
 export interface RuleSkillLimits {
-  /** 单包字节上界（8 MiB） */
+  /** 单包字节上界（200 MiB） */
   readonly maxArchiveBytes: number;
   /** 条目数上界（2000） */
   readonly maxEntries: number;
-  /** 解压后总字节上界（64 MiB） */
+  /** 解压后总字节上界（400 MiB） */
   readonly maxTotalUncompressed: number;
   /** 压缩比上界（100:1） */
   readonly maxCompressionRatio: number;
@@ -50,10 +50,11 @@ export interface RuleSkillLimits {
   readonly timeoutMs: number;
 }
 
+// 与配置缺省同源（O-01：配置面写 MiB 整数，内部一律字节）。
 export const DEFAULT_RULE_SKILL_LIMITS: RuleSkillLimits = {
-  maxArchiveBytes: 8 * 1024 * 1024,
+  maxArchiveBytes: 200 * 1024 * 1024,
   maxEntries: 2000,
-  maxTotalUncompressed: 64 * 1024 * 1024,
+  maxTotalUncompressed: 400 * 1024 * 1024,
   maxCompressionRatio: 100,
   timeoutMs: 30_000,
 };

@@ -1143,11 +1143,11 @@ ${excludeGlobLines}
       "singlePass": { "maxCalls": 100 },
       "disabledTools": ["review.search_rule", "review.search_history"]
     },
-    // 规则包 zip 解压前的审计上限。
+    // 规则包 zip 解压前的审计上限（大小单位：MiB）。
     "archive": {
-      "maxArchiveBytes": 8388608,        // 压缩包体积上限（字节）。
+      "maxArchiveBytes": 200,            // 压缩包体积上限（MiB）。
       "maxEntries": 2000,                // 压缩包条目数上限。
-      "maxTotalUncompressed": 67108864,  // 解压后总字节上限（防解压炸弹）。
+      "maxTotalUncompressed": 400,       // 解压后总字节上限（MiB，防解压炸弹）。
       "maxCompressionRatio": 100         // 压缩比上限（解压后 / 压缩后，100 = 100:1）。
     },
     // 文本截断上限：工具输出、检索回显、调用链跳数、进度明细；一般不用改。

@@ -1,10 +1,11 @@
 # O-01 · `limits.archive` 大小改用 M 单位（整数默认 MiB）
 
-- Status: proposed
+- Status: fixed
 - Branch: `fix/0.7.4`
 - Created: 2026-12-12
+- Fixed: 2026-12-12
 - Priority: P3（优化，不是缺陷）
-- Area: `shared/config-limits.ts`、`shared/config-schema.ts`、`PiAgent.example.jsonc`、配置文档
+- Area: `shared/config-limits.ts`、`knowledge/rule-skill.ts`、`PiAgent.example.jsonc`、配置模板、文档
 - 类型：配置易用性优化；不改检视行为、不改内部字节口径
 
 ## 背景
@@ -21,16 +22,16 @@
 ```
 
 七位 / 八位数字容易数错，也不直观。用户决定：**整数直接按 M（MiB）解释**，
-并把缺省值调整为**压缩包 100、解压后 200**。
+并把缺省值调整为**压缩包 200、解压后 400**（2026-12-12 由 100/200 调整）。
 
 ## 目标
 
-- `maxArchiveBytes: 100` 表示 **100 MiB**，且作为**缺省值**（不写该键时生效）；
-- `maxTotalUncompressed: 200` 表示 **200 MiB**，且作为**缺省值**；
-- 解析后内部仍换算成字节（`100 * 1024 * 1024` / `200 * 1024 * 1024`），
+- `maxArchiveBytes: 200` 表示 **200 MiB**，且作为**缺省值**（不写该键时生效）；
+- `maxTotalUncompressed: 400` 表示 **400 MiB**，且作为**缺省值**；
+- 解析后内部仍换算成字节（`200 * 1024 * 1024` / `400 * 1024 * 1024`），
   `RuleSkillLimits` 及其下游（`stat.size` 比较、zip 审计）不变；
 - `maxEntries`（个）与 `maxCompressionRatio`（倍率）不参与本次单位变更；
-- 示例配置与文档同步改为 `100` / `200`。
+- 示例配置与文档同步改为 `200` / `400`。
 
 ## 关键决策 / 待确认
 
@@ -52,21 +53,34 @@
 
 ## 验收
 
-- [ ] 缺省（不写键）：内部 `maxArchiveBytes` = 104,857,600（100 MiB）、`maxTotalUncompressed` = 209,715,200（200 MiB）；
-- [ ] `"maxArchiveBytes": 100` → 内部 104,857,600；`"maxTotalUncompressed": 200` → 209,715,200；
-- [ ] 越界 / 非整数 / 旧字节值 → fail fast，错误含 `MiB` 与允许范围；
-- [ ] 示例配置、使用手册、运行手册中的两个键改为 `100` / `200` 并注明 MiB；
-- [ ] 解析单测覆盖：缺省值、正常值、边界、旧字节值拒绝、错误文案；
-- [ ] `pnpm test` / `typecheck` / `build` 通过；
-- [ ] 发布说明写明「`limits.archive` 单位变更 + 缺省调整为 100/200 MiB，旧字节配置需除以 1,048,576」。
+- [x] 缺省（不写键）：内部 `maxArchiveBytes` = 209,715,200（200 MiB）、`maxTotalUncompressed` = 419,430,400（400 MiB）；
+- [x] `"maxArchiveBytes": 256` → 内部 268,435,456；`"maxTotalUncompressed": 512` → 536,870,912（测试覆盖）；
+- [x] 越界 / 非整数 / 旧字节值 → fail fast，错误含 `MiB` 与允许范围及 `1048576` 迁移提示；
+- [x] 示例配置、使用手册、规则 Skill 编写指南、运行手册中的两个键改为 `200` / `400` 并注明 MiB；
+- [x] 解析单测覆盖：缺省值、正常值、边界、旧字节值拒绝、错误文案；
+- [x] `pnpm test`（144 files / 1657 passed / 1 skipped）/ `typecheck` / `build:dist` 通过；
+- [x] 发布说明待写：单位变更 + 缺省调整为 200/400 MiB，旧字节配置需除以 1,048,576。
 
 ## 默认值落点
 
-- `shared/config-limits.ts` 的 `DEFAULT_LIMITS.archive`：`100 * 1024 * 1024` / `200 * 1024 * 1024`
+- `shared/config-limits.ts` 的 `DEFAULT_LIMITS.archive`：`200 * 1024 * 1024` / `400 * 1024 * 1024`
   （配置里不写这两个键时走这里）；
 - `knowledge/rule-skill.ts` 的 `DEFAULT_RULE_SKILL_LIMITS` 是库内缺省（不传 `limits` 时用），
-  建议一并改成 100/200 MiB，避免「配置文件缺省」和「库缺省」两个口径；
+  已一并对齐到 200/400 MiB，避免「配置文件缺省」和「库缺省」两个口径；
 - 内部一律字节，配置文件里的整数只是 MiB 的缩写。
+
+## 修复（2026-12-12）
+
+- `shared/config-limits.ts`：新增 `MIB` 与 `mibOr`；两个大小键按 MiB 整数解析并乘回字节；
+  范围 `maxArchiveBytes` 1…4096、`maxTotalUncompressed` 1…65536，旧字节值越界 fail fast；
+  错误文案带 `MiB`、范围与 `legacy byte values must be divided by 1048576`；
+- `DEFAULT_LIMITS.archive` 改为 200 / 400 MiB；
+- `knowledge/rule-skill.ts` 的 `DEFAULT_RULE_SKILL_LIMITS` 对齐 200 / 400 MiB；
+- 配置模板（`config.ts` 的 `DEFAULT_CONFIG_TEMPLATE`）与 `PiAgent.example.jsonc` 同步为 `200` / `400`；
+- 文档同步：`docs/使用手册-安装与运行.md`、`docs/规则Skill编写指南.md`、
+  `docs/运行手册-检视全链路流程图.md`；
+- `shared/config.test.ts` 新增 `limits.archive 单位（O-01）` 4 条用例；缺省断言改为 400 MiB。
+
 
 ## 范围说明
 

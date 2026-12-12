@@ -51,11 +51,11 @@
 ## 优化清单
 
 > 用户明确决定要做的易用性 / 可维护性改进；不是缺陷。`O-` 前缀独立编号。
-> 是否随 0.7.4 发布待定——本清单的「不做」条款仍适用，进入 0.7.4 需按例外登记。
+> 已按「只新增配置语义、不改检视行为」的例外登记进入 0.7.4（不新增配置键）。
 
 | ID | 优化项 | 优先级 | 状态 | 影响范围 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|---|
-| O-01 | `limits.archive` 大小改为 M 单位：整数默认按 MiB 解释 | P3 | TODO | 仅配置解析、默认值与示例 / 文档；`maxArchiveBytes`、`maxTotalUncompressed` 两个键；不改检视行为 | 配置 `100` = 100 MiB（压缩包缺省）、`200` = 200 MiB（解压后缺省）；越界 / 非法 fail fast 且错误里带单位；旧字节写法迁移策略写清；示例与测试同步 | [讨论](issues/O-01-archive-size-unit-m/discussion.md) |
+| O-01 | `limits.archive` 大小改为 M 单位：整数默认按 MiB 解释 | P3 | DONE | 仅配置解析、默认值与示例 / 文档；`maxArchiveBytes`、`maxTotalUncompressed` 两个键；不改检视行为 | 配置 `200` = 200 MiB（压缩包缺省）、`400` = 400 MiB（解压后缺省）；范围 1…4096 / 1…65536，旧字节值 fail fast，错误带 `MiB` 与 `1048576` 迁移提示；`DEFAULT_RULE_SKILL_LIMITS`、模板、示例与三份文档同步；`config.test.ts` 新增 4 条；`pnpm test` 144 files / 1657 passed / 1 skipped，typecheck / build:dist 通过 | [讨论](issues/O-01-archive-size-unit-m/discussion.md) |
 | O-02 | stderr 前缀开关：命令输出也带时间戳 / 级别 / 作用域 | P2（生产只收命令返回日志时 P1） | TODO | CLI stderr 行格式；默认关闭；stdout / 文件日志 / MCP / 退出码不变 | 开关开启后 stderr 每行 `<ISO> +Xs LEVEL [scope] 原文`；关闭时与 0.7.3 逐字节一致；分片行可 `grep '\[s1/2\]'`；测试覆盖开关、作用域、半行缓冲 | [讨论](issues/O-02-stderr-prefix-switch/discussion.md) |
 
 ## 缺陷登记要求
@@ -145,3 +145,4 @@ pnpm test:replay
 - 2026-12-12：B-01 全仓字段补齐——run.ts 收集组级工具 / 拒绝计数（内存，不入结果文件），resume 组从 `run.json` 补；stats 的 `tools.*` / `byName`、`rejectedByStage`、`usage.agent` / `oneShot` 切分、组 `requests` / `tools` 可用。真实全仓 `repo-real-20261212-1`（tools=6，组 requests=10）验证；144 files / 1652 passed / 1 skipped。
 - 2026-12-12：B-01 完成（DONE）——分片 `tools.byName` 改为按实际执行计数（`toolNameCounts` / `shardToolNames`），全仓补齐 `duration.phases` / `skills` / `usage.bySkill`（组内 phases 来自 timings、skills 来自进度事件；resume 组这三项缺席）。证据：`b01-b02-shard-20261212-5`（byName 求和 8 = total）、`b01-repo-skill-20261212-1`（skill 5.2s / bySkill 1 call）、resume 实跑；144 files / 1653 passed / 1 skipped。`test:replay` 5/6 为路径长度环境项，发布前在更长路径干净 worktree 复跑。
 - 2026-12-12：B-04 完成（DONE）——新增 `auditDirPath(runsRoot)`，trace artifacts 的审计路径改按 `<runsRoot>/audit` 解析；修正 `ShardRecord.auditFile` 注释；分片进程测试断言 `opencode-trace/manifest.json` 与 sessions 数。真实分片 `b01-b02-shard-20261212-6` 验证通过。
+- 2026-12-12：O-01 完成（DONE）——`limits.archive.maxArchiveBytes` / `maxTotalUncompressed` 的配置整数按 MiB 解释，缺省改为 **200 / 400 MiB**（用户调整口径），内部仍为字节；范围 1…4096 / 1…65536，旧字节值（8388608 / 67108864）越界 fail fast，错误含 `MiB` 与 `1048576` 迁移提示；`DEFAULT_RULE_SKILL_LIMITS`、配置模板、`PiAgent.example.jsonc` 与三份文档同步；`config.test.ts` 新增 4 条用例；`pnpm test` 144 files / 1657 passed / 1 skipped，typecheck / build:dist 通过。

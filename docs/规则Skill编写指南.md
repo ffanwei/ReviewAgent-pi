@@ -280,7 +280,7 @@ tags: [sql, injection, concatenation]
 
 **先拿 `--strict-rule-skill` 跑一次。** 装载失败（zip 损坏、无 SKILL.md、一包多 skill）时它直接报错而不是降级静默——包发给用户前用它自测。
 
-**体量上限**（装载审计会拦）：zip ≤ 8 MiB、条目 ≤ 2000、解压后 ≤ 64 MiB、压缩比 ≤ 100:1。
+**体量上限**（装载审计会拦）：zip ≤ 200 MiB、条目 ≤ 2000、解压后 ≤ 400 MiB、压缩比 ≤ 100:1。
 
 ---
 
