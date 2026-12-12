@@ -1,8 +1,9 @@
 # B-04 · 分片运行 trace 留痕必然写入失败（audit 路径按 runs 根解析）
 
-- Status: open
+- Status: fixed
 - Branch: `fix/0.7.4`
 - Created: 2026-12-12
+- Fixed: 2026-12-12
 - Priority: P2
 - Area: `cli/main.ts`（trace 产物组装）、`run/run-record.ts`（`ShardRecord.auditFile` 注释口径）
 - 类型：产物路径错误（trace 导出缺失；不影响检视结果 / stdout / MCP / 退出码）
@@ -77,3 +78,19 @@ record.shards.map((shard) => ({
 ## 关联
 
 - B-02：分片日志分离验证时再次确认该缺陷；两者互不依赖。
+
+## 修复（2026-12-12）
+
+- `run/run-record.ts` 新增 `auditDirPath(runsRoot)`（`<runsRoot>/audit`），与 `runDirPath` 对称；
+- `cli/main.ts` 组装 trace artifacts 时改为 `resolve(auditDirPath(runsRoot), shard.auditFile)`；
+- `run/pass-runner.ts` 的 `auditRoot` 改用同一 helper；
+- 修正 `ShardRecord.auditFile` 注释：相对**审计根**，不是 runs 根；
+- 分片进程测试新增断言：`runs/opencode-trace/manifest.json` 存在、sessions 数 = 片数、
+  stderr 不含 `trace 留痕写入失败`。
+
+## 验证
+
+- 真实分片 `b01-b02-shard-20261212-6`：exit 0，stderr `trace 留痕写入失败` 计数 0，
+  `runs/opencode-trace/manifest.json` 生成，`sessions` 2 条（s01/s02）；
+- 进程测试「分片检视」通过；全量 `pnpm test` 144 files / 1653 passed / 1 skipped；
+  typecheck / build 通过。

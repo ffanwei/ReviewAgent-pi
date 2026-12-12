@@ -49,7 +49,7 @@ import { calculateCost } from "@earendil-works/pi-ai";
 import type { Finding } from "../contracts/finding.js";
 import type { RunProgressSink } from "../contracts/progress.js";
 import type { SkillAttribution } from "../contracts/run.js";
-import { runDirPath } from "../run/run-record.js";
+import { auditDirPath, runDirPath } from "../run/run-record.js";
 import { LifecycleCollector } from "../export/lifecycle.js";
 import {
   createRequestTimelineWriter,
@@ -589,7 +589,8 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           ]
         : record.shards.map((shard) => ({
             transcriptPath: resolve(runDirPath(runsRoot), shard.transcriptFile),
-            auditPath: resolve(runDirPath(runsRoot), shard.auditFile),
+            // `ShardRecord.auditFile` 相对审计根（`<task>/audit`），不是 runs 根。
+            auditPath: resolve(auditDirPath(runsRoot), shard.auditFile),
           }));
     lifecycleRun = { runId, transcriptPaths, artifacts: lifecycleArtifacts };
     stageClock.auditMs = (stageClock.auditEndedAt ?? Date.now()) - startedAt;

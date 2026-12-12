@@ -17,7 +17,7 @@ import type {
   RuleSkillAudit,
   SkillAttribution,
 } from "../contracts/run.js";
-import { runDirPath, type ExperimentSource } from "../run/run-record.js";
+import { auditDirPath, runDirPath, type ExperimentSource } from "../run/run-record.js";
 import { loadRuleSkills, type RuleSkill } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
 import { runWithLogScope, SCOPE_LOG_FILENAME, type RunLogScope } from "../observability/log-scope.js";
@@ -148,7 +148,7 @@ export async function buildRunContext(
     modelId: resolved.modelId,
     runsRoot: input.runsRoot,
     runsDir: runDirPath(input.runsRoot),
-    auditRoot: path.join(input.runsRoot, "audit"),
+    auditRoot: auditDirPath(input.runsRoot),
     persistRecord: input.persistRecord !== false,
     boundary: resolved.boundary,
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),

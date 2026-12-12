@@ -2547,6 +2547,16 @@ test(
         expect(existsSync(path.join(runsDir, shard.transcriptFile))).toBe(true);
       }
 
+      // B-04：trace 产物的审计路径按审计根解析，分片运行也必须生成 bundle。
+      const traceManifestPath = path.join(runsDir, "opencode-trace", "manifest.json");
+      expect(existsSync(traceManifestPath)).toBe(true);
+      const traceManifest = JSON.parse(readFileSync(traceManifestPath, "utf8")) as {
+        mainSession: string;
+        sessions: string[];
+      };
+      expect(traceManifest.sessions).toHaveLength(2);
+      expect(run.stderr).not.toContain("trace 留痕写入失败");
+
       // B-02：每片写独立的 review-pi.log（与分片 run 目录同层），顶层日志只留
       // 调度 / 汇总；片内事件行带时间戳 + 级别 + 片作用域，且不串到别的片。
       const topLog = readFileSync(path.join(runsDir, "review-pi.log"), "utf8");

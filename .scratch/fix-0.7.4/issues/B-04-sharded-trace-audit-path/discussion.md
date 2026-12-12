@@ -13,3 +13,9 @@
   审计文件本身在 `audit/shards/…` 完整存在，可手工重建 trace。
 - 结论：登记为 B-04，待 B-02 收尾后决定是否随 0.7.4 一起修（一行路径修正 +
   注释纠正 + 进程级断言）。
+
+## 2026-12-12 · 修复完成
+
+- 修复点：`auditFile` 按审计根解析（新增 `auditDirPath`），并修正误导性注释。
+- 验证：真实分片 `b01-b02-shard-20261212-6` exit 0，`runs/opencode-trace/manifest.json`
+  生成且 2 个 session；stderr 不再出现 trace 失败；进程测试与全量测试通过。
