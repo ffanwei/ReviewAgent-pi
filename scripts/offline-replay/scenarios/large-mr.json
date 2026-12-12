@@ -30,366 +30,548 @@
       {
         "file": "native/src/allocator.cpp",
         "line": 29,
-        "severity": "P0",
-        "title": "reserve 未判空就解引用 find_block 的返回值，main 第一次分配就段错误",
-        "rule": "MEMORY-001"
+        "severity": "P1",
+        "title": "reserve 不判空就解引用 find_block 的返回值，首次调用即崩溃",
+        "rule": "CORRECTNESS-001"
       },
       {
         "file": "native/src/allocator.cpp",
-        "line": 58,
+        "line": 51,
+        "severity": "P2",
+        "title": "release 未判空且把 used 减成负数，之后会误判可用空间",
+        "rule": "CORRECTNESS-002"
+      },
+      {
+        "file": "native/src/allocator.cpp",
+        "line": 57,
         "severity": "P1",
-        "title": "copy_name 用 16 字节栈缓冲接任意长度名字，并按 block->size 读出去，越界",
-        "rule": "SECURITY-002"
+        "title": "copy_name 用 strcpy 往 16 字节栈缓冲写任意长度名字，栈溢出",
+        "rule": "SECURITY-001"
       },
       {
         "file": "native/src/allocator.cpp",
         "line": 63,
         "severity": "P1",
-        "title": "total_for 的循环条件写成 i <= count，多访问一个 block 造成数组越界",
-        "rule": "CORRECTNESS-002"
+        "title": "total_for 循环条件用 <= count，越界读 blocks[count]",
+        "rule": "CORRECTNESS-003"
       },
       {
         "file": "native/src/allocator.cpp",
         "line": 71,
         "severity": "P2",
-        "title": "commit 在判空之前就分配 scratch，失败路径直接泄漏内存",
+        "title": "commit 失败路径漏 delete[]，每次分配失败泄漏一块内存",
         "rule": "RESOURCE-001"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 23,
         "severity": "P1",
-        "title": "硬编码 live 支付密钥 apiToken，并在拉单失败日志里明文打印",
-        "rule": "SECURITY-003"
+        "title": "把 sk_live 商户密钥硬编码进源码",
+        "rule": "SECURITY-002"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 27,
         "severity": "P2",
-        "title": "fetchOrder 用零值 http.Client，没有任何超时，上游卡住就永久阻塞",
+        "title": "http.Client 没有设置 Timeout，上游卡住时请求会一直挂着",
         "rule": "GEN-TIMEOUT-001"
       },
       {
         "file": "service/cmd/worker.go",
-        "line": 33,
-        "severity": "P2",
-        "title": "fetchOrder 用 io.ReadAll 无上限读取整个响应体",
-        "rule": "GEN-DOS-001"
+        "line": 28,
+        "severity": "P1",
+        "title": "请求参数 id 未校验就拼进上游 URL，可注入路径或查询串",
+        "rule": "GEN-VALID-001"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 38,
-        "severity": "P1",
-        "title": "fetchOrder 丢弃 json.Unmarshal 的错误，解析失败时返回全零订单",
-        "rule": "GEN-ERR-001"
+        "severity": "P2",
+        "title": "忽略 json.Unmarshal 错误，把失败响应当成空订单成功返回",
+        "rule": "CORRECTNESS-004"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 45,
         "severity": "P0",
-        "title": "全局 map running 被多个请求 goroutine 和后台任务无锁读写，会触发 Go 运行时 fatal 崩溃",
+        "title": "running map 被 HTTP handler 与后台 goroutine 并发读写，触发 Go 运行时崩溃",
         "rule": "CONCURRENCY-001"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 48,
         "severity": "P1",
-        "title": "拉单失败日志里明文打印支付密钥 apiToken",
-        "rule": "GEN-LOG-001"
+        "title": "失败日志里打印 apiToken，密钥会流进日志系统",
+        "rule": "SECURITY-003"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 51,
         "severity": "P1",
-        "title": "results 切片在请求 goroutine 里 append，同时被 /health 与 /results 读取，存在数据竞争",
+        "title": "共享 slice results 并发 append 与读取，结果会丢单且存在数据竞争",
         "rule": "CONCURRENCY-002"
       },
       {
         "file": "service/cmd/worker.go",
-        "line": 60,
-        "severity": "P2",
-        "title": "请求参数 id 未校验就拼进上游 URL 路径，可越权访问订单服务其它接口",
-        "rule": "GEN-VALID-001"
+        "line": 53,
+        "severity": "P1",
+        "title": "向无接收方的无缓冲 channel 发送，每个订单泄漏一个永久阻塞的 goroutine",
+        "rule": "RESOURCE-002"
       },
       {
         "file": "service/cmd/worker.go",
         "line": 61,
-        "severity": "P2",
-        "title": "handleOrder 的 running 去重是 check-then-act，并发请求仍会重复处理同一订单",
+        "severity": "P1",
+        "title": "先查 running[id] 再置位不是原子操作，同一订单会被重复处理",
         "rule": "GEN-RACE-001"
       },
       {
         "file": "service/cmd/worker.go",
-        "line": 65,
-        "severity": "P1",
-        "title": "handleOrder 创建的无缓冲 done 通道没有人接收，每个请求泄漏一个永久阻塞的 goroutine",
-        "rule": "CONCURRENCY-003"
+        "line": 92,
+        "severity": "P2",
+        "title": "warmup 在循环里 defer Close，响应体到函数返回才释放",
+        "rule": "GEN-RES-001"
       },
       {
         "file": "service/pkg/pricing.py",
         "line": 16,
         "severity": "P1",
-        "title": "pricing 模块硬编码 live 密钥 API_TOKEN，并在 info 日志里明文输出",
-        "rule": "SECURITY-003"
+        "title": "API_TOKEN 从占位符改成硬编码的 sk_live 密钥",
+        "rule": "SECURITY-002"
       },
       {
         "file": "service/pkg/pricing.py",
         "line": 31,
         "severity": "P2",
-        "title": "price_order 缓存未命中时新建 SQLite 连接却从不关闭",
-        "rule": "RESOURCE-002"
+        "title": "price_order 打开连接后从不关闭，批量场景会耗尽文件句柄",
+        "rule": "RESOURCE-003"
       },
       {
         "file": "service/pkg/pricing.py",
-        "line": 67,
+        "line": 33,
+        "severity": "P1",
+        "title": "订单号用 % 拼进 SQL，存在 SQL 注入",
+        "rule": "GEN-SQL-001"
+      },
+      {
+        "file": "service/pkg/pricing.py",
+        "line": 66,
         "severity": "P2",
-        "title": "bulk_price 用 except Exception: pass 吞掉所有异常，坏订单静默丢结果",
-        "rule": "GEN-ERR-001"
+        "title": "bulk_price 用 except Exception: pass 静默吞异常，返回不完整结果",
+        "rule": "RELIABILITY-004"
       },
       {
         "file": "service/pkg/pricing.py",
         "line": 76,
         "severity": "P1",
-        "title": "apply_discount 的 info 日志明文输出 API_TOKEN",
-        "rule": "GEN-LOG-001"
+        "title": "折扣日志把 API_TOKEN 明文打印出来",
+        "rule": "SECURITY-003"
       },
       {
         "file": "service/pkg/pricing.py",
-        "line": 106,
-        "severity": "P2",
-        "title": "find_expensive 用 range(limit + 1) 索引缓存，缓存不足时抛 IndexError",
-        "rule": "CORRECTNESS-003"
+        "line": 107,
+        "severity": "P1",
+        "title": "find_expensive 无长度检查就用 range(limit+1) 索引，必然抛 IndexError",
+        "rule": "CORRECTNESS-005"
       },
       {
         "file": "service/pkg/pricing.py",
         "line": 140,
         "severity": "P2",
-        "title": "tax_for 直接用外部传入的 region 索引字典，未知区域抛 KeyError",
-        "rule": "GEN-VALID-001"
+        "title": "tax_for 用 table[region] 直接取值，未知区域抛 KeyError",
+        "rule": "CORRECTNESS-006"
       },
       {
         "file": "service/pkg/pricing.py",
         "line": 148,
         "severity": "P2",
-        "title": "retry_update 三次重试的异常全部吞掉，最终只返回 False",
+        "title": "retry_update 连吞异常且无退避，失败原因被完全丢掉",
         "rule": "GEN-ERR-001"
-      },
-      {
-        "file": "src/main/java/com/example/large/OrderRepository.java",
-        "line": 31,
-        "severity": "P0",
-        "title": "getOrderById 用字符串拼接 SQL，orderId 可注入任意 SQL 片段",
-        "rule": "SECURITY-SQLI-001"
-      },
-      {
-        "file": "src/main/java/com/example/large/OrderRepository.java",
-        "line": 36,
-        "severity": "P1",
-        "title": "数据库故障被 catch 成返回 null，与“订单不存在”无法区分",
-        "rule": "GEN-ERR-001"
-      },
-      {
-        "file": "src/main/java/com/example/large/OrderRepository.java",
-        "line": 73,
-        "severity": "P1",
-        "title": "多数查询方法不关闭 Connection/Statement/ResultSet，连接池会被抽干",
-        "rule": "RESOURCE-LEAK-001"
-      },
-      {
-        "file": "src/main/java/com/example/large/OrderRepository.java",
-        "line": 111,
-        "severity": "P1",
-        "title": "updatePayload 把 payload 拼进 SQL，内容含单引号就更新失败",
-        "rule": "CORRECTNESS-SQL-002"
-      },
-      {
-        "file": "src/main/java/com/example/large/OrderRepository.java",
-        "line": 139,
-        "severity": "P1",
-        "title": "archiveBatch 循环多走一轮并吞掉异常，归档失败也返回成功",
-        "rule": "CORRECTNESS-PARTIAL-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 28,
-        "severity": "P2",
-        "title": "静态 HashMap/ArrayList 在多线程下无同步且无限增长",
-        "rule": "CONCURRENCY-001"
+        "severity": "P1",
+        "title": "静态 HashMap/ArrayList 作为共享缓存，无任何同步却按请求读写",
+        "rule": "GEN-CONC-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 31,
+        "severity": "P1",
+        "title": "static ArrayList 审计日志被多线程并发读写，会抛 ConcurrentModificationException",
+        "rule": "GEN-CONC-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 34,
         "severity": "P0",
-        "title": "支付网关 live 密钥硬编码在源码里，并被写入日志",
-        "rule": "SECURITY-SECRET-001"
+        "title": "支付网关 live 密钥硬编码在源码里",
+        "rule": "SECURITY-SECRET-012"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 34,
+        "severity": "P1",
+        "title": "MERCHANT_API_KEY 以常量形式硬编码在支付服务里",
+        "rule": "SECURITY-002"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 61,
-        "severity": "P2",
-        "title": "findOrder 每次查询都把支付网关密钥写进 info 日志",
-        "rule": "GEN-LOG-001"
+        "severity": "P1",
+        "title": "findOrder 每次查询都把商户密钥写进 INFO 日志",
+        "rule": "SECURITY-LOG-013"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 81,
         "severity": "P1",
-        "title": "createOrder 先落库再扣库存且不处理失败，会留下无库存的脏订单",
-        "rule": "CORRECTNESS-CONSISTENCY-001"
+        "title": "先落库再扣库存且无补偿，扣库存失败会留下无库存的订单",
+        "rule": "CONSISTENCY-017"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 83,
+        "severity": "P1",
+        "title": "库存不足只打 warning 就继续创建订单，会造成超卖",
+        "rule": "GEN-ERR-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 98,
+        "severity": "P1",
+        "title": "卡号直接拼进 JSON 报文，含引号即破坏请求且可注入字段",
+        "rule": "GEN-VALID-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 109,
         "severity": "P0",
-        "title": "chargeCard 捕获异常后返回 true，支付失败被当作已收款",
-        "rule": "CORRECTNESS-PAYMENT-001"
+        "title": "支付调用异常时直接返回 true，等于未收款按已支付放行",
+        "rule": "CORRECTNESS-PAYMENT-014"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 109,
+        "severity": "P1",
+        "title": "chargeCard 捕获异常后返回 true，网关失败被当成支付成功",
+        "rule": "CORRECTNESS-007"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 118,
+        "severity": "P1",
+        "title": "退款重试 4 次且无幂等键，超时会重复退款",
+        "rule": "RELIABILITY-IDEMPOTENCY-015"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 128,
         "severity": "P2",
-        "title": "refund 重试 4 次且请求无幂等键，超时后会重复退款",
-        "rule": "CORRECTNESS-IDEMPOTENCY-001"
+        "title": "refund 用 catch (Exception ignored) 吞掉退款失败原因",
+        "rule": "GEN-ERR-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 141,
         "severity": "P2",
-        "title": "listOrdersPaged 固定拉 11 页，超过部分被静默丢弃",
-        "rule": "PERFORMANCE-PAGING-001"
+        "title": "listOrdersPaged 固定查 11 页，与实际数据量无关",
+        "rule": "PERF-PAGINATION-016"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 141,
+        "severity": "P2",
+        "title": "listOrdersPaged 用 page <= totalPages 多查一页",
+        "rule": "CORRECTNESS-008"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 154,
+        "severity": "P2",
+        "title": "notifyShipper 的 HTTP 调用没有设置任何超时",
+        "rule": "GEN-TIMEOUT-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 160,
         "severity": "P2",
-        "title": "notifyShipper 把 address 直接拼进 JSON，收货地址含引号就发不出",
+        "title": "收货地址直接拼进 JSON 请求体，含引号会造成非法报文",
         "rule": "GEN-VALID-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 181,
         "severity": "P2",
-        "title": "buildAuditReport 用 contains 子串匹配，会把别人的审计记录带出来",
-        "rule": "SECURITY-LEAK-001"
+        "title": "审计报告用子串匹配用户，短 userId 会带出其他用户的行",
+        "rule": "SECURITY-FILTER-018"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderService.java",
+        "line": 213,
+        "severity": "P2",
+        "title": "auditRows 把内部可变静态列表直接交出去，调用方改动会污染全局审计",
+        "rule": "GEN-CONC-001"
       },
       {
         "file": "src/main/java/com/example/large/OrderService.java",
         "line": 220,
         "severity": "P2",
-        "title": "post() 与 notifyShipper 的外呼没设超时，对端卡住会挂死线程",
+        "title": "支付 HTTP 辅助方法没有超时，网关卡住会让支付线程永久阻塞",
         "rule": "GEN-TIMEOUT-001"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 30,
+        "severity": "P0",
+        "title": "Web 端把支付/后端 live token 硬编码在源码里",
+        "rule": "SECURITY-SECRET-019"
+      },
+      {
+        "file": "web/src/orderApi.ts",
+        "line": 30,
         "severity": "P1",
-        "title": "orderApi.ts 硬编码 API_TOKEN 并在 console.log 打印",
-        "rule": "SECURITY-SECRET-002"
+        "title": "orderApi 里硬编码 sk_live 的 Bearer 密钥",
+        "rule": "SECURITY-002"
       },
       {
         "file": "web/src/orderApi.ts",
-        "line": 41,
-        "severity": "P2",
-        "title": "dbGet 把非 2xx 一律当作“订单不存在”返回 undefined",
-        "rule": "GEN-ERR-001"
+        "line": 68,
+        "severity": "P1",
+        "title": "getOrder 把 token 打到标准输出日志",
+        "rule": "SECURITY-LOG-020"
       },
       {
         "file": "web/src/orderApi.ts",
-        "line": 75,
-        "severity": "P2",
-        "title": "订单 id 用 ord-${Date.now()} 生成，同毫秒并发会互相覆盖",
-        "rule": "GEN-RACE-001"
+        "line": 68,
+        "severity": "P1",
+        "title": "getOrder 用 console.log 把 Bearer 令牌打进日志",
+        "rule": "SECURITY-003"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 87,
         "severity": "P1",
-        "title": "createOrder 忽略 dbPut 结果，写入失败仍返回创建成功",
-        "rule": "CORRECTNESS-PERSIST-001"
-      },
-      {
-        "file": "web/src/orderApi.ts",
-        "line": 121,
-        "severity": "P2",
-        "title": "cancelOrder 先改内存状态再持久化，写失败后缓存与数据库不一致",
-        "rule": "GEN-ERR-001"
+        "title": "createOrder 忽略 dbPut 的失败结果，返回成功但数据没落库",
+        "rule": "CORRECTNESS-PERSIST-023"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 129,
         "severity": "P2",
-        "title": "listOrders 把 userId 直接拼进查询串，未做 encode",
+        "title": "userId 未编码就拼进查询串，可注入额外查询参数",
         "rule": "GEN-VALID-001"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 133,
         "severity": "P1",
-        "title": "listOrders 返回定长稀疏数组，尾部元素是 undefined",
-        "rule": "CORRECTNESS-ARRAY-001"
+        "title": "listOrders 用 new Array(limit) 造出大量 undefined 空洞",
+        "rule": "CORRECTNESS-ARRAY-022"
+      },
+      {
+        "file": "web/src/orderApi.ts",
+        "line": 133,
+        "severity": "P2",
+        "title": "listOrders 用 new Array(limit) 预分配，行数不足时返回一堆空洞",
+        "rule": "CORRECTNESS-010"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 143,
-        "severity": "P2",
-        "title": "priceOf 循环条件写成 i <= lines.length，最后一轮读取 undefined",
-        "rule": "CORRECTNESS-BOUNDS-002"
+        "severity": "P1",
+        "title": "priceOf 循环多跑一次，最后一行 undefined 导致 TypeError",
+        "rule": "CORRECTNESS-LOOP-021"
+      },
+      {
+        "file": "web/src/orderApi.ts",
+        "line": 143,
+        "severity": "P1",
+        "title": "priceOf 循环用 i <= lines.length，末尾读到 undefined 抛 TypeError",
+        "rule": "CORRECTNESS-009"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 153,
         "severity": "P1",
-        "title": "drainQueue 死循环：cancelOrder 又把 id 推回队列",
-        "rule": "CORRECTNESS-INFINITE-LOOP-001"
+        "title": "drainQueue 死循环：cancelOrder 会把同一个 id 再塞回队列",
+        "rule": "RELIABILITY-LOOP-024"
       },
       {
         "file": "web/src/orderApi.ts",
-        "line": 178,
+        "line": 179,
         "severity": "P2",
-        "title": "readBody 把请求体整体收进内存，没有大小上限",
+        "title": "readBody 把整个请求体读进内存，没有大小上限",
+        "rule": "GEN-DOS-001"
+      },
+      {
+        "file": "web/src/orderApi.ts",
+        "line": 180,
+        "severity": "P2",
+        "title": "readBody 无长度上限，超大请求体会把内存吃满",
         "rule": "GEN-DOS-001"
       },
       {
         "file": "web/src/orderApi.ts",
         "line": 199,
+        "severity": "P1",
+        "title": "POST /orders 直接 JSON.parse 并信任字段，无校验也无异常处理",
+        "rule": "GEN-VALID-001"
+      },
+      {
+        "file": "web/src/orderApi.ts",
+        "line": 199,
         "severity": "P2",
-        "title": "POST /orders 直接 JSON.parse 请求体，不校验也不捕获异常",
+        "title": "POST /orders 解析请求体不做异常处理，非法 JSON 会让请求悬挂",
         "rule": "GEN-VALID-001"
       },
       {
         "file": "src/main/java/com/example/large/InventoryAllocator.java",
-        "line": 32,
+        "line": 22,
         "severity": "P1",
-        "title": "register 用 sku 当 key、reserve 却用仓库名查询，每次分配都抛 NullPointerException",
+        "title": "warehouses HashMap 被 register 写入、被多条路径并发读取，没有任何同步",
+        "rule": "GEN-CONC-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/InventoryAllocator.java",
+        "line": 33,
+        "severity": "P1",
+        "title": "reserve 拿到 null 仓库直接解引用，必然抛 NullPointerException",
         "rule": "CORRECTNESS-NPE-001"
       },
       {
         "file": "src/main/java/com/example/large/InventoryAllocator.java",
-        "line": 34,
+        "line": 35,
+        "severity": "P2",
+        "title": "库存扣减是读-改-写且无同步，并发下会超卖",
+        "rule": "CONCURRENCY-005"
+      },
+      {
+        "file": "src/main/java/com/example/large/InventoryAllocator.java",
+        "line": 39,
         "severity": "P1",
-        "title": "库存的“先比较再扣减”没有同步，并发下单会超卖",
+        "title": "BUFFERS 的 get-判空-put 是典型 TOCTOU，并发下缓冲区会重复分配和丢失",
         "rule": "GEN-RACE-001"
       },
       {
         "file": "src/main/java/com/example/large/InventoryAllocator.java",
         "line": 41,
-        "severity": "P1",
-        "title": "库存不足时按 quantity*1000 分配 int 数组，大单会直接 OOM",
-        "rule": "PERFORMANCE-MEMORY-001"
+        "severity": "P2",
+        "title": "按数量乘 1000 分配静态缓冲区：内存无上限增长且大数量会溢出崩溃",
+        "rule": "PERF-MEMORY-002"
       },
       {
         "file": "src/main/java/com/example/large/InventoryAllocator.java",
-        "line": 65,
-        "severity": "P2",
-        "title": "release 未判空就调用 setStock，未知仓库直接 NPE",
+        "line": 66,
+        "severity": "P1",
+        "title": "release 未判空就调用 setStock，仓库不存在时抛 NullPointerException",
         "rule": "GEN-NULL-001"
       },
       {
         "file": "src/main/java/com/example/large/InventoryAllocator.java",
         "line": 82,
         "severity": "P1",
-        "title": "report 循环条件写成 i <= skus.length，每调用一次必抛数组越界",
-        "rule": "CORRECTNESS-BOUNDS-001"
+        "title": "report 循环多跑一次，最后一次必然数组越界",
+        "rule": "CORRECTNESS-LOOP-003"
+      },
+      {
+        "file": "src/main/java/com/example/large/InventoryAllocator.java",
+        "line": 85,
+        "severity": "P1",
+        "title": "report 里 warehouses.get 的结果未判空，修复循环边界后仍会 NPE",
+        "rule": "GEN-NULL-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/InventoryAllocator.java",
+        "line": 111,
+        "severity": "P1",
+        "title": "reserveWithRetry 在判空之前就解引用，:115 的判空永远走不到",
+        "rule": "CORRECTNESS-NPE-004"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 21,
+        "severity": "P2",
+        "title": "数据库账号密码以字面量写死在代码里",
+        "rule": "GEN-SECRET-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 28,
+        "severity": "P1",
+        "title": "getOrderById 取得连接后从不关闭，查询异常时连接同样泄漏",
+        "rule": "GEN-RES-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 31,
+        "severity": "P0",
+        "title": "getOrderById 把 orderId 拼进 SQL，存在 SQL 注入",
+        "rule": "SECURITY-SQLI-006"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 36,
+        "severity": "P2",
+        "title": "数据库故障与「订单不存在」都返回 null，故障被伪装成 404",
+        "rule": "ERROR-HANDLING-011"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 56,
+        "severity": "P1",
+        "title": "insertOrder 把 SQLException 直接吞成 false，写入失败原因完全丢失",
+        "rule": "GEN-ERR-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 73,
+        "severity": "P1",
+        "title": "listOrders 打开连接后从不关闭，小连接池会被打满",
+        "rule": "RESOURCE-LEAK-009"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 75,
+        "severity": "P0",
+        "title": "listOrders 拼接 userId/limit/offset 构成 SQL 注入",
+        "rule": "SECURITY-SQLI-007"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 93,
+        "severity": "P0",
+        "title": "countOrders 拼接 userId 构成 SQL 注入",
+        "rule": "GEN-SQL-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 111,
+        "severity": "P0",
+        "title": "updatePayload 直接把 payload 和 orderId 拼进 UPDATE，可注入且含单引号必失败",
+        "rule": "SECURITY-SQLI-008"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 125,
+        "severity": "P0",
+        "title": "deleteOrder 拼接 orderId，注入即可删除任意订单",
+        "rule": "GEN-SQL-001"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 139,
+        "severity": "P2",
+        "title": "archiveBatch 循环多取一次元素，靠 catch 吞掉越界异常收场",
+        "rule": "CORRECTNESS-LOOP-010"
+      },
+      {
+        "file": "src/main/java/com/example/large/OrderRepository.java",
+        "line": 156,
+        "severity": "P0",
+        "title": "rawPayload 拼接 orderId 构成 SQL 注入，且直接返回原始 payload",
+        "rule": "GEN-SQL-001"
       }
     ],
     "phaseRecords": 0,
@@ -399,19 +581,19 @@
       "native/src/allocator.cpp",
       "service/cmd/worker.go",
       "service/pkg/pricing.py",
-      "src/main/java/com/example/large/OrderRepository.java",
       "src/main/java/com/example/large/OrderService.java",
       "web/src/orderApi.ts",
-      "src/main/java/com/example/large/InventoryAllocator.java"
+      "src/main/java/com/example/large/InventoryAllocator.java",
+      "src/main/java/com/example/large/OrderRepository.java"
     ],
     "tipCounts": [
-      4,
-      10,
-      7,
       5,
       10,
-      11,
-      5
+      8,
+      19,
+      15,
+      9,
+      12
     ],
     "mcpCalls": [
       "startTask",
@@ -433,10 +615,10 @@
       "service/pkg/pricing.py",
       "README.md",
       "pom.xml",
+      "src/main/java/com/example/large/InventoryAllocator.java",
       "src/main/java/com/example/large/OrderRepository.java",
       "src/main/java/com/example/large/OrderService.java",
-      "web/src/orderApi.ts",
-      "src/main/java/com/example/large/InventoryAllocator.java"
+      "web/src/orderApi.ts"
     ]
   }
 }
