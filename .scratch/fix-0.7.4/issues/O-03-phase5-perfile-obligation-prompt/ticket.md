@@ -1,6 +1,7 @@
 # O-03 · Phase 5 提示词「报告粒度与逐文件义务」（S-01 移植）
 
-- **Status**: TODO
+- **Status**: fixed
+- **Fixed**: 2026-12-12
 - **优先级**：P2（检视召回质量改进；**默认检视行为变更**，进发布需说明）
 - **来源**：`exp-stability` 分支提交 `a2aa785`（自包含：`phases.ts` MR/repo 两个 Phase 5
   brief 各追加一段 + `phases.test.ts` 守护测试；无其它依赖——S-02/S-04 实验代码是独立
@@ -46,3 +47,18 @@ Phase 5（深度检视）brief 追加「报告粒度与逐文件义务」段：�
 3. **replay trace 重录**：提示词变化会使 `test:replay` miss（本 map 回归门禁已记录的
    历史教训），重录后 6/6；
 4. 状态改 DONE 时在清单贴上述证据 + commit。
+
+## 实现（2026-12-12）
+
+- 按 `a2aa785` 的 `phases.ts` / `phases.test.ts` 补丁落地（等价 cherry-pick，零冲突）；
+  MR / repo 两个 Phase 5 brief 各追加「报告粒度与逐文件义务」段，审计/其它阶段字节不变；
+- `phases.test.ts` 新增守护测试，断言两个变体都包含逐文件义务句式；
+- 全量：144 files / 1666 passed / 1 skipped；typecheck / build:dist 通过；
+- replay：Phase 5 指令变化使 6 个场景全部失配；
+  - 5 个 canned corpus 场景（core-no-finding / core-single-finding /
+    reporting-single-finding / rule-skill-single-finding / shard-two-file）用 corpus 重录，
+    场景期望不变；
+  - `large-mr` 用真实网关重录（30 interactions，findings 52 → 78，`once` 自检通过）；
+  - `pnpm test:replay` 6/6；
+- 发布说明需注明：默认检视行为变更（findings 增加、精度稀释），平台侧意见量上升。
+

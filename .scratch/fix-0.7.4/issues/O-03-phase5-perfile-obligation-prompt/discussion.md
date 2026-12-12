@@ -21,3 +21,15 @@
 S-01 改默认检视行为（findings +22%、P −2.7pp），本次登记即上述规则要求的结论记录——
 **是否随 0.7.4 发布、还是顺延 0.7.5，留待线主拍板**；若进 0.7.4，发布说明需注明
 检视输出量与精度口径变化，replay trace 需重录。
+
+## 2026-12-12 · 落地：进入 0.7.4
+
+- 用户决定 O-03 进入 0.7.4。
+- 移植：按 `a2aa785` 的 `phases.ts` / `phases.test.ts` 补丁落地（等价 cherry-pick，
+  零冲突），本分支提交信息写 O-03，正文注明来源 `a2aa785`。
+- 验证：`pnpm --filter @baize/review-pi test` 144 files / 1666 passed / 1 skipped；
+  `pnpm typecheck` / `pnpm build:dist` 通过。
+- replay：Phase 5 指令变化使 6 个场景全部失配；5 个 canned corpus 场景用 corpus
+  重录（场景期望不变），`large-mr` 用真实网关重录（30 interactions，findings
+  52 → 78，`once` 自检通过）；`pnpm test:replay` 6/6。
+- 发布说明：默认检视行为变更（findings 增加、精度稀释），平台侧意见量上升。
