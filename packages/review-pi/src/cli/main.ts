@@ -55,6 +55,7 @@ import {
   createRequestTimelineWriter,
   setRequestTimelineSink,
 } from "../observability/request-timeline.js";
+import { buildMrRunStats, writeRunStatsFile, type RunStats } from "../observability/run-stats.js";
 import {
   createMcpReporter,
   resolveReportConfig,
@@ -71,7 +72,7 @@ import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { llmUsageToPiUsage } from "../provider/usage-map.js";
 import { measureDiffScale } from "../run/mr-boundary-guard.js";
 import { listChangedFilePaths } from "../run/mr-input.js";
-import { runReviewOutcome, type ReviewRunOutcome } from "../run/review-run.js";
+import { runReviewOutcome, type ReviewRunOutcome, type ReviewRunResult } from "../run/review-run.js";
 import { runExportCommand } from "./export-command.js";
 import { runCleanCommand } from "./clean-command.js";
 import { runRepoSpikeCommand } from "./repo-spike-command.js";
@@ -122,6 +123,7 @@ import {
 } from "./progress-render.js";
 import { buildStageBreakdown, type StageClock } from "./stage-clock.js";
 import {
+  createUsageLedger,
   createUsageScope,
   partitionUsage,
   type UsageLedger,
@@ -155,8 +157,17 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
   };
   // 整任务 LLM 账本（ADR-0066）：Agent / Skill / 一次性调用 / 覆盖补漏全部
   // 由 runReview 内统一写入 UsageLedger；收尾只做只读投影。
-  // 只进收尾日志，不改审计 / run.json / stdout。
-  let taskUsageLedger: UsageLedger | undefined;
+  // B-01：main 先建账本并传给 runReview——异常退出时也能拿到已发生的用量。
+  const runUsageLedger = createUsageLedger();
+  let taskUsageLedger: UsageLedger | undefined = runUsageLedger;
+  // B-01：异常路径也要能写统计；成功路径由 statsSource 覆盖。
+  let statsReviewed: ReviewRunResult | undefined;
+  let statsFailure = false;
+  // B-01：收尾统计快照。在 try 内落引用，finally 里等沉降结算后再写文件。
+  let statsSource:
+    | { readonly kind: "skipped"; readonly skipReason: string }
+    | { readonly kind: "reviewed"; readonly reviewed: ReviewRunResult; readonly status: "ok" | "partial" }
+    | undefined;
   // 缺值的规则包旗标（B 档：按未传处理，但不静默）：先喊一声再往下走，保证即使
   // 后面因别的错误早退，用户也能看到「规则包根本没装载」这个原因。
   for (const flag of args.emptyRuleSkillFlags ?? []) {
@@ -426,6 +437,10 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         stageClock.skillSpans.push({
           label: `${event.skill}（${shardLabel}round ${String(event.round)}）`,
           durationMs: startedAt !== undefined ? Date.now() - startedAt : event.durationMs,
+          skill: event.skill,
+          ...(event.skillKind !== undefined ? { skillKind: event.skillKind } : {}),
+          round: event.round,
+          ...(event.shard !== undefined ? { shard: event.shard.index } : {}),
         });
         stageClock.skillStartedAt = undefined;
       }
@@ -479,6 +494,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         fetch: globalThis.fetch,
         runsRoot,
         rep: 1,
+        usageLedger: runUsageLedger,
         ...(args.ruleSkillZips !== undefined ? { ruleSkillZips: args.ruleSkillZips } : {}),
         ...(args.ruleSkillDirs !== undefined ? { ruleSkillDirs: args.ruleSkillDirs } : {}),
         ...(args.skillDirs !== undefined ? { skillDirs: args.skillDirs } : {}),
@@ -545,9 +561,11 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         log: (line) => process.stderr.write(line),
       });
       await writeStdout(delivered.stdoutDocument);
+      statsSource = { kind: "skipped", skipReason: outcome.skip.reason };
       return 0;
     }
     const reviewed = outcome.result;
+    statsReviewed = reviewed;
     taskUsageLedger = reviewed.usageLedger;
     // 请求时间线（ADR-0076）：pass 已写过单片 / 分片文件；收尾的报文与总结
     // 属于同一次 run，续写顶层文件（追加模式，保留 pass 已写的行）。
@@ -638,8 +656,18 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     }
 
     await writeStdout(delivery.stdoutDocument);
+    const shardPartial =
+      reviewed.record.shards?.some((shard) => !shard.complete || shard.truncated) ?? false;
+    statsSource = {
+      kind: "reviewed",
+      reviewed,
+      status: shardPartial ? "partial" : "ok",
+    };
     // 截断 = 完成的一种（票面退出码契约：0 + truncated=true）
     return 0;
+  } catch (error) {
+    statsFailure = true;
+    throw error;
   } finally {
     // 收尾（ADR-0081 第 9 步）：第二段沉降 → endTask → mcp.json → lifecycle →
     // trace → flush → close。所有路径都走这里（含 run 前失败），顺序不变。
@@ -691,6 +719,71 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       setOneShotLifecycleSink(null);
       setRequestTimelineSink(null);
       postPassTimeline?.close();
+    }
+    // B-01：运行统计（新增文件，旁路）。放在沉降结算之后，总墙钟包含收尾。
+    // 成功 / 跳过走 statsSource；检视已开始但异常退出时补一份 status=failed 的快照，
+    // 保证「每次运行都写」——此时只有部分时间与已发生用量。
+    const statsKind =
+      statsSource ??
+      (statsFailure && stageClock.runStartedAt !== undefined
+        ? { kind: "failed" as const }
+        : undefined);
+    if (statsKind !== undefined) {
+      try {
+        let stats: RunStats;
+        if (statsKind.kind === "skipped") {
+          stats = buildMrRunStats({
+            taskId: args.taskId,
+            status: "skipped",
+            exitCode: 0,
+            modelId,
+            baseUrl: endpoint.baseUrl,
+            stageClock,
+            skipReason: statsKind.skipReason,
+            now: Date.now(),
+            runsRoot: runDirPath(runsRoot),
+          });
+        } else if (statsKind.kind === "failed") {
+          stats = buildMrRunStats({
+            taskId: args.taskId,
+            status: "failed",
+            exitCode: 1,
+            modelId,
+            baseUrl: endpoint.baseUrl,
+            ...(taskUsageLedger !== undefined ? { ledger: taskUsageLedger } : {}),
+            stageClock,
+            ...(statsReviewed !== undefined
+              ? {
+                  record: statsReviewed.record,
+                  reviewed: statsReviewed,
+                  skillBashCalls: statsReviewed.skillBashCalls,
+                }
+              : {}),
+            now: Date.now(),
+            runsRoot: runDirPath(runsRoot),
+          });
+        } else {
+          stats = buildMrRunStats({
+            taskId: args.taskId,
+            status: statsKind.status,
+            exitCode: 0,
+            modelId,
+            baseUrl: endpoint.baseUrl,
+            ...(taskUsageLedger !== undefined ? { ledger: taskUsageLedger } : {}),
+            stageClock,
+            record: statsKind.reviewed.record,
+            reviewed: statsKind.reviewed,
+            skillBashCalls: statsKind.reviewed.skillBashCalls,
+            now: Date.now(),
+            runsRoot: runDirPath(runsRoot),
+          });
+        }
+        await writeRunStatsFile(runDirPath(runsRoot), stats);
+      } catch (error) {
+        process.stderr.write(
+          `review-pi: 运行统计写入失败（${describeReportFailure(error)}），继续\n`,
+        );
+      }
     }
   }
 }

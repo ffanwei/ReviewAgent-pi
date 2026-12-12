@@ -2479,7 +2479,9 @@ test(
       const diff = twoFileDiffForSharding();
       expect(diff.length).toBeGreaterThan(10_000);
       const mrFile = writeMr(diff);
-      // 最小配置 + 分片预算压到下限（其余项走缺省）
+      // 最小配置 + 分片预算压到下限。语料按位置回放（片间串行），并发保持 1；
+      // 并行分片的日志隔离由 `pass-runner.test.ts` / `run-log.test.ts` 覆盖，
+      // 真实并行验证见 `.scratch/fix/0.7.4/results/` 的分片实跑留痕。
       const configText = `${JSON.stringify(
         {
           version: 1,
@@ -2543,6 +2545,26 @@ test(
       expect(record.shards.map((shard) => shard.index)).toEqual([1, 2]);
       for (const shard of record.shards) {
         expect(existsSync(path.join(runsDir, shard.transcriptFile))).toBe(true);
+      }
+
+      // B-02：每片写独立的 review-pi.log（与分片 run 目录同层），顶层日志只留
+      // 调度 / 汇总；片内事件行带时间戳 + 级别 + 片作用域，且不串到别的片。
+      const topLog = readFileSync(path.join(runsDir, "review-pi.log"), "utf8");
+      expect(topLog).toContain("review-pi: 分片检视 2 片");
+      expect(topLog).toContain("[usage] 任务总计");
+      expect(topLog).not.toContain("▶ phase 1/6 Change Understanding");
+      for (const shard of record.shards) {
+        const shardDir = path.dirname(path.join(runsDir, shard.transcriptFile));
+        const shardLog = path.join(shardDir, "review-pi.log");
+        expect(existsSync(shardLog)).toBe(true);
+        const text = readFileSync(shardLog, "utf8");
+        expect(text).toContain(`# scope: s${String(shard.index)}/2`);
+        expect(text).toContain(`[s${String(shard.index)}/2] ▶ phase 1/6 Change Understanding`);
+        // 行前缀：ISO 时间戳 + 相对耗时 + 级别
+        expect(text).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ \+\d+\.\d{3}s INFO \[s\d\/2\] ▶ phase/m);
+        // 只有本片的事件行（另一片的行不落进来）
+        const other = shard.index === 1 ? 2 : 1;
+        expect(text).not.toContain(`[s${String(other)}/2]`);
       }
 
       // session 索引 v2：两条主转录（按片序），无 skill
@@ -4375,6 +4397,19 @@ test(
       );
 
       expect(run.status).toBe(0);
+      // B-01：跳过路径也写统计（status=skipped，零用量、无 runs[]）。
+      const statsPath = path.join(outDir, CLI_TASK_ID, "runs", "review-stats.json");
+      expect(existsSync(statsPath)).toBe(true);
+      const stats = JSON.parse(readFileSync(statsPath, "utf8")) as {
+        status: string;
+        skipReason?: string;
+        runs: unknown[];
+        requests: { calls: number };
+      };
+      expect(stats.status).toBe("skipped");
+      expect(stats.skipReason).toBeTruthy();
+      expect(stats.runs).toEqual([]);
+      expect(stats.requests.calls).toBe(0);
       // 跳过路径终态用 mrReviewSkip 替代 endTask（ADR-0132）。
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
@@ -4692,6 +4727,18 @@ test(
       const repoLog = readFileSync(path.join(outDir, "runs", "review-pi.log"), "utf8");
       expect(repoLog).toContain("# taskId: repo-t1");
       expect(repoLog).toContain("fullRepoReportReviewResult");
+      // B-02：组检视过程写组自己的日志（即使 --no-progress 没有事件行，也留下
+      // 带作用域标签的日志头），顶层日志只留调度、组结果与上报行。
+      const groupDirs = readdirSync(path.join(outDir, "runs"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^g\d{3}-/.test(entry.name))
+        .map((entry) => entry.name);
+      expect(groupDirs).toHaveLength(1);
+      const groupLog = readFileSync(
+        path.join(outDir, "runs", groupDirs[0] as string, "review-pi.log"),
+        "utf8",
+      );
+      expect(groupLog).toContain("# scope: group 1");
+      expect(repoLog).not.toContain("# scope: group ");
       // ADR-0134：全仓也写与 PR 同形的 mcp.json（四个工具的输入/输出/时间）。
       const mcpLogPath = path.join(outDir, "runs", "mcp.json");
       expect(existsSync(mcpLogPath)).toBe(true);
