@@ -12,9 +12,10 @@ import { REVIEW_PI_VERSION } from "../shared/version.js";
  * 纪律：
  * - **旁路**：日志打开 / 写入失败绝不影响检视与退出码；
  * - 日志头写产品版本（ADR-0079）：拿回 `review-pi.log` 即知装的是哪一版；
- * - stderr 原样镜像（进度、告警、降级原因都在里面），不改变任何调用方的输出；
+ * - stderr 全量镜像（进度、告警、降级原因都在里面），镜像本身不改原文；
  * - **文件侧**每行加 `时间戳 + 相对耗时 + 级别 + 作用域`（B-02）：并行分片的
- *   行序不再只能靠肉眼猜；stderr 保持原样，终端体验不变；
+ *   行序不再只能靠肉眼猜；**stderr 侧非 TTY 同样加前缀**（O-02 方案 B：
+ *   生产 / CI 被管道采集时可直接排序、过滤；TTY 保持原样，交互体验不变）；
  * - **分片 / 分组日志分离**（B-02）：当执行器用 `runWithLogScope` 包住一片 /
  *   一组时，作用域内的行只写该作用域自己的 `review-pi.log`（分片在
  *   `runs/shards/attempt-…/sNN/`、全仓组在 `runs/<group>/`），顶层日志保留
@@ -36,6 +37,13 @@ export interface RunLogOptions {
   readonly taskId?: string;
   /** 时钟注入（测试用；缺省 `new Date()`） */
   readonly now?: () => Date;
+  /**
+   * stderr 事件行前缀（O-02，方案 B）：`<ISO> +Xs LEVEL [scope] 原文`。
+   *
+   * 缺省按 TTY 自动判定：**非 TTY 开启**（生产 / CI / 被 Java 管道采集），
+   * TTY 关闭（保持交互终端的 `\r` 状态行与原有观感）。测试可显式覆盖。
+   */
+  readonly stderrPrefix?: boolean;
 }
 
 export interface RunLog {
@@ -71,6 +79,11 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
   const rawWrite = process.stderr.write;
   let closed = false;
   let pending = "";
+  // stderr 侧独立缓冲（O-02）：不能与文件侧 pending 共用，否则 detail() 的
+  // 堆栈半行会与 stderr 的半行串在一起。
+  const stderrPrefix = options.stderrPrefix ?? process.stderr.isTTY !== true;
+  let stderrPending = "";
+  const stderrCallbacks: Array<() => void> = [];
 
   /** 已写过的作用域文件（首次 truncate，之后 append——保留同 attempt 的重试过程） */
   const writtenScopeFiles = new Set<string>();
@@ -194,17 +207,73 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
     }
   }
 
+  /** `write(text, encoding?, callback?)` 里的回调（Node 两种签名都支持） */
+  function callbackOf(args: readonly unknown[]): (() => void) | undefined {
+    const candidate = args.length >= 3 ? args[2] : args[1];
+    return typeof candidate === "function" ? (candidate as () => void) : undefined;
+  }
+
+  /**
+   * O-02：stderr 侧按行加前缀后写原流。与文件侧独立缓冲；TTY 的 `\r`
+   * 状态行（不含换行的重绘）原样放行，避免破坏终端。
+   */
+  function writeStderrPrefixed(text: string, args: unknown[]): boolean {
+    if (text.startsWith("\r") && !text.includes("\n")) {
+      return (rawWrite as (...inner: unknown[]) => boolean).apply(process.stderr, args);
+    }
+    stderrPending += text;
+    const lines = stderrPending.split("\n");
+    stderrPending = lines.pop() ?? "";
+    const callback = callbackOf(args);
+    if (lines.length === 0) {
+      if (callback !== undefined) {
+        stderrCallbacks.push(callback);
+      }
+      return true;
+    }
+    const scope = currentLogScope();
+    const out = lines
+      .map((line) => {
+        const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+        return `${prefixLine(clean, scope)}\n`;
+      })
+      .join("");
+    const stored = stderrCallbacks.splice(0);
+    const done = (): void => {
+      for (const pendingCallback of stored) {
+        pendingCallback();
+      }
+      callback?.();
+    };
+    return (rawWrite as (...inner: unknown[]) => boolean).call(process.stderr, out, done);
+  }
+
   const tee = ((...args: unknown[]): boolean => {
+    const chunk = args[0];
+    let text: string | undefined;
     if (!closed) {
-      const chunk = args[0];
       try {
         if (typeof chunk === "string") {
-          writePrefixed(chunk);
+          text = chunk;
         } else if (chunk instanceof Uint8Array) {
-          writePrefixed(Buffer.from(chunk).toString("utf8"));
+          text = Buffer.from(chunk).toString("utf8");
         }
       } catch {
-        // 日志是旁路：写失败绝不影响正常 stderr 输出
+        // 日志是旁路：解码失败按原样透传
+      }
+      if (text !== undefined) {
+        try {
+          writePrefixed(text);
+        } catch {
+          // 日志是旁路：写失败绝不影响正常 stderr 输出
+        }
+        if (stderrPrefix) {
+          try {
+            return writeStderrPrefixed(text, args);
+          } catch {
+            // 前缀失败时回落到原样透传，保证 stderr 不丢
+          }
+        }
       }
     }
     return (rawWrite as (...inner: unknown[]) => boolean).apply(process.stderr, args);
@@ -242,6 +311,28 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
           // 旁路
         }
         pending = "";
+      }
+      if (stderrPending.length > 0) {
+        try {
+          const scope = currentLogScope();
+          const clean = stderrPending.endsWith("\r")
+            ? stderrPending.slice(0, -1)
+            : stderrPending;
+          (rawWrite as (...inner: unknown[]) => boolean).call(
+            process.stderr,
+            prefixLine(clean, scope),
+          );
+        } catch {
+          // 旁路
+        }
+        stderrPending = "";
+      }
+      for (const pendingCallback of stderrCallbacks.splice(0)) {
+        try {
+          pendingCallback();
+        } catch {
+          // 旁路：回调失败不影响关闭
+        }
       }
       for (const handle of scopeHandles.values()) {
         try {

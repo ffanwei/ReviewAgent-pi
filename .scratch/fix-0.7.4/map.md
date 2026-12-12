@@ -56,7 +56,7 @@
 | ID | 优化项 | 优先级 | 状态 | 影响范围 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|---|
 | O-01 | `limits.archive` 大小改为 M 单位：整数默认按 MiB 解释 | P3 | DONE | 仅配置解析、默认值与示例 / 文档；`maxArchiveBytes`、`maxTotalUncompressed` 两个键；不改检视行为 | 配置 `200` = 200 MiB（压缩包缺省）、`400` = 400 MiB（解压后缺省）；范围 1…4096 / 1…65536，旧字节值 fail fast，错误带 `MiB` 与 `1048576` 迁移提示；`DEFAULT_RULE_SKILL_LIMITS`、模板、示例与三份文档同步；`config.test.ts` 新增 4 条；`pnpm test` 144 files / 1657 passed / 1 skipped，typecheck / build:dist 通过 | [讨论](issues/O-01-archive-size-unit-m/discussion.md) |
-| O-02 | stderr 前缀开关：命令输出也带时间戳 / 级别 / 作用域 | P2（生产只收命令返回日志时 P1） | TODO | CLI stderr 行格式；默认关闭；stdout / 文件日志 / MCP / 退出码不变 | 开关开启后 stderr 每行 `<ISO> +Xs LEVEL [scope] 原文`；关闭时与 0.7.3 逐字节一致；分片行可 `grep '\[s1/2\]'`；测试覆盖开关、作用域、半行缓冲 | [讨论](issues/O-02-stderr-prefix-switch/discussion.md) |
+| O-02 | stderr 前缀：非 TTY 默认带时间戳 / 级别 / 作用域 | P2（生产只收命令返回日志时 P1） | DONE | CLI stderr 行格式；TTY 不变；stdout / 文件日志 / MCP / 退出码不变 | 非 TTY 默认每行 `<ISO> +Xs LEVEL [scope] 原文`；TTY 逐字节不变；`\r` 状态行原样；文件侧不重复加；`run-log.test.ts` 新增 6 条（默认开启 / 关闭 / scope / 多行半行 / `\r` / 回调），进程测试兼容前缀并新增断言；144 files / 1665 passed / 1 skipped，typecheck / build:dist 通过 | [讨论](issues/O-02-stderr-prefix-switch/discussion.md) |
 
 ## 缺陷登记要求
 
@@ -147,3 +147,4 @@ pnpm test:replay
 - 2026-12-12：B-04 完成（DONE）——新增 `auditDirPath(runsRoot)`，trace artifacts 的审计路径改按 `<runsRoot>/audit` 解析；修正 `ShardRecord.auditFile` 注释；分片进程测试断言 `opencode-trace/manifest.json` 与 sessions 数。真实分片 `b01-b02-shard-20261212-6` 验证通过。
 - 2026-12-12：O-01 完成（DONE）——`limits.archive.maxArchiveBytes` / `maxTotalUncompressed` 的配置整数按 MiB 解释，缺省改为 **200 / 400 MiB**（用户调整口径），内部仍为字节；范围 1…4096 / 1…65536，旧字节值（8388608 / 67108864）越界 fail fast，错误含 `MiB` 与 `1048576` 迁移提示；`DEFAULT_RULE_SKILL_LIMITS`、配置模板、`PiAgent.example.jsonc` 与三份文档同步；`config.test.ts` 新增 4 条用例；`pnpm test` 144 files / 1657 passed / 1 skipped，typecheck / build:dist 通过。
 - 2026-12-12：B-03 完成（DONE，范围收紧）——`normalizeRuleId` 改为 `extractRuleId`：只有 `规则ID：<数字>` 标记产生 `ruleId`；MCP `reviewTips.ruleId` 未命中为 `null`，`reviews_all.ruleId` 不落键，`reviews_tips_zh.ruleId` 空串；规则 / 流程 Skill 简报改为填完整标记；`Finding.rule`、同根因去重、审计 `ruleIds` 保持不变；规则目录成员校验留待后续版本。144 files / 1659 passed / 1 skipped，typecheck / build:dist 通过；Skill 简报字节变化需重录 replay。
+- 2026-12-12：O-02 完成（DONE，方案 B）——不设开关：非 TTY（生产 / CI / Java 管道）默认给 stderr 每行加 `<ISO> +Xs LEVEL [scope]`，TTY 保持原样；stderr 侧独立半行缓冲、`\r` 状态行原样、write 回调保留；文件日志不重复加。`run-log.test.ts` 新增 6 条，进程测试兼容并新增前缀断言；144 files / 1665 passed / 1 skipped，typecheck / build:dist 通过。非 TTY stderr 属有意契约变化，发布说明需提示按行首解析的脚本改为包含匹配。

@@ -2524,11 +2524,15 @@ test(
       expect(run.stderr).toContain("review-pi: 覆盖账本 candidate");
       expect(run.stderr).not.toContain("\r");
 
+      // O-02：非 TTY stderr 每行带时间戳 / 级别 / scope（分片行保留 [sN/M]）
+      expect(run.stderr).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\S+ \+\d+\.\d{3}s INFO \[s1\/2\] ▶ phase 1\/6/m,
+      );
       // ADR-0084：分片账本的 stages 百分比之和不超过 100%（auditMs 不再与
       // 片间报文重叠）；7 行阶段恒定存在。
       const stageLines = run.stderr
         .split("\n")
-        .filter((line) => line.startsWith("[time] 阶段 | "));
+        .filter((line) => line.includes("[time] 阶段 | "));
       expect(stageLines).toHaveLength(7);
       const stagePct = stageLines.reduce((sum, line) => {
         const match = /\(([0-9]+\.[0-9])%\)$/.exec(line);
