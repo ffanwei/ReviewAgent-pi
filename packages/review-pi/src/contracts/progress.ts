@@ -79,6 +79,8 @@ export type RunProgressEvent =
       readonly state: "start";
       readonly round: number;
       readonly skill: string;
+      /** skill 车道（ADR-0144）：流程 / 规则；缺席 = 旧事件 */
+      readonly skillKind?: "rule" | "flow";
       readonly shard?: ShardLabel;
     }
   | {
@@ -86,6 +88,8 @@ export type RunProgressEvent =
       readonly state: "end";
       readonly round: number;
       readonly skill: string;
+      /** skill 车道（ADR-0144）：流程 / 规则；缺席 = 旧事件 */
+      readonly skillKind?: "rule" | "flow";
       readonly durationMs: number;
       readonly status: RuleSkillPassStatus;
       readonly requestCount: number;

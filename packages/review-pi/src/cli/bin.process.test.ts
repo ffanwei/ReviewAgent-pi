@@ -620,7 +620,7 @@ function skillFindingCorpusForReport(): FakeReply[] {
     title: "哨兵 skill 意见",
     description: "skill 会话产出的哨兵意见。",
     evidence: ["README.md:1"],
-    rule: "sample-rule",
+    rule: "规则ID：1852",
     confidence: 0.5,
     tips: {
       review: "[缺陷类型] 哨兵 skill 意见。影响评估：仅测试。",
@@ -2479,7 +2479,9 @@ test(
       const diff = twoFileDiffForSharding();
       expect(diff.length).toBeGreaterThan(10_000);
       const mrFile = writeMr(diff);
-      // 最小配置 + 分片预算压到下限（其余项走缺省）
+      // 最小配置 + 分片预算压到下限。语料按位置回放（片间串行），并发保持 1；
+      // 并行分片的日志隔离由 `pass-runner.test.ts` / `run-log.test.ts` 覆盖，
+      // 真实并行验证见 `.scratch/fix/0.7.4/results/` 的分片实跑留痕。
       const configText = `${JSON.stringify(
         {
           version: 1,
@@ -2522,11 +2524,15 @@ test(
       expect(run.stderr).toContain("review-pi: 覆盖账本 candidate");
       expect(run.stderr).not.toContain("\r");
 
+      // O-02：非 TTY stderr 每行带时间戳 / 级别 / scope（分片行保留 [sN/M]）
+      expect(run.stderr).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\S+ \+\d+\.\d{3}s INFO \[s1\/2\] ▶ phase 1\/6/m,
+      );
       // ADR-0084：分片账本的 stages 百分比之和不超过 100%（auditMs 不再与
       // 片间报文重叠）；7 行阶段恒定存在。
       const stageLines = run.stderr
         .split("\n")
-        .filter((line) => line.startsWith("[time] 阶段 | "));
+        .filter((line) => line.includes("[time] 阶段 | "));
       expect(stageLines).toHaveLength(7);
       const stagePct = stageLines.reduce((sum, line) => {
         const match = /\(([0-9]+\.[0-9])%\)$/.exec(line);
@@ -2543,6 +2549,36 @@ test(
       expect(record.shards.map((shard) => shard.index)).toEqual([1, 2]);
       for (const shard of record.shards) {
         expect(existsSync(path.join(runsDir, shard.transcriptFile))).toBe(true);
+      }
+
+      // B-04：trace 产物的审计路径按审计根解析，分片运行也必须生成 bundle。
+      const traceManifestPath = path.join(runsDir, "opencode-trace", "manifest.json");
+      expect(existsSync(traceManifestPath)).toBe(true);
+      const traceManifest = JSON.parse(readFileSync(traceManifestPath, "utf8")) as {
+        mainSession: string;
+        sessions: string[];
+      };
+      expect(traceManifest.sessions).toHaveLength(2);
+      expect(run.stderr).not.toContain("trace 留痕写入失败");
+
+      // B-02：每片写独立的 review-pi.log（与分片 run 目录同层），顶层日志只留
+      // 调度 / 汇总；片内事件行带时间戳 + 级别 + 片作用域，且不串到别的片。
+      const topLog = readFileSync(path.join(runsDir, "review-pi.log"), "utf8");
+      expect(topLog).toContain("review-pi: 分片检视 2 片");
+      expect(topLog).toContain("[usage] 任务总计");
+      expect(topLog).not.toContain("▶ phase 1/6 Change Understanding");
+      for (const shard of record.shards) {
+        const shardDir = path.dirname(path.join(runsDir, shard.transcriptFile));
+        const shardLog = path.join(shardDir, "review-pi.log");
+        expect(existsSync(shardLog)).toBe(true);
+        const text = readFileSync(shardLog, "utf8");
+        expect(text).toContain(`# scope: s${String(shard.index)}/2`);
+        expect(text).toContain(`[s${String(shard.index)}/2] ▶ phase 1/6 Change Understanding`);
+        // 行前缀：ISO 时间戳 + 相对耗时 + 级别
+        expect(text).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ \+\d+\.\d{3}s INFO \[s\d\/2\] ▶ phase/m);
+        // 只有本片的事件行（另一片的行不落进来）
+        const other = shard.index === 1 ? 2 : 1;
+        expect(text).not.toContain(`[s${String(other)}/2]`);
       }
 
       // session 索引 v2：两条主转录（按片序），无 skill
@@ -2980,7 +3016,7 @@ test(
       // 显示名 = 传入 skill 目录 `.../general-code-review` 的最后一段
       expect(tips?.[0]?.ruleSkillName).toBe("general-code-review");
       expect(tips?.[0]).not.toHaveProperty("skillName");
-      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      expect(tips?.[0]?.ruleId).toBe("1852");
       // 主路径没有来源表的文件仍是空包，不带归属字段
       for (const call of business.filter(
         (item) => item.name === "mrReviewResult" && item.args.filePath !== "README.md",
@@ -3040,7 +3076,7 @@ test(
       expect(tips).toHaveLength(1);
       expect(tips?.[0]?.skillName).toBe("general-code-review");
       expect(tips?.[0]).not.toHaveProperty("ruleSkillName");
-      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      expect(tips?.[0]?.ruleId).toBe("1852");
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },
@@ -4375,6 +4411,19 @@ test(
       );
 
       expect(run.status).toBe(0);
+      // B-01：跳过路径也写统计（status=skipped，零用量、无 runs[]）。
+      const statsPath = path.join(outDir, CLI_TASK_ID, "runs", "review-stats.json");
+      expect(existsSync(statsPath)).toBe(true);
+      const stats = JSON.parse(readFileSync(statsPath, "utf8")) as {
+        status: string;
+        skipReason?: string;
+        runs: unknown[];
+        requests: { calls: number };
+      };
+      expect(stats.status).toBe("skipped");
+      expect(stats.skipReason).toBeTruthy();
+      expect(stats.runs).toEqual([]);
+      expect(stats.requests.calls).toBe(0);
       // 跳过路径终态用 mrReviewSkip 替代 endTask（ADR-0132）。
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
@@ -4692,6 +4741,18 @@ test(
       const repoLog = readFileSync(path.join(outDir, "runs", "review-pi.log"), "utf8");
       expect(repoLog).toContain("# taskId: repo-t1");
       expect(repoLog).toContain("fullRepoReportReviewResult");
+      // B-02：组检视过程写组自己的日志（即使 --no-progress 没有事件行，也留下
+      // 带作用域标签的日志头），顶层日志只留调度、组结果与上报行。
+      const groupDirs = readdirSync(path.join(outDir, "runs"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^g\d{3}-/.test(entry.name))
+        .map((entry) => entry.name);
+      expect(groupDirs).toHaveLength(1);
+      const groupLog = readFileSync(
+        path.join(outDir, "runs", groupDirs[0] as string, "review-pi.log"),
+        "utf8",
+      );
+      expect(groupLog).toContain("# scope: group 1");
+      expect(repoLog).not.toContain("# scope: group ");
       // ADR-0134：全仓也写与 PR 同形的 mcp.json（四个工具的输入/输出/时间）。
       const mcpLogPath = path.join(outDir, "runs", "mcp.json");
       expect(existsSync(mcpLogPath)).toBe(true);

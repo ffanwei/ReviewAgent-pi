@@ -58,6 +58,23 @@ test("Phase 5 示例演示两条候选的数组边界", () => {
   }
 });
 
+// S-01（exp-stability）：跨文件/同文件多位置不折叠 + 逐文件过一遍的义务。
+// 依据：21+ 会话诊断——模型自发把镜像重复代码合并进一个文件报（lvgl style.c ↔
+// obj_parser），普查 B+A2 桶占 miss 的 27–31%；措辞对齐 OCR 的正向义务表述。
+test("Phase 5（MR / repo）要求逐文件报告，不折叠跨文件或同文件多位置重复（S-01）", () => {
+  for (const instruction of [
+    PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+    SCAN_PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+  ]) {
+    expect(instruction).toContain("每个文件位置各报一条候选");
+    expect(instruction).toContain("不得因为另一个文件已报而省略本文件");
+    expect(instruction).toContain("不得把跨文件重复折叠成一条");
+    expect(instruction).toContain("同一文件内不同位置的问题也各报一条");
+    expect(instruction).toContain("都单独过过一遍");
+    expect(instruction).toContain("不是跳过它的理由");
+  }
+});
+
 test("测试文件提示只挂在 Phase 5，其余阶段逐字节等于原指令", () => {
   PHASE_INSTRUCTIONS.forEach((instruction, index) => {
     const skipped = buildPhaseInstruction(index, true);

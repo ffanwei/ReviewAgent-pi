@@ -52,10 +52,17 @@ test("规则 Skill + 流程 Skill：ruleSkillName / skillName / ruleId 同时在
 });
 
 test("只有规则 Skill：skillName 缺席，ruleSkillName / ruleId 在场", () => {
+  const item = finding({ rule: "规则ID：1852" });
+  const out = attachSkillAttribution([item], mapOf([item, { ruleSkillName: "rule-b" }]));
+  expect(out[0]).toMatchObject({ ruleSkillName: "rule-b", ruleId: "1852" });
+  expect(out[0]).not.toHaveProperty("skillName");
+});
+
+test("规则 Skill 但 rule 不是标记：ruleId 不落键（B-03）", () => {
   const item = finding({ rule: "GEN-SQL-001" });
   const out = attachSkillAttribution([item], mapOf([item, { ruleSkillName: "rule-b" }]));
-  expect(out[0]).toMatchObject({ ruleSkillName: "rule-b", ruleId: "GEN-SQL-001" });
-  expect(out[0]).not.toHaveProperty("skillName");
+  expect(out[0]).toMatchObject({ ruleSkillName: "rule-b" });
+  expect(out[0]).not.toHaveProperty("ruleId");
 });
 
 test("rule 为空：ruleId 不落键", () => {
@@ -88,5 +95,6 @@ test("分片重编号后的 F001… 仍按内容键命中", () => {
     [renumbered],
     mapOf([original, { ruleSkillName: "rule-a" }]),
   );
-  expect(out[0]).toMatchObject({ id: "F017", ruleSkillName: "rule-a", ruleId: "GEN-NULL-001" });
+  expect(out[0]).toMatchObject({ id: "F017", ruleSkillName: "rule-a" });
+  expect(out[0]).not.toHaveProperty("ruleId");
 });

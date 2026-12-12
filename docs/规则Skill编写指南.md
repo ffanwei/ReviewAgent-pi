@@ -144,7 +144,7 @@ skill 会话结束的方式是：最后一条 assistant 回复**是一个 JSON �
 | `file` / `line` | 仓库相对 POSIX 路径；`line` 为 ≥1 整数，**指向 MR 应用后的行号** |
 | `title` / `description` | 一句话标题 + 缺陷与影响说明；**英文** |
 | `evidence` | **字符串数组，必填**。每条 = `path:line — 摘录` 形态。没有证据的候选会被 `NO_EVIDENCE` 丢弃——这是第一大死因 |
-| `rule` | 命中的规则 id（你 `rules/*.md` frontmatter 里的 `id`）；映射不到单条规则时才用 skill 名 |
+| `rule` | 命中规则的标识：`rules/*.md` 里有 `#### 规则ID：<数字>` 时填**完整标记**（如 `"规则ID：1852"`，不要只填数字）；否则填 frontmatter 的 `id`（如 `ACME-SQL-001`）；映射不到单条规则时才用 skill 名。**只有 `规则ID：<数字>` 形态会作为平台 `ruleId` 上报**，其它形态只留在 finding / 审计里。 |
 | `confidence` | 0–1 之间数字 |
 
 两条语义纪律（拦截链之外的「软约束」，但直接决定你的产出价值）：
@@ -280,7 +280,7 @@ tags: [sql, injection, concatenation]
 
 **先拿 `--strict-rule-skill` 跑一次。** 装载失败（zip 损坏、无 SKILL.md、一包多 skill）时它直接报错而不是降级静默——包发给用户前用它自测。
 
-**体量上限**（装载审计会拦）：zip ≤ 8 MiB、条目 ≤ 2000、解压后 ≤ 64 MiB、压缩比 ≤ 100:1。
+**体量上限**（装载审计会拦）：zip ≤ 200 MiB、条目 ≤ 2000、解压后 ≤ 400 MiB、压缩比 ≤ 100:1。
 
 ---
 

@@ -17,9 +17,10 @@ import type {
   RuleSkillAudit,
   SkillAttribution,
 } from "../contracts/run.js";
-import { runDirPath, type ExperimentSource } from "../run/run-record.js";
+import { auditDirPath, runDirPath, type ExperimentSource } from "../run/run-record.js";
 import { loadRuleSkills, type RuleSkill } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
+import { runWithLogScope, SCOPE_LOG_FILENAME, type RunLogScope } from "../observability/log-scope.js";
 import { withRequestTimelineAppend, runWithRequestTimelineScope } from "../observability/request-timeline.js";
 import { createUsageLedger, createUsageScope, type UsageLedger } from "../observability/usage-ledger.js";
 import type { ConfigSnapshot } from "../shared/config.js";
@@ -147,7 +148,7 @@ export async function buildRunContext(
     modelId: resolved.modelId,
     runsRoot: input.runsRoot,
     runsDir: runDirPath(input.runsRoot),
-    auditRoot: path.join(input.runsRoot, "audit"),
+    auditRoot: auditDirPath(input.runsRoot),
     persistRecord: input.persistRecord !== false,
     boundary: resolved.boundary,
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),
@@ -185,6 +186,26 @@ export async function buildRunContext(
 export type PassDescriptor =
   | { readonly kind: "single"; readonly diff: string }
   | { readonly kind: "shard"; readonly shard: Shard; readonly total: number };
+
+/**
+ * 片级日志作用域（B-02）：分片在自己的 run 目录写独立 `review-pi.log`，
+ * 顶层日志只留调度、汇总与跨片错误。单遍不设作用域——目录就是顶层，
+ * 再设会出现「同一文件当作用域文件 truncate」。
+ */
+function passLogScope(descriptor: PassDescriptor, runDir: string): RunLogScope | undefined {
+  if (descriptor.kind !== "shard") {
+    return undefined;
+  }
+  return {
+    label: `s${String(descriptor.shard.index)}/${String(descriptor.total)}`,
+    file: path.join(runDir, SCOPE_LOG_FILENAME),
+  };
+}
+
+function withPassLogScope<T>(descriptor: PassDescriptor, runDir: string, fn: () => T): T {
+  const scope = passLogScope(descriptor, runDir);
+  return scope === undefined ? fn() : runWithLogScope(scope, fn);
+}
 
 /** 装配结果：执行器直接用 `input`，回调侧用 `label` / `files` / `runDir` */
 export interface BuiltPass {
@@ -308,7 +329,9 @@ async function runPassesSerial(
     }
     const built = buildPass(context, descriptor, startedAt);
     const observer = observePassEmit(built.input.emit, now);
-    const passPromise = runPass({ ...built.input, emit: observer.emit });
+    const passPromise = withPassLogScope(descriptor, built.runDir, () =>
+      runPass({ ...built.input, emit: observer.emit }),
+    );
     let pass: ReviewPassResult | typeof ABORTED;
     try {
       pass =
@@ -495,8 +518,11 @@ async function runPassesConcurrent(
       try {
         // 时间线 sink 是 AsyncLocalStorage 作用域内的单值：并发遍各写各的
         // `request-timeline.jsonl`，不会互相覆盖。
+        // 日志作用域同理（B-02）：每片只写自己的 `review-pi.log`。
         const passPromise = runWithRequestTimelineScope(() =>
-          runPass({ ...built.input, emit: observer.emit }),
+          withPassLogScope(descriptor, built.runDir, () =>
+            runPass({ ...built.input, emit: observer.emit }),
+          ),
         );
         const pass =
           budget === undefined

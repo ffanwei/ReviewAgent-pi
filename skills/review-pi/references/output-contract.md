@@ -95,7 +95,7 @@ array of file groups:
         "subcategory": "SQL 注入",
         "severity": "Major",
         "level": "Major",
-        "ruleId": "GEN-SQL-001",
+        "ruleId": "1852",
         "lineNum": 42,
         "source": "rule-reviewer",
         "confidence": "High"
@@ -110,6 +110,10 @@ array of file groups:
 - `severity` mapping: `P0→Fatal`, `P1→Major`, `P2→Minor`, `P3→Suggestion`.
 - `source` is `rule-reviewer` for findings whose id starts with `RULE-CHECK@`,
   otherwise a model-source label.
+- `ruleId` is reported only for rule-skill findings whose `rule` carries a
+  `规则ID：<number>` marker (the number is extracted); frontmatter ids
+  (`GEN-SQL-001`), skill names and free-form labels yield an empty `ruleId`
+  here and `null` in MCP.
 - Filters (`limits.confidence.min`, `limits.severity.min`) affect tips and MCP
   reporting **only**; stdout / `reviews_all.json` stay complete.
 

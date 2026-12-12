@@ -59,7 +59,7 @@ test("会话首消息：内核 skill 块（真实 pack 路径）+ 宿主平台�
   expect(prompt).toContain("每个对象只出现一次 id");
   expect(prompt).toContain("RULE-CHECK@sample-rule@<file>:<line>");
   expect(prompt).toContain('1) skill 的 rules/ 文件里该规则若有 `#### 规则ID：<数字>`');
-  expect(prompt).toContain('只填其中的数字（如 "1852"）');
+  expect(prompt).toContain('填完整标记（如 "规则ID：1852"，不要只填数字）');
   expect(prompt).toContain('2) 否则填该规则 frontmatter 的 id（如 "GEN-SQL-001"）');
   expect(prompt).toContain('3) 只有无法对应到单条规则时才用 "sample-rule"');
   expect(prompt).toContain("自然语言字段（title / description / tips 各字段）一律中文");

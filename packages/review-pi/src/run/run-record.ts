@@ -115,9 +115,9 @@ export interface ShardRecord {
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
-  /** 片内主转录：`<runsRoot>` 相对 POSIX 路径（export 寻址用） */
+  /** 片内主转录：相对 `<runsRoot>/runs` 的 POSIX 路径（export 寻址用） */
   readonly transcriptFile: string;
-  /** 片内完整审计：`<runsRoot>` 相对 POSIX 路径 */
+  /** 片内完整审计：相对 `<runsRoot>/audit` 的 POSIX 路径（不是 runs 根） */
   readonly auditFile: string;
   /** 全局边界护栏派生的降级文案（未降级省键） */
   readonly domainWarning?: string;
@@ -231,6 +231,11 @@ export function buildRunRecord(args: {
  */
 export function runDirPath(runsRoot: string): string {
   return path.join(runsRoot, "runs");
+}
+
+/** 审计输出目录：`<runsRoot>/audit`（与 `runs/` 并列，ADR-0032） */
+export function auditDirPath(runsRoot: string): string {
+  return path.join(runsRoot, "audit");
 }
 
 /** 记录文件路径：`<runsRoot>/runs/run.json` */
