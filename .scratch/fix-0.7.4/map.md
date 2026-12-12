@@ -117,7 +117,7 @@ pnpm test:replay
 
 - [ ] 所有 P0/P1 修复完成且有验收证据
 - [ ] 全量测试 / typecheck / build 通过
-- [ ] 涉及提示词或工具时 `test:replay` 6/6
+- [x] 涉及提示词或工具时 `test:replay` 6/6（2026-12-12：B-03 Skill 简报变更后重录 `large-mr` / `rule-skill-single-finding`，全部 PASS；O-03 若进 0.7.4 需再重录 Phase 5 相关场景）
 - [ ] `packages/review-pi/package.json` 与根包版本升至 `0.7.4`
 - [ ] 提交信息按缺陷分组写清
 - [ ] 合并顺序：`fix/0.7.4 → dev → main`
@@ -150,3 +150,4 @@ pnpm test:replay
 - 2026-12-12：B-03 完成（DONE，范围收紧）——`normalizeRuleId` 改为 `extractRuleId`：只有 `规则ID：<数字>` 标记产生 `ruleId`；MCP `reviewTips.ruleId` 未命中为 `null`，`reviews_all.ruleId` 不落键，`reviews_tips_zh.ruleId` 空串；规则 / 流程 Skill 简报改为填完整标记；`Finding.rule`、同根因去重、审计 `ruleIds` 保持不变；规则目录成员校验留待后续版本。144 files / 1659 passed / 1 skipped，typecheck / build:dist 通过；Skill 简报字节变化需重录 replay。
 - 2026-12-12：O-02 完成（DONE，方案 B）——不设开关：非 TTY（生产 / CI / Java 管道）默认给 stderr 每行加 `<ISO> +Xs LEVEL [scope]`，TTY 保持原样；stderr 侧独立半行缓冲、`\r` 状态行原样、write 回调保留；文件日志不重复加。`run-log.test.ts` 新增 6 条，进程测试兼容并新增前缀断言；144 files / 1665 passed / 1 skipped，typecheck / build:dist 通过。非 TTY stderr 属有意契约变化，发布说明需提示按行首解析的脚本改为包含匹配。
 - 2026-12-12：登记 O-03「Phase 5 报告粒度与逐文件义务（S-01 移植）」——用户决策从 exp-stability 交接（提交 `a2aa785`，自包含零冲突）；证据链四层闭合（21+ ΔB +5.1pp / 11-20 持平 / 1-5 无回退 / 全量 108 三门槛全过，对 OCR 差距收回 1/3）。属默认检视行为变更（findings +22%、P −2.7pp），按本 map 规则在 discussion.md 记录决策；是否随 0.7.4 还是顺延 0.7.5 由线主拍板，replay 需重录。
+- 2026-12-12：`test:replay` 6/6——B-03 Skill 简报变更导致 `large-mr` / `rule-skill-single-finding` 请求哈希失配；`rule-skill-single-finding` 用 canned corpus 重录（7 interactions，哨兵期望不变），`large-mr` 用真实网关重录（26 interactions，场景期望按本次真实产出更新）；`pnpm test:replay` 六场景全 PASS。附带发现：`record` 与 `once` 的 run 目录长度不同会触发规则 Skill 缓存根 `.cache` / `os.tmpdir()` 切换，重录时需用短 `--run-dir` 固定两侧形态。
