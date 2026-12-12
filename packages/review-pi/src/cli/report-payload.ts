@@ -2,7 +2,7 @@ import type { Finding } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
 import type { SkillAttribution } from "../contracts/run.js";
 import { findingMergeKey } from "../run/findings-merge.js";
-import { normalizeRuleId } from "../finding/rule-id.js";
+import { extractRuleId } from "../finding/rule-id.js";
 import {
   agentReviewTipFromUnknown,
   normalizeReportFilePath,
@@ -21,8 +21,8 @@ import {
  * - `code`    ← `codeByFinding[id]`（CLI 按 `--repo` + 行号抽的真源行）：读不到
  *   源码行就跳过该条，**绝不编**（与 `readCodeLines` 同纪律）；
  * - `lineNum` ← `String(finding.line)`；
- * - `ruleId`  ← 规则会话产出（候选 id 带 `RULE-CHECK@` 前缀）取 `finding.rule`，
- *   否则 `null`；
+ * - `ruleId`  ← 规则会话产出且 `finding.rule` 命中 `规则ID：<数字>` 标记时取数字，
+ *   否则 `null`（B-03：frontmatter id / skill 名 / 自由文本都不上报）；
  * - `level`   ← `severity` 四档映射（P0→Fatal / P1→Major / P2→Minor /
  *   P3→Suggestion）；
  * - `category` ← `finding.category`（中文七类；归一化保证）；
@@ -107,7 +107,7 @@ export interface SemanticTipEntry {
    * 具体来源（ADR-0144）。
    */
   readonly source: "rule-reviewer" | "flow-reviewer" | "common-reviewer";
-  /** 规则会话产出才带（finding.rule），否则空串 */
+  /** 规则会话产出且命中 `规则ID：<数字>` 标记才带数字，否则空串（B-03） */
   readonly ruleId: string;
 }
 
@@ -160,7 +160,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       category,
       subcategory,
       source,
-      ruleId: isRuleSession ? normalizeRuleId(finding.rule) : "",
+      ruleId: isRuleSession ? (extractRuleId(finding.rule) ?? "") : "",
     });
 
     // ---- mrReviewResult 报文的附加结构要求（不影响 tips 登记） ----
@@ -179,7 +179,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       skippedTips.push(`${filePath}:${String(finding.line)} (${finding.id}): 读不到源码行（code 不允许编造）`);
       continue;
     }
-    const ruleId = isRuleSession ? normalizeRuleId(finding.rule) || null : null;
+    const ruleId = isRuleSession ? extractRuleId(finding.rule) : null;
     const composed = {
       code,
       review,

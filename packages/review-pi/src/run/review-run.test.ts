@@ -611,8 +611,9 @@ Phase 6 专用预算剩余 20 次；片外文件每文件最多 2 次。只用�
     id: candidate.id,
     // 显示名取传入路径最后一段（zip 为文件名，ADR-0133 / ADR-0144）
     ruleSkillName: "rules.zip",
-    ruleId: "sample-rule",
   });
+  // B-03：rule 不是 `规则ID：<数字>` 标记 → reviews_all 不落 ruleId
+  expect(reviews.findings[0]).not.toHaveProperty("ruleId");
   expect(reviews.findings[0]).not.toHaveProperty("skillName");
   expect(run.record.baseline.findings[0]).not.toHaveProperty("ruleSkillName");
   expect(run.record.baseline.findings[0]).not.toHaveProperty("ruleId");

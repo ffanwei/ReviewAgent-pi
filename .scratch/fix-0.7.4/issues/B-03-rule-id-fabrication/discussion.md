@@ -30,4 +30,37 @@
 - 去重：`rule` 强相等只对“命中目录的权威 ID”生效；`GENERAL` 与自由标签必须叠加标题相似度。**必须与 GENERAL 改写同批上线**，否则同文件 ±5 行、同 category 的通用意见会被系统性误合并。
 - Prompt 字节会变，`test:replay` 需按提示词变更重录；不能把 trace miss 当逻辑回归。
 
+## 2026-12-12 · 生产口径：`rule` 只应属于规则检视
+
+- 用户反馈：生产上报里很多 `rule` 是模型生成的类型标签，尤其通用检视不合适；原则上只有规则检视才应该有 `rule`。
+- 现状核对（代码事实）：
+  - `rule` 的产生端全是模型文本：主检视 / 全仓扫描的 system prompt 与 Phase 5 示例都写 `"CORRECTNESS-001"`；规则 / 流程 Skill 简报要求按 `rules/` 的 `规则ID` / frontmatter `id` / skill 名三档填，但**装载期不解析 rules/ 目录、不做成员校验**；
+  - 归一化只 trim，空值回落 `"GENERAL"`；`normalizeRuleId` 只在报文层剥 `规则ID：` 标签；
+  - 去处：`run.json`、`reviews_all.json`、stdout JSON、候选同根因去重都直接用 `finding.rule`；`reviews_all` 的 `ruleId` 键只对规则 Skill 归属的 finding 出现（值同样是模型文本）；MCP `reviewTips.ruleId` 已按 source 收敛——通用 / 流程 Skill 恒 `null`，规则 Skill 原样上报；
+  - 因此若生产看到通用检视的 `rule` 值，来源是 `reviews_all` / stdout 的 `finding.rule`，不是 MCP `ruleId`；若看到规则 Skill 的 `ruleId` 异常，则是“无目录 / 未命中目录”的模型文本被原样上报。
+- 对既有结论的修订建议：原“无目录 Skill 保留原值作为 skill 标签”与“只有规则检视才有 rule”冲突。建议把 `rule` 的语义收紧为**权威规则 ID，否则一律 `GENERAL`**：
+  - 通用 / 流程 Skill / 无目录 Skill / 未命中目录：`GENERAL`（原值只进审计，供追溯）；
+  - 有目录且命中：保留目录 ID；
+  - MCP `ruleId` 与 `reviews_all.ruleId` 只在目录命中时上报；`GENERAL` 不参与 rule 强去重。
+- 待确认：
+  1. 生产“上报”的消费面是 `reviews_all` / stdout，还是 MCP `reviewTips`（若后者，通用已是 `null`，需要一份实际报文定位）；
+  2. 无规则目录的规则 Skill，`rule` 是否也回落 `GENERAL`（推荐），还是保留原值仅作展示；
+  3. 平台是否按 `ruleId` 做规则匹配 / 统计（决定 B-03 是否升 P1，以及目录校验是否必须）；
+  4. 0.7.4 范围：只做“通用车道 `GENERAL` + 去重同批”最小修复，还是连 `rules/` 目录解析一起做（目录解析属新增能力，与“0.7.4 不做新功能”冲突，可拆到后续版本）。
+
+## 2026-12-12 · 决定：ruleId 只认 `规则ID：<数字>` 标记（D1）
+
+- 用户决定按 **D1**：MCP `ruleId`、`reviews_all.ruleId`、`reviews_tips_zh.ruleId` 只在
+  `finding.rule` 命中 `规则ID：<数字>` 标记时上报数字；其它形态（frontmatter id /
+  skill 名 / 裸数字 / 自由文本）一律不上报（MCP 为 `null`，`reviews_all` 不落键，
+  tips 为空串）。
+- `Finding.rule` 本身不改：通用车道仍保留模型原值，不引入 `GENERAL` 哨兵；
+  本批只改出站 `ruleId`。
+- 提示词同步：规则 / 流程 Skill 简报从“只填其中的数字”改为“填完整标记（如
+  `规则ID：1852`），不要只填数字”，否则 D1 会挡掉模型当前最常输出的裸数字。
+- 规则目录成员校验仍不做：模型编造的 `规则ID：9999` 仍会通过；要根除需后续版本
+  解析 `rules/**/*.md` 并校验。
+- 影响：已有只输出 frontmatter id / skill 名的规则 Skill，升级后 `ruleId` 变为
+  `null` / 空；这是有意的收紧。
+
 

@@ -620,7 +620,7 @@ function skillFindingCorpusForReport(): FakeReply[] {
     title: "哨兵 skill 意见",
     description: "skill 会话产出的哨兵意见。",
     evidence: ["README.md:1"],
-    rule: "sample-rule",
+    rule: "规则ID：1852",
     confidence: 0.5,
     tips: {
       review: "[缺陷类型] 哨兵 skill 意见。影响评估：仅测试。",
@@ -3012,7 +3012,7 @@ test(
       // 显示名 = 传入 skill 目录 `.../general-code-review` 的最后一段
       expect(tips?.[0]?.ruleSkillName).toBe("general-code-review");
       expect(tips?.[0]).not.toHaveProperty("skillName");
-      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      expect(tips?.[0]?.ruleId).toBe("1852");
       // 主路径没有来源表的文件仍是空包，不带归属字段
       for (const call of business.filter(
         (item) => item.name === "mrReviewResult" && item.args.filePath !== "README.md",
@@ -3072,7 +3072,7 @@ test(
       expect(tips).toHaveLength(1);
       expect(tips?.[0]?.skillName).toBe("general-code-review");
       expect(tips?.[0]).not.toHaveProperty("ruleSkillName");
-      expect(tips?.[0]?.ruleId).toBe("sample-rule");
+      expect(tips?.[0]?.ruleId).toBe("1852");
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },

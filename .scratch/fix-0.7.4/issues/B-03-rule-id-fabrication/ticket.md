@@ -1,13 +1,29 @@
-# B-03 · `rule` 字段缺来源与成员校验（通用检视收敛 GENERAL；Skill 容忍无规则 ID）
+# B-03 · `ruleId` 只上报 `规则ID：<数字>` 标记（其它一律不上报）
 
-- Status: open
+- Status: fixed
 - Branch: `fix/0.7.4`
 - Created: 2026-12-11
+- Fixed: 2026-12-12
 - Priority: P2（平台按 `ruleId` 匹配则 P1）
-- Area: `loop/phases.ts`、`knowledge/skill-pass.ts`、`gate/candidate-*`、`cli/report-payload.ts`、`finding/finding-key.ts`
-- 类型：输出契约 / 校验缺口（不改变检视主流程）
+- Area: `finding/rule-id.ts`、`cli/report-payload.ts`、`cli/unified-tips.ts`、`export/reviews-attribution.ts`、`knowledge/skill-pass-brief.ts`
+- 类型：输出契约（不改检视主流程、不改 `Finding.rule`）
 
-## 结论（2026-12-11 决定）
+## 最终口径（2026-12-12，取代下方 2026-12-11 方案）
+
+1. 只有 `finding.rule` 命中 `规则ID：<数字>` 标记时，才把数字作为 `ruleId` 上报；
+   frontmatter id（`GEN-SQL-001`）、skill 名、裸数字、自由文本一律不上报。
+2. 三个出站面同步收紧：
+   - MCP `reviewTips[].ruleId`：未命中 → `null`；
+   - `reviews_all.json` 的 `ruleId`：未命中 → 不落键；
+   - `reviews_tips_zh.json` 的 `ruleId`：未命中 → 空串。
+3. `Finding.rule` **不改**：通用车道不引入 `GENERAL` 哨兵，去重逻辑本批不动。
+4. 规则 / 流程 Skill 简报改为要求模型填**完整标记**（`规则ID：1852`），不再只填数字。
+5. 规则目录成员校验不做：模型编造的 `规则ID：9999` 仍会通过，留待后续版本。
+
+> 下方 2026-12-11 的“通用检视收敛 GENERAL / 目录校验 / 去重调整”为历史方案，
+> 本批未实施；保留供后续版本参考。
+
+## 历史结论（2026-12-11 决定）
 
 1. **通用检视**：候选 `rule` **固定为 `"GENERAL"`**，不再让模型自由生成 `CORRECTNESS-001` 之类标签。
 2. **Skill 检视**：各人 Skill 格式不一致，**不要求都有规则 ID**：
@@ -75,6 +91,9 @@
 
 ## 验收标准
 
+> 以下为 2026-12-11 历史方案（GENERAL / 目录校验 / 去重）的验收，本批不适用；
+> 本批验收见文末「最终实现」。
+
 **通用检视**
 
 - [ ] 任何非 Skill 车道的 finding，`rule` 最终恒为 `GENERAL`。
@@ -95,9 +114,24 @@
 - [ ] `test:replay`：Prompt 改动后按需重录；不得把 trace miss 当逻辑回归。
 - [ ] 至少一个“无规则目录的 Skill”和一个“有目录但模型编造 ID”的进程级用例。
 
-## 风险 / 回滚
+## 最终实现（2026-12-12）
 
-- **最大风险是去重**：如果只把通用 rule 改成 GENERAL、不改强相等判定，会从“偶尔误合并”变成“系统性误合并”。必须同批上线。
-- Prompt 字节变化会影响 replay；重录前先确认新提示词符合预期。
-- Skill 目录解析失败应 fail-open：保留原值、MCP 不发 ruleId，不拦截候选。
-- 回滚：恢复模型原值、恢复 rule 强相等默认行为，移除 `ruleNormalization` / `ruleRepairs`。
+- `finding/rule-id.ts`：`normalizeRuleId` → `extractRuleId`，只从 `规则ID：<数字>` 标记提取数字，其它返回 `null`；
+- `cli/report-payload.ts`：MCP `ruleId` 用 `extractRuleId`，未命中 `null`；`SemanticTipEntry.ruleId` 未命中空串；
+- `cli/unified-tips.ts`：`reviews_tips_zh.json` 的 `ruleId` 同步严格提取；
+- `export/reviews-attribution.ts`：`reviews_all.json` 的 `ruleId` 只在命中标记时落键；
+- `knowledge/skill-pass-brief.ts`：规则 / 流程 Skill 简报要求填完整标记（如 `规则ID：1852`），不再只填数字；
+- `docs/规则Skill编写指南.md`、`skills/review-pi/references/output-contract.md`：同步字段说明与示例；
+- 测试：`rule-id.test.ts` 重写严格口径；`report-payload-skill-name` / `reviews-attribution` / `report-payload` / `bin.process` / `review-run` / `skill-pass-brief` 同步；
+- 不动：`Finding.rule`、候选归一、同根因去重、审计 `skillPassLog.ruleIds`（仍记原始值）。
+
+## 最终验收
+
+- [x] 只有 `规则ID：<数字>` 形态产生 `ruleId`；frontmatter id / skill 名 / 裸数字 / 自由文本均不上报；
+- [x] MCP `ruleId` 未命中为 `null`，`reviews_all.ruleId` 不落键，`reviews_tips_zh.ruleId` 为空串；
+- [x] 流程 / 主会话 / 通用检视的 `ruleId` 行为仍为 `null` / 空；
+- [x] `Finding.rule`、去重、审计 `ruleIds` 未改；
+- [x] 规则 / 流程 Skill 简报同步为“填完整标记”；
+- [x] `pnpm --filter @baize/review-pi test`：144 files / 1659 passed / 1 skipped；`typecheck` / `build:dist` 通过；
+- [ ] `test:replay`：Skill 简报字节已变，相关 trace 需重录（不得当逻辑回归）。
+
