@@ -1,7 +1,10 @@
 import path from "node:path";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { FetchFunction } from "@earendil-works/pi-ai";
+
+import type { RunProgressSink } from "../contracts/progress.js";
 
 import type {
   GenericReviewLimits,
@@ -12,7 +15,16 @@ import type {
 } from "../shared/config-limits.js";
 
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import { runWithLogScope, SCOPE_LOG_FILENAME } from "../observability/log-scope.js";
 import { runWithRequestTimelineScope } from "../observability/request-timeline.js";
+import {
+  buildRepoRunStats,
+  writeRunStatsFile,
+  type RepoGroupPhase,
+  type RepoGroupSkill,
+  type RepoGroupSkillUsage,
+  type RepoGroupStats,
+} from "../observability/run-stats.js";
 import {
   createUsageLedger,
   mergeUsageSummaries,
@@ -103,6 +115,103 @@ interface ReviewedGroup {
   readonly result: ReviewRunResult;
 }
 
+/** 组记录里统计需要的字段（`ReviewRunResult.record` 与组 `run.json` 同形） */
+interface GroupRecordStatsShape {
+  readonly baseline: {
+    readonly toolCalls?: number;
+    readonly audit?: {
+      readonly toolCallLog?: readonly { readonly name: string }[];
+      readonly skillPassLog?: readonly {
+        readonly skill: string;
+        readonly kind?: "rule" | "flow";
+        readonly round: number;
+        readonly toolCallCount: number;
+        readonly candidateCount: number;
+      }[];
+      readonly rejectionCounts?: Readonly<Record<string, number>>;
+    };
+  };
+}
+
+/** 组内 Skill 用量（账本里带 skill 名的条目；resume 组无法还原） */
+function skillUsageOf(ledger: ReviewRunResult["usageLedger"]): RepoGroupSkillUsage[] {
+  const byKey = new Map<string, RepoGroupSkillUsage>();
+  for (const entry of ledger.snapshot()) {
+    if (entry.source !== "skill" || entry.skill === undefined) {
+      continue;
+    }
+    const kind = entry.skillKind ?? "rule";
+    const key = `${kind}\u0000${entry.skill}`;
+    const previous = byKey.get(key);
+    byKey.set(key, {
+      name: entry.skill,
+      kind,
+      calls: (previous?.calls ?? 0) + 1,
+      usage: addUsage(previous?.usage ?? ZERO_USAGE, entry.usage ?? ZERO_USAGE),
+    });
+  }
+  return [...byKey.values()];
+}
+
+/** 从组记录投影工具 / 拒绝 / 阶段 / Skill 计数（只给 B-01 stats，不进结果文件） */
+function groupStatsOf(
+  record: GroupRecordStatsShape,
+  skillBashCalls = 0,
+  extras: {
+    readonly phases?: readonly RepoGroupPhase[];
+    readonly skills?: readonly RepoGroupSkill[];
+    readonly bySkill?: readonly RepoGroupSkillUsage[];
+    readonly byName?: Readonly<Record<string, number>>;
+  } = {},
+): RepoGroupStats {
+  const audit = record.baseline.audit;
+  const loggedByName: Record<string, number> = {};
+  for (const call of audit?.toolCallLog ?? []) {
+    loggedByName[call.name] = (loggedByName[call.name] ?? 0) + 1;
+  }
+  // 优先用「实际执行」计数（toolCallLog 含预算 / 计划跳过的 attempt）。
+  const byName = extras.byName ?? loggedByName;
+  const candidates = new Map(
+    (audit?.skillPassLog ?? []).map((entry) => [
+      `${entry.kind ?? "rule"}\u0000${entry.skill}\u0000${String(entry.round)}`,
+      entry.candidateCount,
+    ]),
+  );
+  const skills = extras.skills?.map((skill) => {
+    const candidateCount = candidates.get(
+      `${skill.kind}\u0000${skill.name}\u0000${String(skill.round)}`,
+    );
+    return candidateCount !== undefined ? { ...skill, candidateCount } : skill;
+  });
+  return {
+    toolCalls: record.baseline.toolCalls ?? 0,
+    skillToolCalls: (audit?.skillPassLog ?? []).reduce(
+      (sum, entry) => sum + entry.toolCallCount,
+      0,
+    ),
+    skillBashCalls,
+    byName,
+    rejectedByStage: { ...(audit?.rejectionCounts ?? {}) },
+    ...(extras.phases !== undefined ? { phases: extras.phases } : {}),
+    ...(skills !== undefined ? { skills } : {}),
+    ...(extras.bySkill !== undefined ? { bySkill: extras.bySkill } : {}),
+  };
+}
+
+/** 续跑时从组 `run.json` 补回工具 / 拒绝计数（done 组不会重新检视） */
+async function readGroupStats(
+  outDir: string,
+  group: { readonly index: number; readonly key: string },
+): Promise<RepoGroupStats | undefined> {
+  const recordPath = path.join(outDir, "runs", groupSlug(group.index, group.key), "runs", "run.json");
+  try {
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as GroupRecordStatsShape;
+    return groupStatsOf(record);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 执行一次 repo-spike：
  * 枚举 → 分组 → 每组合成「全新增」diff → 每组一次 `runReviewOutcome` → 合并产物。
@@ -114,6 +223,7 @@ export async function runRepoSpike(
   deps: RepoSpikeDeps = {},
 ): Promise<number> {
   const now = deps.now ?? (() => new Date());
+  const statsStartedAt = Date.now();
   const progress = options.onProgress ?? (() => {});
   const outDir = path.resolve(options.outDir);
   const repoPath = path.resolve(options.repoPath);
@@ -250,6 +360,8 @@ export async function runRepoSpike(
   }
 
   const outcomes = new Array<RepoSpikeGroupOutcome | undefined>(syntheticGroups.length);
+  /** B-01：组级工具 / 拒绝计数（fresh 组执行后收集；resume 组从 run.json 补回） */
+  const groupStats = new Map<number, RepoGroupStats>();
   let spentTokens = 0;
   for (let index = 0; index < syntheticGroups.length; index += 1) {
     const group = job.groups[index];
@@ -262,6 +374,10 @@ export async function runRepoSpike(
       if (done !== undefined) {
         outcomes[index] = done;
         spentTokens += usageTotal(done.usage);
+        const resumedStats = await readGroupStats(outDir, group);
+        if (resumedStats !== undefined) {
+          groupStats.set(index, resumedStats);
+        }
         continue;
       }
       // run.json 缺失或损坏：退回 pending，重新检视。
@@ -397,33 +513,58 @@ export async function runRepoSpike(
         // 组硬时限到点时 abort：主 / Skill Agent 会话的在飞流式请求真正停下
         // （ADR-0148）；底层收尾异常由 withGroupTimeout 已挂的 handler 吞掉。
         const groupAbort = new AbortController();
+        // B-01：组内 Skill 耗时来自进度事件（run.json 的 skillPassLog 没有耗时）。
+        const skillSpans: RepoGroupSkill[] = [];
+        const onGroupProgress: RunProgressSink = (event) => {
+          if (event.kind === "skill" && event.state === "end") {
+            skillSpans.push({
+              name: event.skill,
+              kind: event.skillKind ?? "rule",
+              round: event.round,
+              status: event.status,
+              durationMs: event.durationMs,
+              requestCount: event.requestCount,
+              toolCallCount: event.toolCallCount,
+            });
+          }
+        };
+        // 组级日志作用域（B-02）：本组检视过程写 `<group runsRoot>/review-pi.log`，
+        // 顶层 `<out>/runs/review-pi.log` 只留调度、组结果与失败原因。
         const outcome = await withGroupTimeout(
           runWithRequestTimelineScope(() =>
-            runReviewOutcome({
-              caseId,
-              repoPath,
-              diff: synthetic.diff,
-              reviewMode: "repo",
-              fileSnapshot: synthetic.snapshot,
-              issueDescription: ISSUE_DESCRIPTION,
-              apiKey,
-              ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
-              ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
-              runtime: groupRuntime,
-              fetch: fetchFn,
-              abortSignal: groupAbort.signal,
-              runsRoot,
-              rep: 1,
-              usageLedger: groupLedger,
-              ...(options.ruleSkillZips !== undefined
-                ? { ruleSkillZips: options.ruleSkillZips }
-                : {}),
-              ...(options.ruleSkillDirs !== undefined
-                ? { ruleSkillDirs: options.ruleSkillDirs }
-                : {}),
-              ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
-              ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
-            }),
+            runWithLogScope(
+              {
+                label: `group ${String(synthetic.group.index)}`,
+                file: path.join(runsRoot, SCOPE_LOG_FILENAME),
+              },
+              () =>
+                runReviewOutcome({
+                  caseId,
+                  repoPath,
+                  diff: synthetic.diff,
+                  reviewMode: "repo",
+                  fileSnapshot: synthetic.snapshot,
+                  issueDescription: ISSUE_DESCRIPTION,
+                  apiKey,
+                  ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
+                  ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
+                  runtime: groupRuntime,
+                  fetch: fetchFn,
+                  abortSignal: groupAbort.signal,
+                  runsRoot,
+                  rep: 1,
+                  usageLedger: groupLedger,
+                  onProgress: onGroupProgress,
+                  ...(options.ruleSkillZips !== undefined
+                    ? { ruleSkillZips: options.ruleSkillZips }
+                    : {}),
+                  ...(options.ruleSkillDirs !== undefined
+                    ? { ruleSkillDirs: options.ruleSkillDirs }
+                    : {}),
+                  ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
+                  ...(options.strictRuleSkill === true ? { strictRuleSkill: true } : {}),
+                }),
+            ),
           ),
           remainingGroupMs,
           () => groupAbort.abort(new GroupTimeoutError(groupMaxMs)),
@@ -442,6 +583,30 @@ export async function runRepoSpike(
           return skipped;
         }
         const reviewed = withGroupUsage(reviewedOutcome(synthetic, outcome.result), groupLedger);
+        // B-01：从本组记录收集工具 / 拒绝 / 阶段 / Skill 明细（只在内存，不进结果文件）。
+        // 键用 1-based 的组号（与 job group.index / stats runs[].group 对齐）。
+        const timings = outcome.result.timings;
+        groupStats.set(
+          synthetic.group.index,
+          groupStatsOf(outcome.result.record, outcome.result.skillBashCalls, {
+            ...(timings !== undefined
+              ? {
+                  phases: timings.phaseSpans.map((span) => ({
+                    round: span.round,
+                    index: span.index,
+                    phase: span.phase,
+                    startedAt: span.startedAt,
+                    endedAt: span.endedAt,
+                  })),
+                }
+              : {}),
+            skills: skillSpans,
+            bySkill: skillUsageOf(outcome.result.usageLedger),
+            ...(outcome.result.toolNameCounts !== undefined
+              ? { byName: outcome.result.toolNameCounts }
+              : {}),
+          }),
+        );
         // 路径修复留痕（ADR-0120）：group 级一行，CLI 与 review-pi.log 都可见。
         for (const repair of outcome.result.record.baseline.audit.pathRepairs ?? []) {
           progress(
@@ -681,13 +846,32 @@ export async function runRepoSpike(
   progress(`[repo-review] job: status=${job.status} path=${jobPath(outDir)}`);
 
   // 0 = 完成；2 = 部分完成（失败组 / 预算停止）；1 = 全部失败。
-  if (job.status === "failed") {
-    return 1;
+  const exitCode = job.status === "failed" ? 1 : job.status === "partial" ? 2 : 0;
+  // B-01：运行统计（新增文件，旁路）。全仓目前只到组级明细；阶段 / skill
+  // 拆分留给后续接入。
+  try {
+    await writeRunStatsFile(
+      path.join(outDir, "runs"),
+      buildRepoRunStats({
+        taskId: path.basename(outDir),
+        status: job.status === "completed" ? "ok" : job.status === "partial" ? "partial" : "failed",
+        exitCode,
+        ...(deps.modelId !== undefined ? { modelId: deps.modelId } : {}),
+        ...(deps.baseUrl !== undefined ? { baseUrl: deps.baseUrl } : {}),
+        result,
+        job,
+        groupStats,
+        startedAt: statsStartedAt,
+        now: now().getTime(),
+        outDir,
+      }),
+    );
+  } catch (error) {
+    progress(
+      `[repo-review] 运行统计写入失败（${error instanceof Error ? error.message : String(error)}），继续`,
+    );
   }
-  if (job.status === "partial") {
-    return 2;
-  }
-  return 0;
+  return exitCode;
 }
 
 function skippedOutcome(

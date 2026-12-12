@@ -82,7 +82,7 @@ function invocationContract(
     "- 多条候选必须是多个独立对象；每个对象只出现一次 id，用 },{ 分隔，不要把后一条候选的字段追加到前一个对象里。",
     `- 每条候选的 id 形如 \`${skillCandidateIdTemplate(name, lane)}\`（不含轮次号）。`,
     "- 本 skill 包内的文件（SKILL.md 引用的 rules/、references/、scripts/ 等）用 review.get_file 读取：直接写包内相对路径即可（仓库里找不到时回退到包根）；也可写成 skill://<包内相对路径> 强制读包。被检视仓库的文件仍用普通相对路径。",
-    `- "rule" 字段按以下优先级填：1) skill 的 rules/ 文件里该规则若有 \`#### 规则ID：<数字>\`，只填其中的数字（如 "1852"）；2) 否则填该规则 frontmatter 的 id（如 "GEN-SQL-001"）；3) 只有无法对应到单条规则时才用 "${name}"。`,
+    `- "rule" 字段按以下优先级填：1) skill 的 rules/ 文件里该规则若有 \`#### 规则ID：<数字>\`，填完整标记（如 "规则ID：1852"，不要只填数字）；2) 否则填该规则 frontmatter 的 id（如 "GEN-SQL-001"）；3) 只有无法对应到单条规则时才用 "${name}"。只有第 1 种形态会被当作平台 ruleId 上报。`,
     "- 自然语言字段（title / description / tips 各字段）一律中文；代码标识符与专有名词保留英文。",
     evidence,
     ...precedence,

@@ -250,6 +250,11 @@ export interface AgentReviewLoopOutcome {
    */
   readonly toolCalls: number;
   /**
+   * 实际执行的工具调用按名计数（不含预算 / 计划 / 检索跳过的 attempt）。
+   * 只进运行统计，不进审计；`toolCallLog` 含 attempt，二者不互斥。
+   */
+  readonly toolNameCounts?: Readonly<Record<string, number>>;
+  /**
    * 规则 Skill 会话里的 `bash` 调用数（合计）。指标口径 `toolCalls` 不含 bash
    * （ADR-0014），收尾总结行单独报它；不进审计。
    */
@@ -304,6 +309,8 @@ export async function runAgentReviewLoop(
   const usageScope = inputs.usageScope ?? createDetachedUsageScope("loop");
   let executedToolCalls = 0;
   let attemptedToolCalls = 0;
+  /** 实际执行的工具调用按名计数（B-01；不含跳过 attempt） */
+  const executedToolNameCounts: Record<string, number> = {};
   let round = 1;
   // lite 从 Phase 5（0-based 4）开始；full 从 Phase 1 开始。
   let phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
@@ -548,6 +555,7 @@ export async function runAgentReviewLoop(
         // 预算路：total / attempts 由 ToolBudget 判定；老上限不再叠加。
         attemptedToolCalls += 1;
         executedToolCalls += 1;
+        executedToolNameCounts[call.name] = (executedToolNameCounts[call.name] ?? 0) + 1;
         return { kind: "run" };
       }
       if (attemptedToolCalls >= maxToolAttempts) {
@@ -582,6 +590,7 @@ export async function runAgentReviewLoop(
       }
       // 预算预约同步于检查（批内调用序即预约序）；失败不退还（防失败死循环）
       executedToolCalls += 1;
+      executedToolNameCounts[call.name] = (executedToolNameCounts[call.name] ?? 0) + 1;
       return { kind: "run" };
     },
     onResult: (call, result) => {
@@ -667,6 +676,7 @@ export async function runAgentReviewLoop(
         attempts: 1,
         phase: phaseNameOf(phaseIndex, inputs.reviewMode),
         round,
+        ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
       });
       requestProgress.end(turnUsage);
       // 输出撞上 max_tokens 上界（思维链含在预算内时尤易发生）：不翻转控制流
@@ -792,6 +802,7 @@ export async function runAgentReviewLoop(
     usage,
     rounds: round,
     toolCalls: executedToolCalls + skillToolCalls,
+    toolNameCounts: executedToolNameCounts,
     skillBashCalls,
     ledgerHitCount: inputs.toolkit.ledger.hitCount() + skillLedgerHits,
     // 截断优先：输出撞上界（MODEL_MAX_TOKENS_REACHED）时即使裁决 complete 也不可宣称完整
@@ -1154,7 +1165,13 @@ export async function runAgentReviewLoop(
         continue;
       }
       const startedAt = Date.now();
-      emitProgress({ kind: "skill", state: "start", round, skill: skill.name });
+      emitProgress({
+        kind: "skill",
+        state: "start",
+        round,
+        skill: skill.name,
+        skillKind: skill.lane ?? "rule",
+      });
       const outcome = await runSkillPass({
         round,
         skill,
@@ -1176,6 +1193,7 @@ export async function runAgentReviewLoop(
         state: "end",
         round,
         skill: skill.name,
+        skillKind: skill.lane ?? "rule",
         durationMs: Date.now() - startedAt,
         status: outcome.record.status,
         requestCount: outcome.record.requestCount,
@@ -1268,6 +1286,9 @@ export async function runAgentReviewLoop(
         usage: outcome.usage,
         attempts: 1,
         round,
+        skill: outcome.record.skill,
+        skillKind: outcome.record.kind ?? "rule",
+        ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
       });
       skillToolCalls += outcome.record.toolCallCount;
       skillBashCalls += outcome.bashCallCount;

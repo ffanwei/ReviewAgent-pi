@@ -141,8 +141,10 @@ test("repo 模式：模型消息是中性文件快照 + scan 提示，run.json s
   // 六阶段消息也不能出现 MR 的变更语义。
   expect(bodies.join("\n")).not.toContain("本次合并请求的 unified diff");
 
-  const runDirs = readdirSync(path.join(out, "runs"));
+  const runEntries = readdirSync(path.join(out, "runs"), { withFileTypes: true });
+  const runDirs = runEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   expect(runDirs).toHaveLength(1);
+  expect(runEntries.some((entry) => entry.name === "review-stats.json")).toBe(true);
   const record = JSON.parse(
     readFileSync(path.join(out, "runs", runDirs[0] ?? "", "runs", "run.json"), "utf8"),
   ) as { source: string };

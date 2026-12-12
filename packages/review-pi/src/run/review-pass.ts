@@ -191,6 +191,8 @@ export interface ReviewPassResult {
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
+  /** 实际执行的工具调用按名计数（B-01；不含预算 / 计划跳过；不进审计） */
+  readonly toolNameCounts?: Readonly<Record<string, number>>;
   readonly audit: RunAudit;
   /** 本遍覆盖账本（F-01a）：审计与分片聚合共用同一份 */
   readonly coverage: CoverageLedger;
@@ -835,6 +837,7 @@ async function executeReviewPass(
     usage,
     rounds: outcome.rounds,
     toolCalls: outcome.toolCalls,
+    ...(outcome.toolNameCounts !== undefined ? { toolNameCounts: outcome.toolNameCounts } : {}),
     audit,
     coverage: closedCoverage,
     complete: outcome.complete,

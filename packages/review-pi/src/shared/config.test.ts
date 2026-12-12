@@ -1240,7 +1240,7 @@ describe("常量对齐", () => {
     writeConfigFile({ path });
     const { config } = loadConfig({ configPath: path });
     expect(config.limits.timeouts.skillPassMs).toBe(1_200_000);
-    expect(config.limits.archive.maxTotalUncompressed).toBe(64 * 1024 * 1024);
+    expect(config.limits.archive.maxTotalUncompressed).toBe(400 * 1024 * 1024);
     mkdirSync(join(dir, "unused"), { recursive: true });
   });
 
@@ -1282,6 +1282,52 @@ describe("常量对齐", () => {
     );
     const { warnings } = loadConfig({ configPath: path });
     expect(warnings.join("\n")).not.toContain("$schema");
+  });
+});
+
+describe("loadConfig：limits.archive 单位（O-01）", () => {
+  function loadArchive(archive: string) {
+    return loadConfig({
+      configPath: writeConfig(minimalConfig(`, "limits": { "archive": ${archive} }`)),
+    }).config;
+  }
+
+  test("缺省 200 MiB / 400 MiB（内部字节）", () => {
+    const config = loadArchive("{}");
+    expect(config.limits.archive.maxArchiveBytes).toBe(200 * 1024 * 1024);
+    expect(config.limits.archive.maxTotalUncompressed).toBe(400 * 1024 * 1024);
+    expect(config.limits.archive.maxEntries).toBe(2000);
+  });
+
+  test("配置整数按 MiB 解释", () => {
+    const config = loadArchive(
+      '{ "maxArchiveBytes": 256, "maxTotalUncompressed": 512 }',
+    );
+    expect(config.limits.archive.maxArchiveBytes).toBe(256 * 1024 * 1024);
+    expect(config.limits.archive.maxTotalUncompressed).toBe(512 * 1024 * 1024);
+  });
+
+  test("旧字节写法越界 fail fast，错误带单位与迁移口径", () => {
+    const archiveError = (): unknown => {
+      try {
+        loadArchive('{ "maxArchiveBytes": 8388608 }');
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    };
+    const error = archiveError();
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as Error).message).toMatch(/MiB/);
+    expect((error as Error).message).toMatch(/1048576/);
+    expect(() => loadArchive('{ "maxTotalUncompressed": 67108864 }')).toThrow(/MiB/);
+  });
+
+  test("非整数 / 越界拒绝", () => {
+    expect(() => loadArchive('{ "maxArchiveBytes": 1.5 }')).toThrow(/integer number of MiB/);
+    expect(() => loadArchive('{ "maxArchiveBytes": 0 }')).toThrow(/1…4096 MiB/);
+    expect(() => loadArchive('{ "maxArchiveBytes": 4097 }')).toThrow(/1…4096 MiB/);
+    expect(() => loadArchive('{ "maxTotalUncompressed": 65537 }')).toThrow(/1…65536 MiB/);
   });
 });
 

@@ -15,6 +15,7 @@ import {
 import type { ReviewPassInput, ReviewPassResult } from "./review-pass.js";
 import { emptyCoverageLedger } from "./coverage-ledger.js";
 import { createUsageLedger } from "../observability/usage-ledger.js";
+import { currentLogScope, SCOPE_LOG_FILENAME } from "../observability/log-scope.js";
 import type { Shard } from "./shard-planner.js";
 
 // pass 装配（ADR-0081 候选 2）：单遍与分片共享同一 context，差异只在
@@ -301,6 +302,54 @@ test("runPasses 把 buildPass 的结果原样交给执行器", async () => {
   expect(seen?.diff).toBe(DIFF);
   expect(seen?.runDir).toBe(ctx.runsDir);
   expect(seen?.auditDir).toBe(ctx.auditRoot);
+});
+
+test("日志作用域（B-02）：分片在自己的 run 目录写 review-pi.log，单遍不设作用域", async () => {
+  const scopes: Array<{ readonly label: string; readonly file: string } | undefined> = [];
+  await runPasses(context(), [{ kind: "single", diff: DIFF }], {
+    runPass: async () => {
+      scopes.push(currentLogScope());
+      return passResult(new Date());
+    },
+  });
+  expect(scopes[0]).toBeUndefined();
+
+  const ctx = context();
+  await runPasses(ctx, [{ kind: "shard", shard: SHARD, total: 3 }], {
+    runPass: async () => {
+      scopes.push(currentLogScope());
+      return passResult(new Date());
+    },
+  });
+  expect(scopes[1]).toEqual({
+    label: "s2/3",
+    file: path.join(ctx.runsDir, "shards", attemptName(ctx.startedAt), "s02", SCOPE_LOG_FILENAME),
+  });
+});
+
+test("并行分片：每片在自己的日志作用域内执行，跨 await 不串线（B-02）", async () => {
+  const ctx = context();
+  const seen = new Map<number, string>();
+  await runPasses(ctx, shardDescriptors(3), {
+    concurrency: 3,
+    runPass: async (input) => {
+      const index = input.shard?.index ?? 0;
+      await delay(2);
+      seen.set(index, `${currentLogScope()?.file ?? "-"}|${currentLogScope()?.label ?? "-"}`);
+      return passResult(new Date());
+    },
+  });
+  const attempt = attemptName(ctx.startedAt);
+  for (const index of [1, 2, 3]) {
+    const file = path.join(
+      ctx.runsDir,
+      "shards",
+      attempt,
+      `s0${String(index)}`,
+      SCOPE_LOG_FILENAME,
+    );
+    expect(seen.get(index)).toBe(`${file}|s${String(index)}/3`);
+  }
 });
 
 test("片级回调抛错不打断执行（旁路纪律）", async () => {

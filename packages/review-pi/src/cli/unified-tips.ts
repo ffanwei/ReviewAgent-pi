@@ -1,7 +1,7 @@
 import type { Finding, FindingTips } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
 import { findingMergeKey } from "../run/findings-merge.js";
-import { normalizeRuleId } from "../finding/rule-id.js";
+import { extractRuleId } from "../finding/rule-id.js";
 import { isSeverityBelow, severityRankOf } from "../shared/severity-filter.js";
 import { isConfidenceBelow } from "../shared/tips-filter.js";
 import { formatTipBlocksPair } from "./tip-format.js";
@@ -325,7 +325,7 @@ function tipsEntryOf(finding: Finding): SemanticTipEntry | undefined {
     category: isReviewCategory(finding.category) ? finding.category : "可维护",
     subcategory: tips.subcategory.trim() !== "" ? tips.subcategory : "未细分",
     source,
-    ruleId: source === "rule-reviewer" ? normalizeRuleId(finding.rule) : "",
+    ruleId: source === "rule-reviewer" ? (extractRuleId(finding.rule) ?? "") : "",
   };
 }
 

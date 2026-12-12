@@ -300,6 +300,13 @@ export interface ReviewRunResult {
    * 单遍也返回；当前 CLI 仅在分片 run 使用。
    */
   readonly timings?: ReviewTimings;
+  /**
+   * 分片工具名计数（B-01）：聚合审计的 `toolCallLog` 在分片路径为空，
+   * 统计需要逐片计数；只进返回值，不进 `run.json` / 审计字节。
+   */
+  readonly shardToolNames?: Readonly<Record<number, Readonly<Record<string, number>>>>;
+  /** 单遍实际执行的工具名计数（B-01；不进 run.json / 审计） */
+  readonly toolNameCounts?: Readonly<Record<string, number>>;
 }
 
 /** 一个 phase 的真实起止（绝对毫秒；分片时带片号） */
@@ -973,6 +980,7 @@ async function executeSinglePass(
       skillByMergeKey: pass.skillByMergeKey,
       ledgerHitCount: pass.ledgerHitCount,
       modelCalls: pass.modelCalls,
+      ...(pass.toolNameCounts !== undefined ? { toolNameCounts: pass.toolNameCounts } : {}),
       usageLedger: context.usageLedger,
       skillBashCalls: pass.skillBashCalls,
       ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
@@ -1262,6 +1270,17 @@ async function aggregateShards(
     }),
   };
 
+  // B-01：聚合审计的 toolCallLog 在分片路径为空；逐片统计「实际执行」的工具名。
+  const shardToolNames: Record<number, Record<string, number>> = {};
+  for (const entry of executed) {
+    if (entry.descriptor.kind !== "shard") {
+      continue;
+    }
+    const counts = (shardToolNames[entry.descriptor.shard.index] ??= {});
+    for (const [name, count] of Object.entries(entry.pass.toolNameCounts ?? {})) {
+      counts[name] = (counts[name] ?? 0) + count;
+    }
+  }
   const shardAudits: ShardAuditRecord[] = executed.map(({ descriptor, pass }) => {
     if (descriptor.kind !== "shard") {
       throw new Error("internal: aggregate saw a single-pass descriptor");
@@ -1438,6 +1457,7 @@ async function aggregateShards(
       coverage,
       ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
       timings,
+      ...(Object.keys(shardToolNames).length > 0 ? { shardToolNames } : {}),
     },
     runId: aggRunId,
     usage,

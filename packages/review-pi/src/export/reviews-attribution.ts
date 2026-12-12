@@ -1,7 +1,7 @@
 import type { Finding } from "../contracts/finding.js";
 import type { SkillAttribution } from "../contracts/run.js";
 import { findingMergeKey } from "../finding/finding-key.js";
-import { normalizeRuleId } from "../finding/rule-id.js";
+import { extractRuleId } from "../finding/rule-id.js";
 
 /**
  * `reviews_all.json` 的 Finding 附加 skill 归属键（ADR-0145）。
@@ -15,7 +15,7 @@ export interface ReviewsFinding extends Finding {
   readonly skillName?: string;
   /** 规则 Skill 发现者；流程 / 主会话发现时缺席 */
   readonly ruleSkillName?: string;
-  /** 规则 Skill 命中规则 id（`finding.rule` 归一化）；非规则来源或空值缺席 */
+  /** 规则 Skill 命中的 `规则ID：<数字>` 标记（B-03）；非规则来源或无标记时缺席 */
   readonly ruleId?: string;
 }
 
@@ -40,14 +40,14 @@ export function attachSkillAttribution(
     }
     attributed = true;
     const ruleId =
-      attribution.ruleSkillName !== undefined ? normalizeRuleId(finding.rule) : "";
+      attribution.ruleSkillName !== undefined ? extractRuleId(finding.rule) : null;
     return {
       ...finding,
       ...(attribution.skillName !== undefined ? { skillName: attribution.skillName } : {}),
       ...(attribution.ruleSkillName !== undefined
         ? { ruleSkillName: attribution.ruleSkillName }
         : {}),
-      ...(ruleId !== "" ? { ruleId } : {}),
+      ...(ruleId !== null ? { ruleId } : {}),
     };
   });
   // 表非空但没有一条命中时也返回原数组，保持引用与字节稳定。

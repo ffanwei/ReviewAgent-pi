@@ -22,7 +22,7 @@ function finding(overrides: Partial<Finding> = {}): Finding {
     title: "未校验的重定向目标",
     description: "redirect(target) 直接使用用户输入。",
     evidence: ["src/Foo.java:42 redirect(target);"],
-    rule: "SECURITY-001",
+    rule: "规则ID：1852",
     confidence: 0.9,
     tips: {
       review: "[缺陷类型] 未校验的重定向。影响评估：钓鱼跳转。",
@@ -48,12 +48,34 @@ test("规则 Skill 来源：带 ruleSkillName，不带 skillName（本次无流�
   }
   expect(outcome.files[0]?.reviewTips[0]).toMatchObject({
     ruleSkillName: "general-code-review",
-    ruleId: "SECURITY-001",
+    ruleId: "1852",
   });
   expect(outcome.files[0]?.reviewTips[0]).not.toHaveProperty("skillName");
   expect(outcome.semanticByKey.get(findingMergeKey(ruleFinding))?.source).toBe(
     "rule-reviewer",
   );
+});
+
+test("规则 Skill 但 rule 不是 `规则ID：<数字>` 标记：ruleId 为 null（B-03）", () => {
+  const ruleFinding = finding({ rule: "GEN-SQL-001" });
+  const outcome = buildShardReport({
+    findings: [ruleFinding],
+    codeByFinding: { [ruleFinding.id]: "redirect(target);" },
+    skillByMergeKey: new Map([
+      [findingMergeKey(ruleFinding), { ruleSkillName: "general-code-review" }],
+    ]),
+  });
+
+  if (outcome.kind !== "ok") {
+    throw new Error("expected ok");
+  }
+  expect(outcome.files[0]?.reviewTips[0]).toMatchObject({
+    ruleSkillName: "general-code-review",
+    ruleId: null,
+  });
+  expect(
+    outcome.semanticByKey.get(findingMergeKey(ruleFinding))?.ruleId,
+  ).toBe("");
 });
 
 test("流程 + 规则：规则意见同时带第一个流程的 skillName 与自己的 ruleSkillName", () => {
@@ -75,7 +97,7 @@ test("流程 + 规则：规则意见同时带第一个流程的 skillName 与自
   expect(outcome.files[0]?.reviewTips[0]).toMatchObject({
     skillName: "flow-review",
     ruleSkillName: "java-review",
-    ruleId: "SECURITY-001",
+    ruleId: "1852",
   });
 });
 

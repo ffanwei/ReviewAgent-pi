@@ -36,6 +36,14 @@ export interface UsageEntry {
   readonly attempts: number;
   readonly phase?: string;
   readonly round?: number;
+  /**
+   * Skill 归属（`source === "skill"` 时可选）：只用于内存聚合 / 运行统计，
+   * **不进审计、不改 run.json 字节**。
+   */
+  readonly skill?: string;
+  readonly skillKind?: "rule" | "flow";
+  /** 分片号（多片路径）或组号（repo 路径）；只用于统计聚合 */
+  readonly shard?: number;
   /** 回放 / fake 传输的录制值：汇总时默认排除 */
   readonly replay?: boolean;
 }
@@ -44,6 +52,8 @@ export interface UsageEntry {
 export interface UsageFilter {
   readonly scope?: string;
   readonly sources?: readonly UsageSource[];
+  /** 只取指定分片的条目（并行分片统计用；缺省 = 不过滤） */
+  readonly shard?: number;
   /** 默认 false：回放条目不进真实花费 */
   readonly includeReplay?: boolean;
 }
@@ -314,6 +324,9 @@ function matches(entry: UsageEntry, filter: UsageFilter): boolean {
     return false;
   }
   if (filter.sources !== undefined && !filter.sources.includes(entry.source)) {
+    return false;
+  }
+  if (filter.shard !== undefined && entry.shard !== filter.shard) {
     return false;
   }
   if (filter.includeReplay !== true && entry.replay === true) {
