@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
+import { currentLogScope, SCOPE_LOG_FILENAME, setScopeLogOpener, type RunLogScope } from "../observability/log-scope.js";
 import { REVIEW_PI_VERSION } from "../shared/version.js";
 
 /**
@@ -12,13 +13,23 @@ import { REVIEW_PI_VERSION } from "../shared/version.js";
  * - **旁路**：日志打开 / 写入失败绝不影响检视与退出码；
  * - 日志头写产品版本（ADR-0079）：拿回 `review-pi.log` 即知装的是哪一版；
  * - stderr 原样镜像（进度、告警、降级原因都在里面），不改变任何调用方的输出；
+ * - **文件侧**每行加 `时间戳 + 相对耗时 + 级别 + 作用域`（B-02）：并行分片的
+ *   行序不再只能靠肉眼猜；stderr 保持原样，终端体验不变；
+ * - **分片 / 分组日志分离**（B-02）：当执行器用 `runWithLogScope` 包住一片 /
+ *   一组时，作用域内的行只写该作用域自己的 `review-pi.log`（分片在
+ *   `runs/shards/attempt-…/sNN/`、全仓组在 `runs/<group>/`），顶层日志保留
+ *   调度、汇总、跨片错误与收尾账本；作用域文件打不开时回落到顶层日志，
+ *   保证内容不丢；
  * - 另提供 `detail()`：只落日志、不上 stderr——未捕获异常的完整堆栈走这里；
  * - 同步写（`writeSync`）：进程异常退出 / `exitGracefully` 时已落盘，无需刷缓冲；
  * - 每次 run 截断重写（文件名固定，内容对应当前这次运行）。
  */
 
 /** 日志文件名（与 session 转录同目录：`<tasks 根>/<taskId>/runs/`） */
-export const RUN_LOG_FILENAME = "review-pi.log";
+export const RUN_LOG_FILENAME = SCOPE_LOG_FILENAME;
+
+/** 同时保持打开的作用域日志句柄上限（超出的按最久未写关闭，下次追加打开） */
+const MAX_OPEN_SCOPE_FILES = 16;
 
 export interface RunLogOptions {
   /** 写入日志头的任务 id（缺省不写该行） */
@@ -45,12 +56,13 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
   const filePath = join(dir, RUN_LOG_FILENAME);
   const fd = openSync(filePath, "w");
   const now = options.now ?? (() => new Date());
+  const startedAt = now();
   writeSync(
     fd,
     [
       "# review-pi run log",
       `# version: ${REVIEW_PI_VERSION}`,
-      `# startedAt: ${now().toISOString()}`,
+      `# startedAt: ${startedAt.toISOString()}`,
       ...(options.taskId !== undefined ? [`# taskId: ${options.taskId}`] : []),
       "",
     ].join("\n"),
@@ -58,15 +70,138 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
 
   const rawWrite = process.stderr.write;
   let closed = false;
+  let pending = "";
+
+  /** 已写过的作用域文件（首次 truncate，之后 append——保留同 attempt 的重试过程） */
+  const writtenScopeFiles = new Set<string>();
+  /** 打开失败的作用域文件：不再重试，内容回落到顶层日志 */
+  const failedScopeFiles = new Set<string>();
+  /** 作用域文件句柄（Map 插入序当 LRU；重复写入时删了重插） */
+  const scopeHandles = new Map<string, number>();
+
+  /** 文件侧单行前缀：时间戳 + 相对耗时 + 级别 + 作用域 */
+  function prefixLine(line: string, scope: RunLogScope | undefined): string {
+    if (line.length === 0) {
+      return "";
+    }
+    const at = now();
+    const elapsed = Math.max(0, at.getTime() - startedAt.getTime());
+    const level = levelOf(line);
+    const tag = scopeTagOf(line, scope);
+    return `${at.toISOString()} +${(elapsed / 1000).toFixed(3)}s ${level} ${tag}${line}`;
+  }
+
+  /** 作用域文件首次打开时写头（与顶层日志同样的版本信息 + 作用域标签） */
+  function scopeHeader(scope: RunLogScope): string {
+    return [
+      "# review-pi scope log",
+      `# version: ${REVIEW_PI_VERSION}`,
+      `# scope: ${scope.label}`,
+      `# startedAt: ${now().toISOString()}`,
+      "",
+    ].join("\n");
+  }
+
+  function evictScopeHandles(): void {
+    while (scopeHandles.size > MAX_OPEN_SCOPE_FILES) {
+      const oldest = scopeHandles.keys().next();
+      if (oldest.done === true) {
+        return;
+      }
+      const handle = scopeHandles.get(oldest.value);
+      scopeHandles.delete(oldest.value);
+      if (handle !== undefined) {
+        try {
+          closeSync(handle);
+        } catch {
+          // 旁路：关闭失败不影响后续写入
+        }
+      }
+    }
+  }
+
+  /** 取作用域文件句柄（懒打开）；打不开返回 undefined，由调用方回落到顶层日志 */
+  function scopeHandle(scope: RunLogScope): number | undefined {
+    if (failedScopeFiles.has(scope.file)) {
+      return undefined;
+    }
+    const existing = scopeHandles.get(scope.file);
+    if (existing !== undefined) {
+      // 刷新 LRU：删了重插
+      scopeHandles.delete(scope.file);
+      scopeHandles.set(scope.file, existing);
+      return existing;
+    }
+    try {
+      mkdirSync(dirname(scope.file), { recursive: true });
+      const first = !writtenScopeFiles.has(scope.file);
+      const handle = openSync(scope.file, first ? "w" : "a");
+      writtenScopeFiles.add(scope.file);
+      if (first) {
+        try {
+          writeSync(handle, scopeHeader(scope));
+        } catch {
+          // 头写失败不算打开失败：正文仍可写
+        }
+      }
+      scopeHandles.set(scope.file, handle);
+      evictScopeHandles();
+      return handle;
+    } catch {
+      failedScopeFiles.add(scope.file);
+      return undefined;
+    }
+  }
+
+  /** 写一行到作用域文件；成功返回 true，失败返回 false（调用方写顶层日志） */
+  function writeScopeLine(text: string, scope: RunLogScope): boolean {
+    const handle = scopeHandle(scope);
+    if (handle === undefined) {
+      return false;
+    }
+    try {
+      writeSync(handle, `${text}\n`);
+      return true;
+    } catch {
+      scopeHandles.delete(scope.file);
+      try {
+        closeSync(handle);
+      } catch {
+        // 旁路
+      }
+      failedScopeFiles.add(scope.file);
+      return false;
+    }
+  }
+
+  /** 按当前异步作用域决定落点：作用域内只写分片 / 分组日志，否则写顶层日志 */
+  function emitLine(line: string): void {
+    const scope = currentLogScope();
+    const text = prefixLine(line, scope);
+    if (scope !== undefined && writeScopeLine(text, scope)) {
+      return;
+    }
+    writeSync(fd, `${text}\n`);
+  }
+
+  /** 把一段可能不完整的文本按行加前缀后写入；未换行部分留到下一次 */
+  function writePrefixed(text: string): void {
+    const body = pending + text;
+    const lines = body.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      emitLine(line);
+    }
+  }
 
   const tee = ((...args: unknown[]): boolean => {
     if (!closed) {
       const chunk = args[0];
       try {
         if (typeof chunk === "string") {
-          writeSync(fd, chunk);
+          writePrefixed(chunk);
         } else if (chunk instanceof Uint8Array) {
-          writeSync(fd, chunk);
+          writePrefixed(Buffer.from(chunk).toString("utf8"));
         }
       } catch {
         // 日志是旁路：写失败绝不影响正常 stderr 输出
@@ -76,6 +211,11 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
   }) as typeof process.stderr.write;
 
   process.stderr.write = tee;
+  // 进入分片 / 分组作用域时预打开对应日志文件（B-02）：即使该片没有任何
+  // stderr 输出，也留下带作用域标签的日志头，证明「这片跑过」。
+  const releaseScopeOpener = setScopeLogOpener((scope) => {
+    scopeHandle(scope);
+  });
 
   return {
     path: filePath,
@@ -84,7 +224,7 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
         return;
       }
       try {
-        writeSync(fd, text);
+        writePrefixed(text);
       } catch {
         // 同上：旁路
       }
@@ -94,6 +234,23 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
         return;
       }
       closed = true;
+      releaseScopeOpener();
+      if (pending.length > 0) {
+        try {
+          emitLine(pending);
+        } catch {
+          // 旁路
+        }
+        pending = "";
+      }
+      for (const handle of scopeHandles.values()) {
+        try {
+          closeSync(handle);
+        } catch {
+          // 旁路
+        }
+      }
+      scopeHandles.clear();
       if (process.stderr.write === tee) {
         process.stderr.write = rawWrite;
       }
@@ -104,4 +261,30 @@ export function openRunLog(dir: string, options: RunLogOptions = {}): RunLog {
       }
     },
   };
+}
+
+function levelOf(line: string): "ERROR" | "WARN" | "INFO" {
+  if (/失败|错误|异常|超时|timeout|error|failed|fatal/i.test(line)) {
+    return "ERROR";
+  }
+  if (/告警|警告|降级|warn/i.test(line)) {
+    return "WARN";
+  }
+  return "INFO";
+}
+
+/**
+ * 作用域：已有 `[sN/M]` / `[skill:name]` / `[repo-review]` 前缀的行直接沿用；
+ * 其余普通行补当前作用域标签（分片 `[s1/2]`、全仓组 `[group 3]`），
+ * 作用域外补 `[task]`。只加在文件侧，stderr 原样。
+ */
+function scopeTagOf(line: string, scope: RunLogScope | undefined): string {
+  if (
+    /^\[s\d+\/\d+\]/.test(line) ||
+    /^\[skill:[^\]]+\]/.test(line) ||
+    /^\[repo-review\]/.test(line)
+  ) {
+    return "";
+  }
+  return scope === undefined ? "[task] " : `[${scope.label}] `;
 }

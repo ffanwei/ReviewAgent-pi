@@ -38,6 +38,11 @@ export interface ProgressSummary {
 export interface StageSpan {
   readonly label: string;
   readonly durationMs: number;
+  /** 结构化 skill 元数据（只给运行统计用；渲染仍只看 label） */
+  readonly skill?: string;
+  readonly skillKind?: "rule" | "flow";
+  readonly round?: number;
+  readonly shard?: number;
 }
 
 /**
