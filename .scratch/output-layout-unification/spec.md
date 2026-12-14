@@ -489,11 +489,13 @@ reviews_eval.json =
 - `cli/repo-spike-command.ts`：Repo 收尾调用 `writeRunTrace(<task>/runs, artifacts)`（与 MR 同形）。
 - `export/session-export.ts`：支持 `groups[]` 与旧 `job.json`；补 Repo 进程测试。
 
-### Phase 4 · 重试尝试目录
+### Phase 4 · 重试尝试目录（已完成）
 
-- 重试循环使用 `attempt-<NN>`；失败尝试不覆盖。
-- `job.json` 增加 `attemptRuns` / `currentAttempt`；resume 读取规则。
-- `run-stats.ts` 的 `runs[]` 增加 `attempt`；测试覆盖「第 1 次失败、第 2 次成功」。
+- 重试循环使用 `attempt-<NN>`；失败尝试不覆盖（Phase 2 已落地）。
+- `job.json` 增加 `attemptRuns` / `currentAttempt`；resume 读取规则（Phase 2 已落地）。
+- `run-stats.ts` 的 `runs[]` 增加 `attempt`：MR 分片为执行实例 `run-<entryTs>`，
+  Repo 组为胜出尝试序号（1-based；未执行组省键）；测试覆盖
+  「第 1 次失败、第 2 次成功」与 resume 读 `currentAttempt`。
 
 ### Phase 5 · 统计口径
 

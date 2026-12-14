@@ -291,6 +291,7 @@ test("全仓：组级工具 / 拒绝计数聚合，Agent 与一次性按来源�
   expect(stats.tokens.input.uncached).toBe(1_000);
   expect(stats.runs[0]).toMatchObject({
     kind: "group",
+    attempt: 1,
     status: "done",
     durationMs: 10_000,
     requests: { calls: 5, attempts: 6 },

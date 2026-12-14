@@ -537,6 +537,76 @@ test("临时错误：请求级重试在组内消化，不触发整组重跑", as
   expect(job.groups[0]?.attempts).toBe(1);
 });
 
+test("组级重试：第 1 次尝试失败保留 attempt-01，第 2 次成功写 attempt-02", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+
+  const script = fakeFetch(sixPhase());
+  let calls = 0;
+  const flaky: typeof script.fetch = async (input, init) => {
+    calls += 1;
+    // 试满请求级重试（repo 缺省 reviewTurnAttempts=2）后仍失败 → 触发整组重试。
+    if (calls <= 2) {
+      throw new Error("500 upstream unavailable");
+    }
+    return script.fetch(input, init);
+  };
+  const code = await runRepoSpike(options(root, out, { groupAttempts: 2 }), {
+    apiKey: "test-key",
+    baseUrl: "http://example.invalid",
+    fetch: flaky,
+    now: () => new Date("2026-11-24T00:00:00.000Z"),
+  });
+  expect(code).toBe(0);
+  expect(calls).toBe(8);
+
+  const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    groups: {
+      status: string;
+      attempts: number;
+      currentAttempt?: number;
+      attemptRuns?: { attempt: number; status: string }[];
+    }[];
+  };
+  expect(job.groups[0]?.status).toBe("done");
+  expect(job.groups[0]?.attempts).toBe(2);
+  expect(job.groups[0]?.currentAttempt).toBe(2);
+  expect(job.groups[0]?.attemptRuns).toMatchObject([
+    { attempt: 1, status: "failed" },
+    { attempt: 2, status: "done" },
+  ]);
+
+  // 失败尝试目录保留；胜出尝试独占 attempt-02。
+  const slug = groupSlugs(out)[0] ?? "";
+  const groupRoot = path.join(out, "runs", "groups", slug);
+  expect(readdirSync(groupRoot)).toEqual(["attempt-01", "attempt-02"]);
+  expect(existsSync(path.join(groupRoot, "attempt-01", "run.json"))).toBe(false);
+  expect(existsSync(path.join(groupRoot, "attempt-02", "run.json"))).toBe(true);
+
+  // 任务级记录与统计都指向胜出尝试。
+  const taskRecord = JSON.parse(
+    readFileSync(path.join(out, "runs", "run.json"), "utf8"),
+  ) as { groups: { slug: string; attempt: number }[] };
+  expect(taskRecord.groups[0]).toMatchObject({ slug, attempt: 2 });
+  const stats = JSON.parse(
+    readFileSync(path.join(out, "runs", "review-stats.json"), "utf8"),
+  ) as { runs: { kind: string; attempt?: number; status: string }[] };
+  expect(stats.runs[0]).toMatchObject({ kind: "group", attempt: 2, status: "done" });
+
+  // resume 按 currentAttempt 读 attempt-02：done 组不再触模型。
+  const resumed = await runRepoSpike(options(root, out, { resume: true }), {
+    apiKey: "test-key",
+    baseUrl: "http://example.invalid",
+    fetch: (async () => {
+      throw new Error("resume must not fetch");
+    }) as unknown as FetchFunction,
+    now: () => new Date("2026-11-24T01:00:00.000Z"),
+  });
+  expect(resumed).toBe(0);
+  expect(script.requests).toHaveLength(6);
+});
+
 test("永久错误：不按 groupAttempts 重试", async () => {
   const root = tempDir("repo-spike-run-root-");
   const out = tempDir("repo-spike-run-out-");

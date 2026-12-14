@@ -727,3 +727,26 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 - 组目录的 `run.json` / 审计是运行记录，不作为意见真源；意见只在任务级。
 - `reviews_all` 的 `attempt` 是胜出尝试序号（`job.currentAttempt`），跳过组为 0。
 - 片内 `reviews_all` 也停写：MR 分片的意见只在任务级聚合文件（D5 的延伸）。
+
+## 2026-12-14 · Phase 4 实施记录（重试尝试目录）
+
+落地内容：
+
+- `attempt-<NN>` 独占目录、失败尝试不覆盖、`job.json` 的 `currentAttempt` /
+  `attemptRuns` 与 resume 读取规则在 Phase 2 已落地；本阶段补齐统计口径。
+- `run-stats.ts` 的 `runs[]` 增加 `attempt`：
+  - MR 分片仍为执行实例目录名 `run-<entryTs>`（保持既有契约）；
+  - Repo 组为**胜出尝试序号**（`currentAttempt ?? attempts`，1-based；未执行组 0
+    时省键）；
+  - 类型放宽为 `string | number`，两种模式同字段不同语义已在类型注释写明。
+- 新增端到端用例：第 1 次组尝试在请求级重试耗尽后失败，第 2 次成功——断言
+  `job.attemptRuns` 两条、`attempt-01` / `attempt-02` 同时保留、失败尝试无
+  `run.json`、任务级 `run.json.groups[].attempt = 2`、`review-stats.runs[].attempt
+  = 2`；随后 `--resume` 按 `currentAttempt` 读 `attempt-02`，零模型请求完成。
+
+口径：
+
+- 失败尝试的用量已由组级 `usageLedger` 汇总进该组行；统计不为失败尝试单列
+  一行，`attempt` 回答「这条组记录来自第几次尝试」。
+- `runs[]` 的 `attempt` 不改变 MR 既有 `run-<entryTs>` 含义（D4：一次 CLI 调用，
+  不是片重试序号）。

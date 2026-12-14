@@ -159,7 +159,11 @@ export interface RunStats {
   readonly runs: readonly {
     readonly runId?: string;
     readonly kind: "single" | "shard" | "group";
-    readonly attempt?: string;
+    /**
+     * MR 分片：执行实例目录名 `run-<entryTs>`（同一次 CLI 调用所有片共享）；
+     * Repo 组：1-based 重试序号（`attempt-<NN>` 的 NN）。
+     */
+    readonly attempt?: string | number;
     readonly shard?: number;
     readonly group?: string;
     readonly status: string;
@@ -374,6 +378,8 @@ export function buildRepoRunStats(input: RepoRunStatsInput): RunStats {
   const runs = job.groups.map((group) => {
     const outcome = result.groups.find((entry) => entry.index === group.index);
     const detail = input.groupStats?.get(group.index);
+    // Repo 组的 attempt 是胜出尝试序号（1-based）；未执行组（0）省键。
+    const attempt = group.currentAttempt ?? group.attempts;
     const startedAt = group.startedAt;
     const finishedAt = group.finishedAt;
     const durationMs =
@@ -384,6 +390,7 @@ export function buildRepoRunStats(input: RepoRunStatsInput): RunStats {
       ...(group.runId !== undefined ? { runId: group.runId } : {}),
       kind: "group" as const,
       group: group.key,
+      ...(attempt > 0 ? { attempt } : {}),
       status: group.status,
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(finishedAt !== undefined ? { finishedAt } : {}),

@@ -1,6 +1,6 @@
 # 最终方案总览：MR / Repo 产物统一
 
-> 状态：Phase 3 已完成（`exp/output-layout`）；Phase 4 待开始
+> 状态：Phase 4 已完成（`exp/output-layout`）；Phase 5 待开始
 > 目标版本：0.7.5+ / 独立分支（0.7.4 不做）
 > 完整细节：[spec.md](spec.md)
 > 票据：[O-01](issues/O-01-mr-repo-layout/ticket.md) · 讨论：[discussion.md](issues/O-01-mr-repo-layout/discussion.md) · 总表：[map.md](map.md)
