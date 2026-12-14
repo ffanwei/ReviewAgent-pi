@@ -17,6 +17,19 @@ export interface ReviewsFinding extends Finding {
   readonly ruleSkillName?: string;
   /** 规则 Skill 命中的 `规则ID：<数字>` 标记（B-03）；非规则来源或无标记时缺席 */
   readonly ruleId?: string;
+  /** MR 分片来源（ADR-0152）：片号（`shards/sNN` 的 N）；单遍缺席 */
+  readonly shard?: number;
+  /** Repo 组来源（ADR-0152）：组目录 slug（`groups/<slug>`）；MR 缺席 */
+  readonly group?: string;
+  /** Repo 组尝试序号（`attempt-<NN>`）；MR 缺席 */
+  readonly attempt?: number;
+}
+
+/** 任务级 `reviews_all.json` 的单元来源（ADR-0152） */
+export interface FindingOrigin {
+  readonly shard?: number;
+  readonly group?: string;
+  readonly attempt?: number;
 }
 
 /**
@@ -51,5 +64,36 @@ export function attachSkillAttribution(
     };
   });
   // 表非空但没有一条命中时也返回原数组，保持引用与字节稳定。
+  return attributed ? decorated : findings;
+}
+
+/**
+ * 按内容键附加任务级来源（ADR-0152）：`reviews_all.json` 的每条 finding 用
+ * `shard`（MR 分片）或 `group` / `attempt`（Repo 组）回答「来自哪个单元」。
+ *
+ * 合并会把同一条 finding 从多个单元折叠成一条，调用方按单元执行顺序构造
+ * first-wins 映射即可；未命中的 finding 原样保留。
+ */
+export function attachOrigins(
+  findings: readonly ReviewsFinding[],
+  originByMergeKey: ReadonlyMap<string, FindingOrigin> | undefined,
+): readonly ReviewsFinding[] {
+  if (originByMergeKey === undefined || originByMergeKey.size === 0) {
+    return findings;
+  }
+  let attributed = false;
+  const decorated = findings.map((finding): ReviewsFinding => {
+    const origin = originByMergeKey.get(findingMergeKey(finding));
+    if (origin === undefined) {
+      return finding;
+    }
+    attributed = true;
+    return {
+      ...finding,
+      ...(origin.shard !== undefined ? { shard: origin.shard } : {}),
+      ...(origin.group !== undefined ? { group: origin.group } : {}),
+      ...(origin.attempt !== undefined ? { attempt: origin.attempt } : {}),
+    };
+  });
   return attributed ? decorated : findings;
 }

@@ -40,6 +40,7 @@ const RUN_RESULT: RunResult = {
 };
 
 const RECORD_KEYS = [
+  "layoutVersion",
   "source",
   "caseId",
   "rep",

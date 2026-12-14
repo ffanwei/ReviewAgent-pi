@@ -247,6 +247,32 @@ export interface RuleSkillPassRecord {
 }
 
 /**
+ * 全仓组审计留痕（ADR-0152）：任务级聚合审计 `groups[]` 的条目。
+ * 组内完整审计在 `audit/groups/<slug>/attempt-<NN>/<runId>.json`。
+ */
+export interface GroupAuditRecord {
+  /** 1-based 组号 */
+  readonly index: number;
+  readonly key: string;
+  /** 组目录 slug（`gNNN-<key>`） */
+  readonly slug: string;
+  /** 1-based 尝试序号（目录 `attempt-<NN>`） */
+  readonly attempt: number;
+  /** 本组实际送检文件数 */
+  readonly files: number;
+  readonly chars: number;
+  readonly filePaths: readonly string[];
+  /** 本组检视的 runId（失败 / 跳过组缺席） */
+  readonly runId?: string;
+  readonly status: "done" | "failed" | "skipped";
+  readonly usage?: LlmUsage;
+  readonly rounds?: number;
+  readonly toolCalls?: number;
+  readonly error?: string;
+  readonly skipReason?: string;
+}
+
+/**
  * 单片审计留痕（ADR-0039 决策 7）：分片模式下聚合审计尾键 `shards[]` 的条目。
  * 片内完整审计（requests 等正文）落在 `audit/shards/attempt-<…>/sNN/<runId>.json`。
  */
@@ -586,6 +612,11 @@ export interface RunAudit {
    * 聚合审计里 `requests` 等正文为空数组，正文在各片审计文件里。
    */
   readonly shards?: readonly ShardAuditRecord[];
+  /**
+   * 全仓组留痕（ADR-0152）：任务级聚合审计出现；MR 整键缺席。
+   * 正文在各组 `audit/groups/<slug>/attempt-<NN>/<runId>.json`。
+   */
+  readonly groups?: readonly GroupAuditRecord[];
   /**
    * 单文件块超预算截取留痕（ADR-0070）：只在真有截取时在场（零漂移）。
    * 与 `shards` 并列；CLI 据此在 stderr 报一行。

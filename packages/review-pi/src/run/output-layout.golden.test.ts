@@ -225,11 +225,37 @@ test("Repo 组布局：runs/groups/<slug>/attempt-01 + audit 镜像", async () =
     const attemptDir = path.join(groupsRoot, slug, "attempt-01");
     expect(readdirSync(path.join(groupsRoot, slug))).toEqual(["attempt-01"]);
     expect(existsSync(path.join(attemptDir, "run.json"))).toBe(true);
-    expect(existsSync(path.join(attemptDir, "reviews_all.json"))).toBe(true);
+    // 组目录不落意见副本（ADR-0152）：任务级一份是唯一真源。
+    expect(existsSync(path.join(attemptDir, "reviews_all.json"))).toBe(false);
     expect(existsSync(path.join(attemptDir, "request-timeline.jsonl"))).toBe(true);
     expect(readdirSync(attemptDir).some((name) => name.startsWith("session-"))).toBe(true);
     const auditDir = path.join(outDir, "audit", "groups", slug, "attempt-01");
     expect(readdirSync(auditDir).some((name) => name.endsWith(".json"))).toBe(true);
   }
   expect(existsSync(path.join(outDir, "runs", "runs"))).toBe(false);
+
+  // 任务级记录 + 聚合审计 + 全量意见（带组来源）。
+  const runRecord = JSON.parse(readFileSync(path.join(outDir, "runs", "run.json"), "utf8")) as {
+    source: string;
+    groups: { index: number; slug: string; attempt: number; recordFile?: string }[];
+  };
+  expect(runRecord.source).toBe("repo-scan");
+  expect(runRecord.groups).toHaveLength(2);
+  expect(runRecord.groups.map((group) => group.slug).sort()).toEqual([...slugs].sort());
+  for (const group of runRecord.groups) {
+    expect(group.attempt).toBe(1);
+    expect(group.recordFile).toBe(`groups/${group.slug}/attempt-01/run.json`);
+    expect(existsSync(path.join(outDir, "runs", group.recordFile ?? ""))).toBe(true);
+  }
+  const audits = readdirSync(path.join(outDir, "audit")).filter((name) => name.endsWith(".json"));
+  expect(audits).toHaveLength(1);
+  const aggregateAudit = JSON.parse(
+    readFileSync(path.join(outDir, "audit", audits[0] ?? ""), "utf8"),
+  ) as { groups?: { slug: string }[] };
+  expect(aggregateAudit.groups?.map((group) => group.slug).sort()).toEqual([...slugs].sort());
+
+  const reviews = JSON.parse(
+    readFileSync(path.join(outDir, "runs", "reviews_all.json"), "utf8"),
+  ) as { findings: unknown[] };
+  expect(Array.isArray(reviews.findings)).toBe(true);
 });

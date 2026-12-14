@@ -693,3 +693,37 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 - MR 的 `run-<entryTs>` 是**一次 CLI 调用**（所有片共享），不是片重试；
   Repo 的 `attempt-<NN>` 才是组级重试序号。
 - Repo 组内 `reviews_all.json` 仍在 attempt 目录（Phase 3 任务级收敛后移除）。
+
+## 2026-12-14 · Phase 3 实施记录（任务级记录与 export）
+
+落地内容：
+
+- `contracts/run.ts`：新增 `GroupAuditRecord`；`RunAudit.groups?`。
+- `run/run-record.ts`：新增 `GroupRecord`、`RunRecord.groups?`，`buildRunRecord`
+  接受 `groups`；`audit-writer.ts` 透传 `audit.groups`。
+- `repo-spike/run.ts`：全部组结束后写任务级
+  `<task>/runs/run.json`（`groups[]` 索引：slug / attempt / runId / 转录 / 审计 /
+  记录相对路径 / usage / rounds / toolCalls / 状态）与
+  `<task>/audit/<aggRunId>.json`（`groups[]` 索引，正文在各组审计）。
+  `aggRunId` 取第一个已执行组的 `runId`；一组未执行时用任务时间生成。
+- 任务级 `<task>/runs/reviews_all.json`：合并 findings + `group` / `attempt`
+  来源（first-wins，按组顺序）；skill 归属照旧。
+- MR 聚合 `reviews_all.json` 的每条 finding 增加 `shard` 来源。
+- 片 / 组内意见副本停写：`ReviewRunInput.persistReviews` / `ReviewPassInput.
+  persistReviews`；MR 分片由装配层强制 false，Repo 组传 false。
+- `repo-spike/job.ts`：组 outcome 补 `attempt` / `rounds` / `toolCalls`，去掉组级
+  `reviewsPath`。
+- `export/session-export.ts`：`run.json.groups[]` 按组顺序导出主转录 +
+  组内 skill 转录；任务级 `run.json` 缺失时回落 `job.json` + 组内 `run.json`
+  （新布局优先，旧 `runs/<slug>/runs` 兼容）。
+- `cli/repo-spike-command.ts`：收尾按 `run.json.groups[]` 写
+  `<task>/runs/opencode-trace/`，失败只留一行、不影响退出码。
+- 测试：Repo golden 树断言任务级 `run.json` / 聚合审计 / `reviews_all`；
+  Repo 单测改读任务级意见并断言组目录无副本；MR 分片断言 `shard` 来源；
+  export 新增 `groups[]` 与旧 `job.json` 回落用例。
+
+口径：
+
+- 组目录的 `run.json` / 审计是运行记录，不作为意见真源；意见只在任务级。
+- `reviews_all` 的 `attempt` 是胜出尝试序号（`job.currentAttempt`），跳过组为 0。
+- 片内 `reviews_all` 也停写：MR 分片的意见只在任务级聚合文件（D5 的延伸）。

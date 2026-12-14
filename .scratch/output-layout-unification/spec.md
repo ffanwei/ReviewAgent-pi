@@ -481,11 +481,12 @@ reviews_eval.json =
 - 测试：`repo-spike/run.test.ts`、`job.test.ts`、`cli/bin.process.test.ts` 的路径断言。
 - 文档：`docs/design/全仓扫描-方案与契约.md` 6.2、`docs/检视全链路方案.html` 11.5、`skills/review-pi/references/output-contract.md`。
 
-### Phase 3 · 任务级记录与 export
+### Phase 3 · 任务级记录与 export（已完成）
 
 - `run/run-record.ts`：`RunRecord` 增加 `groups?`；`RunAudit` / `audit-writer.ts` 增加 `groups?`。
-- `repo-spike/run.ts`：所有组结束后组装任务级 `runs/run.json` + `audit/<aggRunId>.json`。
-- `cli/main.ts`：Repo 收尾调用 `writeRunTrace(<task>/runs, artifacts)`（与 MR 同形）。
+- `repo-spike/run.ts`：所有组结束后组装任务级 `runs/run.json` + `audit/<aggRunId>.json` + `runs/reviews_all.json`（带 `group` / `attempt` 来源）；组目录停写意见副本。
+- 片级 `reviews_all.json` 同步停写（`persistReviews` 开关）；任务级聚合文件带 `shard` 来源。
+- `cli/repo-spike-command.ts`：Repo 收尾调用 `writeRunTrace(<task>/runs, artifacts)`（与 MR 同形）。
 - `export/session-export.ts`：支持 `groups[]` 与旧 `job.json`；补 Repo 进程测试。
 
 ### Phase 4 · 重试尝试目录

@@ -50,6 +50,8 @@ export interface RepoJobGroup {
 }
 
 export interface RepoJobManifest {
+  /** 产物布局版本（ADR-0152）：新任务恒写 2；旧 job.json 无此键 */
+  readonly layoutVersion?: 2;
   readonly schemaVersion: 1;
   readonly mode: "repo-review-job";
   readonly jobId: string;
@@ -191,6 +193,7 @@ export function createJob(input: {
 }): RepoJobManifest {
   const jobId = `repo-review-${input.now.toISOString().replaceAll(/[:.]/g, "-")}`;
   return {
+    layoutVersion: 2,
     schemaVersion: 1,
     mode: "repo-review-job",
     jobId,
@@ -305,7 +308,14 @@ async function readDoneGroupAt(
   const recordPath = path.join(runDir, "run.json");
   try {
     const record = JSON.parse(await readFile(recordPath, "utf8")) as {
-      baseline?: { findings?: Finding[]; usage?: LlmUsage; auditPath?: string; transcriptPath?: string };
+      baseline?: {
+        findings?: Finding[];
+        usage?: LlmUsage;
+        rounds?: number;
+        toolCalls?: number;
+        auditPath?: string;
+        transcriptPath?: string;
+      };
     };
     const findings = record.baseline?.findings;
     if (!Array.isArray(findings)) {
@@ -319,14 +329,18 @@ async function readDoneGroupAt(
       status: "reviewed",
       findingsCount: findings.length,
       findings,
+      attempt: group.currentAttempt ?? group.attempts ?? 1,
       usage: record.baseline?.usage ?? ZERO_USAGE,
+      ...(record.baseline?.rounds !== undefined ? { rounds: record.baseline.rounds } : {}),
+      ...(record.baseline?.toolCalls !== undefined
+        ? { toolCalls: record.baseline.toolCalls }
+        : {}),
       ...(group.usageLedger !== undefined ? { usageLedger: group.usageLedger } : {}),
       ...(record.baseline?.auditPath !== undefined ? { auditPath: record.baseline.auditPath } : {}),
       ...(record.baseline?.transcriptPath !== undefined
         ? { transcriptPath: record.baseline.transcriptPath }
         : {}),
       recordPath,
-      reviewsPath: path.join(runDir, "reviews_all.json"),
     };
   } catch {
     return undefined;

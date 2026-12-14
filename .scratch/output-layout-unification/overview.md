@@ -1,6 +1,6 @@
 # 最终方案总览：MR / Repo 产物统一
 
-> 状态：Phase 2 已完成（`exp/output-layout`）；Phase 3 待开始
+> 状态：Phase 3 已完成（`exp/output-layout`）；Phase 4 待开始
 > 目标版本：0.7.5+ / 独立分支（0.7.4 不做）
 > 完整细节：[spec.md](spec.md)
 > 票据：[O-01](issues/O-01-mr-repo-layout/ticket.md) · 讨论：[discussion.md](issues/O-01-mr-repo-layout/discussion.md) · 总表：[map.md](map.md)
@@ -148,7 +148,7 @@ all findings
   → 每文件去重 → 逐文件上报
 ```
 
-MR 与 Repo 必须共用；当前 Repo 缺置信度 / 严重级过滤，需要补齐。
+MR 与 Repo 共用同一条管线（Phase 1 已补齐 Repo 的置信度 / 严重级过滤）。
 
 ## 5. 控制 / 状态 / 缓存
 

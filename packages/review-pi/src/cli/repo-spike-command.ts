@@ -17,6 +17,7 @@ import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { runRepoSpike } from "../repo-spike/run.js";
 import { runDirPath } from "../run/run-record.js";
+import { writeRunTrace } from "../export/trace-export.js";
 import {
   createHistoryInvalidationRunner,
   loadHistoryTips,
@@ -323,6 +324,18 @@ export async function runRepoSpikeCommand(
         `review-pi: 意见文件写入失败（${describeReportFailure(error)}），不影响检视结果`,
       );
     }
+    // opencode-trace（ADR-0074 / ADR-0152）：与 MR 同形，落在任务级
+    // `<out>/runs/opencode-trace/`；源路径来自任务级 `run.json.groups[]`。
+    try {
+      const artifacts = await readTaskTraceArtifacts(outDir);
+      if (artifacts.length > 0) {
+        await writeRunTrace(runDirPath(outDir), artifacts);
+      }
+    } catch (error) {
+      log(
+        `review-pi: opencode-trace 写入失败（${describeReportFailure(error)}），不影响检视结果`,
+      );
+    }
     if (invalidation !== undefined) {
       // 先让每批的 currentTips 落定，再收尾汇总：已上报的批次不再补发，
       // 失败批次与 end-sweep（文件已删除 / 续跑补判）由收尾统一兜底。
@@ -421,6 +434,36 @@ async function prepareHistoryInvalidation(input: {
       ...(historyThinking !== undefined ? { wireExtras: historyThinking } : {}),
     },
     log: input.log,
+  });
+}
+
+/** 读任务级 `run.json.groups[]` → trace 需要的转录 / 审计绝对路径对 */
+async function readTaskTraceArtifacts(
+  outDir: string,
+): Promise<readonly { readonly transcriptPath: string; readonly auditPath: string }[]> {
+  const runsDir = runDirPath(outDir);
+  const raw = await readFile(path.join(runsDir, "run.json"), "utf8");
+  const record = JSON.parse(raw) as { groups?: unknown };
+  if (!Array.isArray(record.groups)) {
+    return [];
+  }
+  const auditRoot = path.join(outDir, "audit");
+  return record.groups.flatMap((group) => {
+    if (typeof group !== "object" || group === null) {
+      return [];
+    }
+    const entry = group as Record<string, unknown>;
+    const transcriptFile = entry["transcriptFile"];
+    const auditFile = entry["auditFile"];
+    if (typeof transcriptFile !== "string" || typeof auditFile !== "string") {
+      return [];
+    }
+    return [
+      {
+        transcriptPath: path.resolve(runsDir, transcriptFile),
+        auditPath: path.resolve(auditRoot, auditFile),
+      },
+    ];
   });
 }
 

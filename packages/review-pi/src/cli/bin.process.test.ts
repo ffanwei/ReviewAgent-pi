@@ -5079,6 +5079,27 @@ test(
       for (const report of reports) {
         expect((report.args as { reviewTips: unknown[] }).reviewTips).toEqual([]);
       }
+
+      // ADR-0152 任务级记录 + trace：组目录不落意见副本。
+      const runsDir = path.join(outDir, "runs");
+      const taskRecord = JSON.parse(readFileSync(path.join(runsDir, "run.json"), "utf8")) as {
+        layoutVersion?: number;
+        source: string;
+        groups: { slug: string; attempt: number }[];
+      };
+      expect(taskRecord.layoutVersion).toBe(2);
+      expect(taskRecord.source).toBe("repo-scan");
+      expect(taskRecord.groups).toHaveLength(1);
+      const slug = taskRecord.groups[0]?.slug ?? "";
+      expect(existsSync(path.join(runsDir, "groups", slug, "attempt-01", "reviews_all.json"))).toBe(
+        false,
+      );
+      expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
+      expect(existsSync(path.join(runsDir, "opencode-trace", "manifest.json"))).toBe(true);
+      const auditFiles = readdirSync(path.join(outDir, "audit")).filter((name) =>
+        name.endsWith(".json"),
+      );
+      expect(auditFiles).toHaveLength(1);
     } finally {
       await mcp.close();
       await stub.close();

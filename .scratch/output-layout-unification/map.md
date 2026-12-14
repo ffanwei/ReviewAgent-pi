@@ -27,7 +27,7 @@
 
 | ID | 任务 | 优先级 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|
-| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径）；Phase 2：MR `shards/sNN/run-<ts>`、Repo `groups/<slug>/attempt-NN`、审计镜像、`attemptRuns` | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
+| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径）；Phase 2：MR `shards/sNN/run-<ts>`、Repo `groups/<slug>/attempt-NN`、审计镜像、`attemptRuns`；Phase 3：Repo 任务级 `run.json.groups[]` / 聚合审计 / 带来源的 `reviews_all`、片 / 组意见副本停写、export `groups[]` + `job.json` 回落、Repo trace | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
 
 ## 关键结论（2026-12-14）
 
@@ -54,3 +54,4 @@
 - 2026-12-14：可选 skill 归属——`reviews_submit` / `reviews_eval` 的 tip 增加可选 `skillName` / `ruleSkillName`（与 ADR-0144/0145 一致）；`mergeKey` 只进 submit；严格 schema 的测评端只取 12 键。
 - 2026-12-14：Phase 1 实施口径——新增 `cli/tip-projection.ts` 作为 12 键唯一投影（`report-payload` / `unified-tips` / 新 `submit-document` 共用）；`SubmitCollector` 在 MR `reportShardFindings` / Repo `reportFullRepoBatch` 的同一上报循环采集，MCP 关闭时仍记录（`transport: none`，`ok=false`）；eval = 本地过滤口径（见同日修订）；片 / 组内 id 在任务级用 `mergeKey` 重映射为合并 id；跳过检视也写空 submit / `[]` eval。Repo 组内 `reviews_all.json` 暂留到 Phase 2/3 任务级收敛。
 - 2026-12-14（修订 A 口径）：`reviews_eval.json` **不再等于 submit 投影**。eval = genericReview + 置信度 + 严重级过滤后的本地视图，`code` 不可读仍保留（`code: ""`）；`reviews_submit.json` 仍只记实际投递，差异由 `excluded[]`（如 `code-unreadable`）解释。理由：快照缺文件 / 行号越界是环境问题，不应让测评意见凭空消失；旧 `reviews_tips_zh.json` 本来就是“有 tips 语义就落盘”。基线保持本地过滤口径，实际提交集只用于交付审计。
+- 2026-12-14：Phase 3 实施口径——Repo 内核在全部组结束后写任务级 `runs/run.json`（`groups[]`）与 `audit/<aggRunId>.json`（`groups[]` 索引），`aggRunId` 取第一个已执行组的 `runId`；任务级 `reviews_all.json` 由内核按合并 findings + first-wins 来源写出（`group` / `attempt`）。MR 聚合 `reviews_all` 同步带 `shard`。片 / 组内 `reviews_all` 通过 `persistReviews=false` 停写（组目录与片目录不再有意见副本）。export 优先读 `groups[]`；旧 Repo 任务无任务级 `run.json` 时回落 `job.json` + 组内 `run.json`（新布局优先、旧 `runs/<slug>/runs` 其次）。Repo `opencode-trace` 在 CLI 收尾从 `groups[]` 的转录 / 审计对生成。

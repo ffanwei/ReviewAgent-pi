@@ -123,8 +123,41 @@ export interface ShardRecord {
   readonly domainWarning?: string;
 }
 
+/**
+ * 全仓组记录（ADR-0152）：任务级 `run.json.groups[]` 的条目。
+ * 组内 `run.json` 仍是 `recordFile` 指向的运行记录；本条目只做任务级索引。
+ */
+export interface GroupRecord {
+  readonly index: number;
+  readonly key: string;
+  /** 组目录 slug（`gNNN-<key>`） */
+  readonly slug: string;
+  /** 1-based 尝试序号（目录 `attempt-<NN>`） */
+  readonly attempt: number;
+  readonly runId?: string;
+  readonly files: number;
+  readonly chars: number;
+  readonly status: "done" | "failed" | "skipped";
+  readonly usage?: LlmUsage;
+  readonly rounds?: number;
+  readonly toolCalls?: number;
+  /** 主转录：相对 `<task>/runs` 的 POSIX 路径 */
+  readonly transcriptFile?: string;
+  /** 完整审计：相对 `<task>/audit` 的 POSIX 路径 */
+  readonly auditFile?: string;
+  /** 组记录：相对 `<task>/runs` 的 POSIX 路径 */
+  readonly recordFile?: string;
+  readonly error?: string;
+  readonly skipReason?: string;
+}
+
 /** 一次运行的持久化记录（断点续跑与报告重建的数据源） */
 export interface RunRecord {
+  /**
+   * 产物布局版本（ADR-0152）：新运行恒写 2；旧记录无此键（读端不依赖）。
+   * 2 = 任务级双树 + `runs/<kind>/<unit>/<execution>/`。
+   */
+  readonly layoutVersion?: 2;
   readonly source: ExperimentSource;
   readonly caseId: string;
   readonly rep: number;
@@ -139,6 +172,8 @@ export interface RunRecord {
   readonly verifierPass: null;
   /** 分片留痕（ADR-0039）：多片时在场，单片/旧记录整键缺席 */
   readonly shards?: readonly ShardRecord[];
+  /** 全仓组留痕（ADR-0152）：Repo 任务级记录在场；MR/旧记录整键缺席 */
+  readonly groups?: readonly GroupRecord[];
   /**
    * 模型替换留痕（ADR-0080）：只在 `--model` 因 model-not-found 降级时在场；
    * `model` 字段已是生效值。无替换整键缺席（零字节漂移）。
@@ -205,10 +240,13 @@ export function buildRunRecord(args: {
   readonly result: RunResult;
   /** 分片留痕（ADR-0039）：只在多片时传入；缺席 = 单片零变更 */
   readonly shards?: readonly ShardRecord[];
+  /** 全仓组留痕（ADR-0152）：Repo 任务级传入；缺席整键省略 */
+  readonly groups?: readonly GroupRecord[];
   /** 模型替换留痕（ADR-0080）：只在真发生降级时传入；缺席整键省略 */
   readonly modelFallback?: ModelFallbackRecord;
 }): RunRecord {
   return {
+    layoutVersion: 2,
     source: args.source,
     caseId: args.caseId,
     rep: args.rep,
@@ -219,6 +257,7 @@ export function buildRunRecord(args: {
     effective: null,
     verifierPass: null,
     ...(args.shards !== undefined ? { shards: args.shards } : {}),
+    ...(args.groups !== undefined ? { groups: args.groups } : {}),
     ...(args.modelFallback !== undefined ? { modelFallback: args.modelFallback } : {}),
   };
 }

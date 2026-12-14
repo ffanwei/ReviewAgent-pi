@@ -135,6 +135,11 @@ export interface ReviewPassInput {
   readonly runDir: string;
   /** 本遍审计目录（<auditDir>/<runId>.json） */
   readonly auditDir: string;
+  /**
+   * 是否落 `<runDir>/reviews_all.json`（ADR-0152）：缺省 true。
+   * 分片片内 / Repo 组内传 false——意见真源只在任务级一份。
+   */
+  readonly persistReviews?: boolean;
   readonly startedAt: Date;
   /** 外部取消信号（ADR-0148 / ADR-0149）：触发后中止主 / Skill 回合与 one-shot；缺省不取消。 */
   readonly abortSignal?: AbortSignal;
@@ -813,18 +818,21 @@ async function executeReviewPass(
     truncated: outcome.audit.truncated,
     subagents: persisted.subagents,
   });
-  // 检视意见导出
-  const reviewsPath = await persistReviewsEn({
-    caseId: input.caseId,
-    rep: input.rep,
-    source: input.reviewMode === "repo" ? "repo-scan" : "mr",
-    runId,
-    modelId: input.modelId,
-    finishedAt,
-    runDir: input.runDir,
-    findings,
-    skillByMergeKey: outcome.skillByMergeKey,
-  });
+  // 检视意见导出（ADR-0152）：单元目录不再落副本；返回空串表示由任务级写者负责。
+  const reviewsPath =
+    input.persistReviews === false
+      ? ""
+      : await persistReviewsEn({
+          caseId: input.caseId,
+          rep: input.rep,
+          source: input.reviewMode === "repo" ? "repo-scan" : "mr",
+          runId,
+          modelId: input.modelId,
+          finishedAt,
+          runDir: input.runDir,
+          findings,
+          skillByMergeKey: outcome.skillByMergeKey,
+        });
 
   return {
     runId,

@@ -32,7 +32,7 @@ import {
   type ShardRecord,
 } from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
-import { attachSkillAttribution } from "../export/reviews-attribution.js";
+import { attachOrigins, attachSkillAttribution, type FindingOrigin } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
 import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
@@ -52,7 +52,7 @@ import {
   type RepoSnapshotSideRecord,
 } from "./repo-side.js";
 import { findingContentKey } from "../finding/finding-key.js";
-import { mergeShardFindings } from "./findings-merge.js";
+import { findingMergeKey, mergeShardFindings } from "./findings-merge.js";
 import { mergeCoverageLedgers } from "./coverage-ledger.js";
 import {
   buildCoverageLedger,
@@ -150,6 +150,12 @@ export interface ReviewRunInput {
    * 内核不落盘（recordPath 返回空串），审计照常落盘。
    */
   readonly persistRecord?: boolean;
+  /**
+   * 意见副本落盘开关（ADR-0152）：缺省 true（单遍 / 嵌入直调）。
+   * Repo 组传 false——组目录不落 `reviews_all.json`，任务级一份是唯一真源。
+   * MR 分片由 pass 装配层强制 false（聚合层写任务级）。
+   */
+  readonly persistReviews?: boolean;
   /** 起始时间戳（测试确定性钩子；缺省当前时间） */
   readonly startedAt?: Date;
   /** 时钟注入（R-31 时间预算测试；缺省 `Date.now`） */
@@ -1110,6 +1116,20 @@ async function aggregateShards(
       }
     }
   }
+  // 片来源（ADR-0152）：按片执行顺序 first-wins；任务级 reviews_all 每条带 shard。
+  const originByMergeKey = new Map<string, FindingOrigin>();
+  for (const entry of executed) {
+    if (entry.descriptor.kind !== "shard") {
+      continue;
+    }
+    const shard = entry.descriptor.shard.index;
+    for (const finding of entry.pass.findings) {
+      const key = findingMergeKey(finding);
+      if (!originByMergeKey.has(key)) {
+        originByMergeKey.set(key, { shard });
+      }
+    }
+  }
   // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
   // 未到达片按本片 diff 补一份 not-reached(budget)，让覆盖分母完整。
   const skippedCoverage = skipped.map((entry) =>
@@ -1394,7 +1414,11 @@ async function aggregateShards(
       rep: context.rep,
       model: context.modelId,
       // ADR-0145：只给 reviews_all 附加 skill 归属；findings / baseline 不变。
-      findings: attachSkillAttribution(findings, skillByMergeKey),
+      // ADR-0152：再附加片来源（单遍路径不走这里，无 shard 键）。
+      findings: attachOrigins(
+        attachSkillAttribution(findings, skillByMergeKey),
+        originByMergeKey,
+      ),
     }),
   );
 

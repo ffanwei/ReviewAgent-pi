@@ -386,3 +386,98 @@ test("分片任务：按 s01 主 → s01 skill → s02 主 → s02 skill 列出�
     skillFiles[1],
   ]);
 });
+// ---- Repo：任务级 groups[] 与旧 job.json 回落（ADR-0152） ----
+
+test("Repo 导出：run.json.groups[] 按组顺序返回主转录 + 组内 skill 转录", async () => {
+  const tasksRoot = makeTempDir("review-pi-export-groups-");
+  const taskId = "repo-task";
+  const cwd = makeTempDir("review-pi-export-cwd-");
+  const tasksDir = path.join(tasksRoot, taskId);
+  const groups = [1, 2].map((index) => {
+    const slug = `g00${String(index)}-group`;
+    const runId = `2026121${String(index)}_000000_000`;
+    const dir = path.join(tasksDir, "runs", "groups", slug, "attempt-01");
+    mkdirSync(dir, { recursive: true });
+    const main = path.join(dir, `session-${runId}.json`);
+    writeFileSync(main, `{"group":${String(index)}}\n`, "utf8");
+    const skill = path.join(dir, `session-${runId}-skill-review-r1.json`);
+    writeFileSync(skill, `{"skill":${String(index)}}\n`, "utf8");
+    writeFileSync(
+      path.join(dir, "run.json"),
+      JSON.stringify({
+        baseline: {
+          findings: [],
+          audit: {
+            skillPassLog: [
+              { skill: "review", transcriptFile: path.basename(skill) },
+            ],
+          },
+        },
+      }),
+      "utf8",
+    );
+    return {
+      index,
+      key: "group",
+      slug,
+      attempt: 1,
+      transcriptFile: `groups/${slug}/attempt-01/session-${runId}.json`,
+      recordFile: `groups/${slug}/attempt-01/run.json`,
+      expectedMain: main,
+      expectedSkill: skill,
+    };
+  });
+  writeFileSync(
+    path.join(tasksDir, "runs", "run.json"),
+    JSON.stringify({
+      source: "repo-scan",
+      groups: groups.map(({ expectedMain: _main, expectedSkill: _skill, ...group }) => group),
+    }),
+    "utf8",
+  );
+
+  const result = await exportSessions({ cwd, taskId, tasksDir: tasksRoot, native: true });
+  expect(result.returned).toEqual([
+    groups[0]?.expectedMain,
+    groups[0]?.expectedSkill,
+    groups[1]?.expectedMain,
+    groups[1]?.expectedSkill,
+  ]);
+});
+
+test("Repo 导出兼容：无任务级 run.json 时按 job.json + 组内 run.json（旧 runs/<slug>/runs）", async () => {
+  const tasksRoot = makeTempDir("review-pi-export-job-");
+  const taskId = "old-repo-task";
+  const cwd = makeTempDir("review-pi-export-job-cwd-");
+  const taskRoot = path.join(tasksRoot, taskId);
+  const runId = "20261103_101500_000";
+  const oldDir = path.join(taskRoot, "runs", "g001-group", "runs");
+  mkdirSync(oldDir, { recursive: true });
+  const main = path.join(oldDir, `session-${runId}.json`);
+  writeFileSync(main, "{}\n", "utf8");
+  const skill = path.join(oldDir, `session-${runId}-skill-review-r1.json`);
+  writeFileSync(skill, "{}\n", "utf8");
+  writeFileSync(
+    path.join(oldDir, "run.json"),
+    JSON.stringify({
+      baseline: {
+        findings: [],
+        auditPath: path.join(taskRoot, "runs", "g001-group", "audit", `${runId}.json`),
+        transcriptPath: main,
+        audit: { skillPassLog: [{ skill: "review", transcriptFile: path.basename(skill) }] },
+      },
+    }),
+    "utf8",
+  );
+  writeFileSync(
+    path.join(taskRoot, "job.json"),
+    JSON.stringify({
+      mode: "repo-review-job",
+      groups: [{ index: 1, key: "group", status: "done", attempts: 1 }],
+    }),
+    "utf8",
+  );
+
+  const result = await exportSessions({ cwd, taskId, tasksDir: tasksRoot, native: true });
+  expect(result.returned).toEqual([main, skill]);
+});

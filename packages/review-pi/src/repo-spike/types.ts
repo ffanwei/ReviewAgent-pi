@@ -156,14 +156,19 @@ export interface RepoSpikeGroupOutcome {
   /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属；内部用，写结果文件时剥掉 */
   readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   readonly runId?: string;
+  /** 1-based 尝试序号（目录 `attempt-<NN>` 的 NN；未执行组缺省 0） */
+  readonly attempt?: number;
   readonly usage?: LlmUsage;
   /** 组账本摘要（含 Agent / 一次性 / 覆盖补漏 / 失败 attempt） */
   readonly usageLedger?: UsageLedgerSummary;
   readonly coverage?: CoverageLedger;
   readonly recordPath?: string;
   readonly auditPath?: string;
-  readonly reviewsPath?: string;
   readonly transcriptPath?: string;
+  /** 组主会话轮数（任务级 groups[] / 聚合审计用） */
+  readonly rounds?: number;
+  /** 组工具调用数（任务级 groups[] / 聚合审计用） */
+  readonly toolCalls?: number;
   readonly error?: string;
   /** 结构化失败原因（ADR-0149）：当前只有硬时限 `timeout`；普通错误仍看 error */
   readonly failureReason?: "timeout";

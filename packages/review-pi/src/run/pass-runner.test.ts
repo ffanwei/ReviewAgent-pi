@@ -66,6 +66,7 @@ function context(overrides: Partial<ReviewRunContext> = {}): ReviewRunContext { 
     runsDir: "/tasks/t1/runs",
     auditRoot: "/tasks/t1/audit",
     persistRecord: true,
+    persistReviews: true,
     boundary: { degraded: false } as ReviewRunContext["boundary"],
     mrFilter: { droppedFiles: 1 } as ReviewRunContext["mrFilter"],
     config: { digest: "d" } as unknown as ReviewRunContext["config"],

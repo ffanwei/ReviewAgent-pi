@@ -77,6 +77,11 @@ export interface ReviewRunContext {
   /** `<runsRoot>/audit`：单遍审计根，也是分片审计的基准 */
   readonly auditRoot: string;
   readonly persistRecord: boolean;
+  /**
+   * 本遍是否落 `reviews_all.json`（ADR-0152）：MR 单遍 / Repo 单组直调为 true；
+   * MR 分片片内与 Repo 组内为 false——任务级一份意见真源，单元目录不留副本。
+   */
+  readonly persistReviews: boolean;
 
   // run 级审计值（分片时只在聚合审计写一次）
   readonly boundary: MrBoundaryDecision;
@@ -151,6 +156,7 @@ export async function buildRunContext(
     runsDir: input.runDir !== undefined ? path.resolve(input.runDir) : runDirPath(input.runsRoot),
     auditRoot: input.auditDir !== undefined ? path.resolve(input.auditDir) : auditDirPath(input.runsRoot),
     persistRecord: input.persistRecord !== false,
+    persistReviews: input.persistReviews !== false,
     boundary: resolved.boundary,
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),
     ...(resolved.lite === true ? { lite: true } : {}),
@@ -738,6 +744,7 @@ export function buildPass(
         initialDiff: descriptor.diff,
         runDir: context.runsDir,
         auditDir: context.auditRoot,
+        persistReviews: context.persistReviews,
         // 单遍：run 级审计值进本遍审计
         boundary: context.boundary,
         ...(context.mrFilter !== undefined ? { mrFilter: context.mrFilter } : {}),
@@ -771,6 +778,8 @@ export function buildPass(
         : {}),
       runDir,
       auditDir: path.join(context.auditRoot, "shards", dirName, entry),
+      // 片内不落意见副本（ADR-0152）：任务级聚合写唯一 reviews_all。
+      persistReviews: false,
       // 全局边界 / 预过滤 / 配置只在聚合审计记一次：片内审计不带这三项
       boundary: { degraded: false },
       shard: label,

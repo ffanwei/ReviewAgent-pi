@@ -186,7 +186,32 @@ Run the CLI from a scratch directory if you do not want those in a repo.
 
 Sharded reviews put per-shard artifacts under
 `runs/shards/sNN/run-<entryTs>/` and `audit/shards/sNN/run-<entryTs>/`; the top
-level holds the merged findings and run record.
+level holds the merged findings and run record. Shard directories carry no
+opinion copies — `reviews_all.json` findings carry a `shard` origin instead.
+
+Repo reviews use the same two-tree shape with `groups/` as the unit kind:
+
+```text
+<root>/<id>/
+├── runs/
+│   ├── run.json                 # task record: groups[] index + merged findings
+│   ├── reviews_all.json         # pre-filter full set; each finding carries group / attempt
+│   ├── reviews_submit.json      # per-file delivery (group / attempt / ok / reason)
+│   ├── reviews_eval.json
+│   ├── opencode-trace/
+│   └── groups/g001-<slug>/attempt-<NN>/
+│       ├── run.json             # group run record (resume; not an opinion source)
+│       ├── session-*.json
+│       ├── request-timeline.jsonl
+│       └── review-pi.log
+└── audit/
+    ├── <aggRunId>.json          # aggregate audit: groups[] index
+    └── groups/g001-<slug>/attempt-<NN>/<runId>.json
+```
+
+Group directories never hold `reviews_all.json`. `review-pi export --taskId`
+reads `run.json.groups[]`; older repo tasks without a task-level `run.json`
+fall back to `job.json` plus the group `run.json`.
 
 ## Exit codes
 

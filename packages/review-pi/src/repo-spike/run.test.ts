@@ -213,9 +213,12 @@ test("路径修复：候选 file 少数拼写错误 → 修正到真实送检文
 
   const groupDir = groupRunDirOf(out, groupSlugs(out)[0] ?? "");
   const reviews = JSON.parse(
-    readFileSync(path.join(groupDir, "reviews_all.json"), "utf8"),
+    readFileSync(path.join(out, "runs", "reviews_all.json"), "utf8"),
   ) as { findings: { file: string }[] };
   expect(reviews.findings[0]?.file).toBe("src/util/helper.ts");
+  // 组目录不落意见副本（ADR-0152）：任务级唯一真源带组来源。
+  expect(existsSync(path.join(groupDir, "reviews_all.json"))).toBe(false);
+  expect(reviews.findings[0]).toMatchObject({ group: groupSlugs(out)[0] });
   const record = JSON.parse(
     readFileSync(path.join(groupDir, "run.json"), "utf8"),
   ) as { baseline?: { audit?: { pathRepairs?: { from: string; to: string }[] } } };
@@ -272,9 +275,10 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
   expect(result.findings).toHaveLength(1);
   const groupDir = groupRunDirOf(out, groupSlugs(out)[0] ?? "");
   const reviews = JSON.parse(
-    readFileSync(path.join(groupDir, "reviews_all.json"), "utf8"),
+    readFileSync(path.join(out, "runs", "reviews_all.json"), "utf8"),
   ) as { findings: { id: string }[] };
   expect(reviews.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(existsSync(path.join(groupDir, "reviews_all.json"))).toBe(false);
   // MCP 上报走呈现层：被抑制的建议不上报。
   expect(reportedFindings).toEqual([]);
   const auditPath = result.groups[0]?.auditPath;
