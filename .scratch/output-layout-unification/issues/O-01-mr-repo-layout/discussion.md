@@ -750,3 +750,31 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
   一行，`attempt` 回答「这条组记录来自第几次尝试」。
 - `runs[]` 的 `attempt` 不改变 MR 既有 `run-<entryTs>` 含义（D4：一次 CLI 调用，
   不是片重试序号）。
+
+## 2026-12-14 · Phase 5 实施记录（统计路径相对任务根）
+
+落地内容：
+
+- `run-stats.ts` 的 `runs[]` 路径统一相对 `<task>`：
+  - MR 单遍：`runDir="runs"`、`recordPath="runs/run.json"`、
+    `auditPath="audit/<runId>.json"`（输入仍是 `<task>/runs`，任务根取父目录）；
+  - MR 分片：`runDir="runs/shards/sNN/run-<ts>"`、
+    `recordPath="runs/run.json"`、`auditPath="audit/shards/sNN/run-<ts>/<runId>.json"`；
+  - Repo 组：新增 `runDir="runs/groups/<slug>/attempt-<NN>"`；
+    `recordPath` / `auditPath` 原本已相对 `--out`，保持。
+- 去掉旧口径里的 `runDir="."` 与 `auditPath=".." + "/audit/..."`：消费方不再
+  需要知道「基准是 runs 还是任务根」。
+- 测试：
+  - `run-stats.test.ts` 新增三场景（MR 单遍 / MR 分片 / Repo 组 attempt-02），
+    在临时任务树里创建对应文件，逐条断言 `runDir` / `recordPath` / `auditPath`
+    都能从 `<task>` 解析到真实文件；
+  - CLI 分片进程测试与 Repo golden tree 各补一条真实产物路径可解析断言。
+- 文档：仓库结构文档新增 `review-stats.json` 路径表与 Node 消费方示例；
+  `spec.md` Phase 5 标记完成。
+
+口径：
+
+- `runs[].recordPath` 对 MR 分片仍指向任务级 `runs/run.json`（片记录在
+  `shards[]` 里，没有片内 run.json）；Repo 组指向组内 `run.json`。
+- Repo 组 `runDir` 由 `currentAttempt`（胜出尝试）推导，未执行组省键；这与
+  Phase 4 的 `attempt` 语义一致。

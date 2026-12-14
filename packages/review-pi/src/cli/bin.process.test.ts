@@ -2573,6 +2573,25 @@ test(
         expect(existsSync(path.join(runsDir, shard.transcriptFile))).toBe(true);
       }
 
+      // ADR-0152 Phase 5：review-stats.runs[] 的路径统一相对 <task> 且可解析。
+      const stats = JSON.parse(
+        readFileSync(path.join(runsDir, "review-stats.json"), "utf8"),
+      ) as {
+        runs: { runDir?: string; recordPath?: string; auditPath?: string }[];
+      };
+      const taskRoot = path.dirname(runsDir);
+      expect(stats.runs).toHaveLength(2);
+      for (const entry of stats.runs) {
+        expect(entry.runDir).toMatch(/^runs\/shards\/s\d{2}\/run-/);
+        for (const relative of [entry.runDir, entry.recordPath, entry.auditPath]) {
+          expect(relative, JSON.stringify(entry)).toBeDefined();
+          expect(
+            existsSync(path.join(taskRoot, ...(relative as string).split("/"))),
+            relative,
+          ).toBe(true);
+        }
+      }
+
       // B-04：trace 产物的审计路径按审计根解析，分片运行也必须生成 bundle。
       const traceManifestPath = path.join(runsDir, "opencode-trace", "manifest.json");
       expect(existsSync(traceManifestPath)).toBe(true);

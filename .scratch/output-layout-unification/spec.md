@@ -497,11 +497,13 @@ reviews_eval.json =
   Repo 组为胜出尝试序号（1-based；未执行组省键）；测试覆盖
   「第 1 次失败、第 2 次成功」与 resume 读 `currentAttempt`。
 
-### Phase 5 · 统计口径
+### Phase 5 · 统计口径（已完成）
 
-- `run-stats.ts`：MR / Repo 全部路径改为相对 `<task>`。
-- 更新 `review-stats.json` 的字段说明与消费方示例。
-- 测试断言每个相对路径都能从 `<task>` 解析到真实文件。
+- `run-stats.ts`：MR / Repo 全部路径改为相对 `<task>`；MR 单遍 `runDir="runs"`，
+  分片 `runs/shards/sNN/run-<ts>`，Repo 组补 `runs/groups/<slug>/attempt-<NN>`。
+- 更新 `review-stats.json` 的字段说明与消费方示例（仓库结构文档）。
+- 测试断言每个相对路径都能从 `<task>` 解析到真实文件（单测三场景 + CLI 分片
+  / Repo golden）。
 
 ### Phase 6 · 兼容清理
 

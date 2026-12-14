@@ -10,6 +10,7 @@ import type { LlmUsage } from "../contracts/llm.js";
 import type { RunRecord } from "../run/run-record.js";
 import type { ReviewRunResult } from "../run/review-run.js";
 import type { RepoJobManifest } from "../repo-spike/job.js";
+import { attemptDirName, groupSlug } from "../repo-spike/output.js";
 import type { RepoSpikeResult } from "../repo-spike/types.js";
 import { reviewModelOf } from "../provider/pi-client.js";
 import { llmUsageToPiUsage } from "../provider/usage-map.js";
@@ -179,8 +180,11 @@ export interface RunStats {
       readonly skillBash: number;
     };
     readonly findings?: number;
+    /** 单元执行目录，相对 `<task>`（MR：`runs` / `runs/shards/sNN/run-…`；Repo：`runs/groups/<slug>/attempt-<NN>`） */
     readonly runDir?: string;
+    /** 记录文件，相对 `<task>`（MR 任务级 `runs/run.json`；Repo 组内 run.json） */
     readonly recordPath?: string;
+    /** 审计文件，相对 `<task>`（两种模式都是 `audit/…`） */
     readonly auditPath?: string;
     readonly failureReason?: string;
   }[];
@@ -291,6 +295,9 @@ export function buildMrRunStats(input: MrRunStatsInput): RunStats {
   const agentAggregate = ledger?.aggregate({ sources: ["agent", "skill"] });
   const agentUsage = agentAggregate?.usage ?? usage;
   const singleCalls = input.reviewed?.modelCalls ?? agentAggregate?.calls ?? 0;
+  // 路径口径（ADR-0152 Phase 5）：runs[] 的 runDir / recordPath / auditPath
+  // 统一相对 `<task>`；MR 的输入仍是 `<task>/runs`，任务根取父目录。
+  const taskDir = path.dirname(path.resolve(input.runsRoot));
   const runs =
     status === "skipped"
       ? []
@@ -298,7 +305,7 @@ export function buildMrRunStats(input: MrRunStatsInput): RunStats {
         ? record.shards.map((shard) =>
             shardRunEntry(shard, input.stageClock, input.now, ledger),
           )
-        : [singleRunEntry(input, record, agentUsage, mainTools + skillTools, singleCalls)];
+        : [singleRunEntry(input, record, agentUsage, mainTools + skillTools, singleCalls, taskDir)];
 
   return {
     schemaVersion: 1,
@@ -380,6 +387,15 @@ export function buildRepoRunStats(input: RepoRunStatsInput): RunStats {
     const detail = input.groupStats?.get(group.index);
     // Repo 组的 attempt 是胜出尝试序号（1-based）；未执行组（0）省键。
     const attempt = group.currentAttempt ?? group.attempts;
+    const attemptRunDir =
+      attempt > 0
+        ? path.posix.join(
+            "runs",
+            "groups",
+            groupSlug(group.index, group.key),
+            attemptDirName(attempt),
+          )
+        : undefined;
     const startedAt = group.startedAt;
     const finishedAt = group.finishedAt;
     const durationMs =
@@ -417,6 +433,7 @@ export function buildRepoRunStats(input: RepoRunStatsInput): RunStats {
           }
         : {}),
       ...(group.findingsCount !== undefined ? { findings: group.findingsCount } : {}),
+      ...(attemptRunDir !== undefined ? { runDir: attemptRunDir } : {}),
       ...(outcome?.recordPath !== undefined
         ? { recordPath: relativePosix(input.outDir, outcome.recordPath) }
         : {}),
@@ -652,6 +669,7 @@ function singleRunEntry(
   usage: LlmUsage,
   toolCalls: number,
   calls: number,
+  taskDir: string,
 ): RunStats["runs"][number] {
   const timings = input.reviewed?.timings;
   const startedAt = timings?.auditStartedAt ?? input.stageClock.runStartedAt;
@@ -666,11 +684,11 @@ function singleRunEntry(
     usage: usageStatsFrom(usage, calls),
     tools: { totalCalls: toolCalls, main: toolCalls, skill: 0, skillBash: input.skillBashCalls ?? 0 },
     ...(record !== undefined ? { findings: record.baseline.findings.length } : {}),
-    runDir: ".",
+    runDir: "runs",
     ...(record !== undefined
       ? {
-          recordPath: relativePosix(input.runsRoot, path.join(input.runsRoot, "run.json")),
-          auditPath: relativePosix(input.runsRoot, record.baseline.auditPath),
+          recordPath: relativePosix(taskDir, path.join(input.runsRoot, "run.json")),
+          auditPath: relativePosix(taskDir, record.baseline.auditPath),
         }
       : {}),
   };
@@ -687,7 +705,8 @@ function shardRunEntry(
   const ends = spans.map((span, index) => span.endedAt ?? spans[index + 1]?.start ?? now);
   const startedAt = starts.length > 0 ? Math.min(...starts) : undefined;
   const finishedAt = ends.length > 0 ? Math.max(...ends) : undefined;
-  const runDir = path.posix.dirname(shard.auditFile);
+  // auditFile 相对 `<task>/audit`；片执行目录与它同构，映射到 `runs/` 下。
+  const runDir = path.posix.join("runs", path.posix.dirname(shard.auditFile));
   const attempt = attemptOf(shard.auditFile);
   // 分片账本条目在写入时带 `shard`；据此拿到本片 calls / attempts（run 记录里没有请求数）。
   const aggregate = ledger?.aggregate({ shard: shard.index });
@@ -710,9 +729,9 @@ function shardRunEntry(
     tools: { totalCalls: shard.toolCalls, main: shard.toolCalls, skill: 0, skillBash: 0 },
     runDir,
     // 分片没有自己的 run.json：分片记录在顶层 run.json 的 shards[] 里。
-    recordPath: "run.json",
-    // 与单遍对齐：相对 runs 目录表示（审计在 ../audit 下）。
-    auditPath: path.posix.join("..", "audit", shard.auditFile),
+    recordPath: "runs/run.json",
+    // 审计相对 `<task>`：`audit/shards/sNN/run-…/<runId>.json`。
+    auditPath: path.posix.join("audit", shard.auditFile),
   };
 }
 

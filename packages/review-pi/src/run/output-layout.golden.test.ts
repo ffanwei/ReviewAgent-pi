@@ -258,4 +258,22 @@ test("Repo 组布局：runs/groups/<slug>/attempt-01 + audit 镜像", async () =
     readFileSync(path.join(outDir, "runs", "reviews_all.json"), "utf8"),
   ) as { findings: unknown[] };
   expect(Array.isArray(reviews.findings)).toBe(true);
+
+  // review-stats.runs[] 路径统一相对 <task> 且可解析（ADR-0152 Phase 5）。
+  const stats = JSON.parse(
+    readFileSync(path.join(outDir, "runs", "review-stats.json"), "utf8"),
+  ) as { runs: { kind: string; attempt?: number; runDir?: string; recordPath?: string; auditPath?: string }[] };
+  expect(stats.runs).toHaveLength(2);
+  for (const entry of stats.runs) {
+    expect(entry.kind).toBe("group");
+    expect(entry.attempt).toBe(1);
+    expect(entry.runDir).toMatch(/^runs\/groups\/g\d{3}-[^/]+\/attempt-01$/);
+    for (const relative of [entry.runDir, entry.recordPath, entry.auditPath]) {
+      expect(relative, JSON.stringify(entry)).toBeDefined();
+      expect(
+        existsSync(path.join(outDir, ...(relative as string).split("/"))),
+        relative,
+      ).toBe(true);
+    }
+  }
 });
