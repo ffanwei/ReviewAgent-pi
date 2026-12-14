@@ -10,7 +10,7 @@ REPO 路径缺省 R 优先，三档 `precision / balanced / recall`。
 | ID | 任务 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|
 | RM-01 | `limits.reviewPriority` 开关：六提示词变体（MR×3 + repo×3）+ 穿透 + 测试 + ADR | TODO | 见 ticket.md 验收清单 | [discussion](issues/RM-01/discussion.md) |
-| RM-02 | （后续）MR recall 臂实测：39×3 协议验证组合变体可加性 | TODO | 预注册判据待定 | — |
+| RM-02 | （后续）**判别实验**：三臂拆 C-13 归因混淆——loose / C-13 recall 原句 / loose+类型闸组合，39×3 协议 | TODO | 预注册判据待定（看组合臂增益是否≈两臂之和；回答「类型闸贡献多少」） | — |
 | RM-03 | （后续）repo 侧档位实测：VUL4J 仓级口径对照 | TODO | 预注册判据待定 | — |
 
 ## 方案与证据入口（同步自 exp-stability / exp-context-impact）
