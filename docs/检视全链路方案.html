@@ -729,7 +729,7 @@
         <span class="chip"><b>代码口径</b> packages/review-pi/src</span>
         <span class="chip"><b>模式</b> MR diff · 全仓快照</span>
         <span class="chip"><b>内核</b> @earendil-works/* 0.85.1</span>
-        <span class="chip"><b>输出</b> reviews_all.json · reviews_tips_zh.json</span>
+        <span class="chip"><b>输出</b> reviews_all.json · reviews_submit.json · reviews_eval.json</span>
         <span class="chip"><b>旁路</b> MCP 四业务 tool</span>
       </div>
       <div class="stats">
@@ -1062,7 +1062,7 @@
           <div class="tag">路径</div>
           <ul>
             <li>PR：<code>&lt;tasks&gt;/&lt;taskId&gt;/runs/</code>、<code>audit/</code>、<code>.cache/rule-skills/</code>。</li>
-            <li>分片：<code>runs/shards/attempt-&lt;ts&gt;/sNN/</code>，审计同构。</li>
+            <li>分片：<code>runs/shards/sNN/run-&lt;ts&gt;/</code>，审计同构（<code>audit/shards/sNN/run-&lt;ts&gt;/</code>）。</li>
             <li>REPO：<code>&lt;out&gt;/runs/&lt;gNNN-slug&gt;/runs/</code>，聚合在 <code>&lt;out&gt;/</code>。</li>
             <li>tasks 根：<code>--tasks-dir</code> &gt; 配置 <code>tasksDir</code> &gt; 缺省（POSIX 可写 <code>/opt/review-pi/tasks</code>，否则 <code>~/.PiAgent/tasks</code>）。</li>
           </ul>
@@ -1469,7 +1469,7 @@ review-pi export --native</code></pre>
           <tbody>
             <tr><td>触发</td><td><code>planReviewShards</code> 返回 <code>null</code></td><td>返回 ≥2 片，或单片但有截取</td></tr>
             <tr><td>执行单元</td><td>一个 pass = 整份 diff</td><td>一个 pass = 一个 shard</td></tr>
-            <tr><td>目录</td><td><code>&lt;runsRoot&gt;/runs/</code>、<code>&lt;runsRoot&gt;/audit/</code></td><td><code>runs/shards/attempt-&lt;ts&gt;/sNN/</code>；审计同构</td></tr>
+            <tr><td>目录</td><td><code>&lt;runsRoot&gt;/runs/</code>、<code>&lt;runsRoot&gt;/audit/</code></td><td><code>runs/shards/sNN/run-&lt;ts&gt;/</code>；审计同构</td></tr>
             <tr><td>工具 / Ledger</td><td>一套</td><td>每片独立 toolkit + ledger；Skill 会话各自分叉</td></tr>
             <tr><td>run 级审计值</td><td>本遍审计带 <code>config</code> / <code>mrFilter</code> / <code>boundary</code></td><td>片内不带；只在聚合审计写一次</td></tr>
             <tr><td>进度事件</td><td>无片标签</td><td>非 run 事件带 <code>shard:{index,total}</code></td></tr>
@@ -2613,23 +2613,29 @@ new file mode 100644
       <h3>11.5 REPO 产物</h3>
       <div class="tree"><b>&lt;out&gt;/</b>
 ├── <em>job.json</em>                         # 组状态 / hash / token
-├── <em>repo-review-result.json</em>          # 唯一聚合产物
-├── <em>repo-spike-result.json</em>           # 过渡期兼容旧脚本
+├── <em>repo-review-result.json</em>          # 兼容视图（run.json 已承载组索引）
 ├── <em>history-tips-verdicts.json</em>       # 失效判定缓存（可选）
 ├── <em>history-tips-invalidation.json</em>   # 失效 sidecar（可选）
-└── <b>runs/</b>
-    ├── <em>review-pi.log</em>                 # stderr 全量镜像
-    ├── <em>mcp.json</em>                      # 业务 tool 调用留痕（MCP 开启时）
-    └── <b>g001-src-api/</b>                  # 组 slug = gNNN-key
-        ├── <b>runs/</b>
-        │   ├── <em>reviews_all.json</em>
-        │   ├── <em>reviews_tips_zh.json</em>
-        │   ├── <em>run.json</em>
-        │   ├── <em>session-*.json</em>
-        │   └── <em>request-timeline.jsonl</em>
-        └── <b>audit/</b>
-            └── <em>&lt;runId&gt;.json</em></div>
-      <p>组内产物只用于逐组复核，不是对外契约；对外只认聚合的 <code>repo-review-result.json</code>。运行日志覆盖枚举、分组、每组进度、MCP 上报与收尾，<code>--dry-run</code> 同样写。</p>
+├── <b>runs/</b>
+│   ├── <em>run.json</em>                      # 任务级记录：groups[] 索引 + 合并 findings
+│   ├── <em>reviews_all.json</em>              # 过滤前全量（每条带 group / attempt）
+│   ├── <em>reviews_submit.json</em>           # 任务级过滤后逐文件上报集（带 group）
+│   ├── <em>reviews_eval.json</em>             # 任务级本地过滤口径（code 可空；无意见写 []）
+│   ├── <em>review-pi.log</em>                 # stderr 全量镜像
+│   ├── <em>review-stats.json</em>
+│   ├── <em>mcp.json</em>                      # 业务 tool 调用留痕（MCP 开启时）
+│   ├── <b>opencode-trace/</b>                 # 任务级 trace（各组转录 + 审计）
+│   └── <b>groups/g001-src-api/</b>           # 组 slug = gNNN-key
+│       └── <b>attempt-01/</b>                # 每次尝试独立目录
+│           ├── <em>run.json</em>              # 组级运行记录（resume 用；不是意见真源）
+│           ├── <em>session-*.json</em>
+│           ├── <em>request-timeline.jsonl</em>
+│           └── <em>review-pi.log</em>
+└── <b>audit/</b>
+    ├── <em>&lt;aggRunId&gt;.json</em>             # 任务级聚合审计：groups[] 索引
+    └── <b>groups/g001-src-api/attempt-01/</b>
+        └── <em>&lt;runId&gt;.json</em></div>
+      <p>组目录只用于逐组复核，不是对外契约，也不放意见副本（<code>reviews_all</code> 只在任务级，带 <code>group</code> / <code>attempt</code> 来源）。对外认任务级 <code>run.json</code>、聚合审计与 <code>reviews_all</code> / <code>reviews_submit</code> / <code>reviews_eval</code>。运行日志覆盖枚举、分组、每组进度、MCP 上报与收尾，<code>--dry-run</code> 同样写。</p>
     </section>
 
     <section id="timeouts" data-scope="common">
@@ -2770,8 +2776,9 @@ new file mode 100644
       <h2><span class="sec-no">13</span>上报、交付与产物</h2>
       <p class="lede">
         检视结果有三个出口：落盘的真源、中文交付物、平台 MCP。三者同源但职责不同：
-        <code>reviews_all.json</code> 是全量真源，<code>reviews_tips_zh.json</code> 是中文按文件分组，
-        MCP 是按平台契约裁剪后的子集；总结只覆盖“平台实际收到”的意见。
+        <code>reviews_all.json</code> 是过滤前全量真源，<code>reviews_submit.json</code> 是过滤后逐文件上报集，
+        <code>reviews_eval.json</code> 是本地过滤口径的测评视图（不因 <code>code</code> 不可读而丢条目；旧名 <code>reviews_tips_zh.json</code> 已停写）；
+        MCP 是按平台契约裁剪后的 8 字段子集；总结只覆盖“平台实际收到”的意见。
       </p>
 
       <figure>
@@ -2884,7 +2891,7 @@ new file mode 100644
       <ol class="num-list">
         <li><b>覆盖补报：</b>变更文件全集 − 已上报文件，逐文件补空 tips。</li>
         <li><b>收尾摘要行：</b>stderr 打印本轮账本；<code>--no-progress</code> 也保留这一行。</li>
-        <li><b>tips 组装与落盘：</b>按置信度/严重级过滤 → 统一语义投影 → <code>reviews_tips_zh.json</code> + cwd 副本。</li>
+        <li><b>意见文件落盘：</b>写 <code>reviews_submit.json</code>（实际逐文件投递结果）与 <code>reviews_eval.json</code>（本地过滤口径；code 可空），旧名 <code>reviews_tips_zh.json</code> 已停写并清除残留，最后写 cwd <code>review-result.json</code> 副本。</li>
         <li><b>总结：</b>只把平台已收到的意见交给摘要生成；未上报条数单独提示。总结前固定沉降，<code>saveReviewSummary</code> 在沉降之后。</li>
         <li><b>session 索引：</b>写 cwd <code>.review-pi-session.json</code>；失败只告警。</li>
         <li><b>finalize：</b>第二段沉降 → <code>endTask</code> → <code>mcp.json</code> → lifecycle → trace → flush → close。所有路径都走这里。</li>
@@ -2894,8 +2901,9 @@ new file mode 100644
       <div class="tree"><b>&lt;tasks&gt;/&lt;taskId&gt;/</b>
 ├── <b>runs/</b>
 │   ├── <em>run.json</em>                    # RunRecord：findings / usage / audit 轻量投影
-│   ├── <em>reviews_all.json</em>             # 全量 findings 真源（中文自然语言 + 英文结构）
-│   ├── <em>reviews_tips_zh.json</em>         # 中文按文件分组建议
+│   ├── <em>reviews_all.json</em>             # 全量 findings 真源（过滤前）
+│   ├── <em>reviews_submit.json</em>          # 过滤后逐文件上报集（带 shard / ok / reason / excluded）
+│   ├── <em>reviews_eval.json</em>            # 测评视图 = 本地过滤口径（code 可空；无意见写 []）
 │   ├── <em>session-&lt;runId&gt;.json</em>        # 主转录（原生）
 │   ├── <em>session-&lt;runId&gt;-skill-*.json</em> # Skill 会话转录
 │   ├── <em>opencode/</em>                    # OpenCode 兼容会话
@@ -2907,8 +2915,8 @@ new file mode 100644
 └── <b>.cache/rule-skills/</b>              # 规则包内容缓存（按 digest）
 工作目录：
 ├── <em>.review-pi-session.json</em>          # session 寻址索引（绝对路径 + runId）
-└── <em>reviews_tips_zh.json</em>             # 执行目录副本（便于直接查看）</div>
-      <p>分片时，每组片在 <code>runs/shards/attempt-&lt;ts&gt;/sNN/</code> 下有自己的转录、审计与 <code>reviews_all.json</code>；聚合的 <code>reviews_all.json</code> 在 run 根。</p>
+└── <em>review-result.json</em>               # 执行目录副本（= reviews_eval.json）</div>
+      <p>分片时，各组片在 <code>runs/shards/sNN/run-&lt;ts&gt;/</code> 下有自己的转录与审计；<code>reviews_all.json</code> 在 run 根，任务级 <code>reviews_submit.json</code> / <code>reviews_eval.json</code> 带 <code>shard</code> 来源字段。</p>
 
       <h3>13.5 stdout 与退出码</h3>
       <div class="grid-2">

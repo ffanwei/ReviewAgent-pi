@@ -190,6 +190,7 @@ async function sessionsFromRunRecord(runsRoot: string): Promise<SessionPaths> {
     raw = await readFile(recordPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      // Phase 6：旧 Repo 任务（无任务级 run.json）不再兼容；报人话。
       throw new Error(
         `任务目录里没有 run.json：${recordPath}（确认 --taskId 与 tasks 根是否正确）`,
         { cause: error },
@@ -206,6 +207,12 @@ async function sessionsFromRunRecord(runsRoot: string): Promise<SessionPaths> {
   }
 
   const logged = skillTranscriptFiles(record).map((file) => resolve(runsDir, file));
+  const groups = groupRecordsOf(record);
+  if (groups !== undefined && groups.length > 0) {
+    // Repo 任务级 `run.json.groups[]`（ADR-0152）：按组顺序返回主转录；
+    // 每组主转录后紧跟该组 skill 转录（skill 路径相对组目录）。
+    return await sessionsFromGroups(runsDir, groups);
+  }
   const shardFiles = shardTranscriptFiles(record);
   const shards = shardFiles.map((file) => resolve(runsDir, file));
   if (shards.length > 0) {
@@ -346,6 +353,77 @@ function shardTranscriptFiles(record: unknown): readonly string[] {
     }
   }
   return files;
+}
+
+/** Repo 任务级 `run.json.groups[]`（ADR-0152） */
+function groupRecordsOf(record: unknown): readonly Record<string, unknown>[] | undefined {
+  if (typeof record !== "object" || record === null) {
+    return undefined;
+  }
+  const groups = (record as Record<string, unknown>).groups;
+  if (!Array.isArray(groups)) {
+    return undefined;
+  }
+  return groups.filter(
+    (group): group is Record<string, unknown> =>
+      typeof group === "object" && group !== null,
+  );
+}
+
+/** 按组顺序导出：每组主转录 → 该组 skill 转录（路径相对组目录） */
+async function sessionsFromGroups(
+  runsDir: string,
+  groups: readonly Record<string, unknown>[],
+): Promise<SessionPaths> {
+  const mains: string[] = [];
+  const skills: string[] = [];
+  const order: string[] = [];
+  for (const group of groups) {
+    const transcriptFile = stringOf(group["transcriptFile"]);
+    const recordFile = stringOf(group["recordFile"]);
+    const groupDir = recordFile !== undefined ? dirname(resolve(runsDir, recordFile)) : undefined;
+    const main = transcriptFile !== undefined ? resolve(runsDir, transcriptFile) : undefined;
+    if (main === undefined || !(await isFile(main))) {
+      continue;
+    }
+    mains.push(main);
+    order.push(main);
+    if (groupDir === undefined) {
+      continue;
+    }
+    const groupRecord = await tryReadJson(join(groupDir, "run.json"));
+    for (const file of skillTranscriptFiles(groupRecord)) {
+      const skill = resolve(groupDir, file);
+      if (await isFile(skill)) {
+        skills.push(skill);
+        order.push(skill);
+      }
+    }
+  }
+  if (mains.length === 0) {
+    throw new Error(`run.json 的 groups[] 没有可导出的组转录：${join(runsDir, "run.json")}`);
+  }
+  return { mains, skills, order };
+}
+
+async function tryReadJson(file: string): Promise<unknown | undefined> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+async function isFile(file: string): Promise<boolean> {
+  try {
+    return (await stat(file)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function stringOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
 function auditEntries(record: unknown): Record<string, unknown> {

@@ -105,7 +105,7 @@ export interface LoopLimits {
 
 /**
  * 中文 tips 的置信度过滤（ADR-0052）：`confidence < min` 的检视意见不进入
- * `reviews_tips_zh.json` 与 `mrReviewResult.reviewTips`。英文 findings 不受影响。
+ * `reviews_eval.json` 与 `mrReviewResult.reviewTips`。英文 findings 不受影响。
  * 取值 0–1，缺省 0.5（= 过滤 Low 档）；`0` = 不过滤，`1` = 只保留满置信。
  */
 export interface ConfidenceLimits {
@@ -114,7 +114,7 @@ export interface ConfidenceLimits {
 
 /**
  * 中文 tips / MCP 上报的严重级过滤：`severity` 低于 min 的检视意见不进入
- * `reviews_tips_zh.json` 与 `mrReviewResult.reviewTips`。英文 findings / stdout
+ * `reviews_eval.json` 与 `mrReviewResult.reviewTips`。英文 findings / stdout
  * / 审计 findings 不受影响。取值 P0–P3，缺省 P3（= 不过滤）。
  */
 export interface SeverityLimits {

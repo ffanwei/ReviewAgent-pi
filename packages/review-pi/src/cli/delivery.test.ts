@@ -22,6 +22,12 @@ import {
 } from "./delivery.js";
 import type { ProgressSummary } from "./progress-render.js";
 import type { SemanticTipEntry } from "./report-payload.js";
+import {
+  REVIEWS_EVAL_FILENAME,
+  REVIEWS_SUBMIT_FILENAME,
+  SubmitCollector,
+} from "./submit-document.js";
+import { REVIEWS_TIPS_ZH_FILENAME } from "./reviews-tips-zh.js";
 import { DIFF_TOO_LARGE_SUMMARY_MARKDOWN } from "./review-summary.js";
 
 // 交付 module（ADR-0081 / 0086）：fake task/events + 临时目录锁顺序、失败语义与产物。
@@ -161,6 +167,7 @@ async function makeInput(options: {
   readonly reviewsPath?: string;
   readonly cwd?: string;
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
+  readonly opinions?: { readonly collector: SubmitCollector };
 } = {}): Promise<{
   readonly input: DeliveryInput;
   readonly dir: string;
@@ -206,6 +213,7 @@ async function makeInput(options: {
       semanticByMergeKey: new Map(options.semantic ?? []),
       uncoveredReasonByMergeKey: new Map(),
     },
+    ...(options.opinions !== undefined ? { opinions: options.opinions } : {}),
     timing: { startedAt: 0 },
     ports: {
       oneShot: options.oneShot ?? {
@@ -241,7 +249,7 @@ test("正常路径：覆盖补报 → 进度收尾 → 总结，返回 stdout �
   expect(outcome.deferredFailure).toBeUndefined();
   expect(JSON.parse(outcome.stdoutDocument)).toMatchObject({ ok: true, caseId: "case-1" });
 
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as unknown[];
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as unknown[];
   expect(tips).toHaveLength(1);
   const copy = JSON.parse(await readFile(join(dir, "review-result.json"), "utf8")) as unknown[];
   expect(copy).toEqual(tips);
@@ -268,7 +276,7 @@ test("平台未收到：tips 仍保留全量意见，并逐条打 stderr 标记�
 
   await deliverReviewRun(input);
 
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as {
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as {
     readonly reviewTips: readonly { readonly id?: string }[];
   }[];
   expect(tips.flatMap((file) => file.reviewTips.map((tip) => tip.id))).toEqual([
@@ -341,7 +349,7 @@ test("业务关闭：零 MCP 调用，仍产 tips（直接取自 Finding.tips）
   await deliverReviewRun(input);
 
   expect(calls).toEqual([]);
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as unknown[];
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as unknown[];
   expect(tips).toHaveLength(1);
 });
 
@@ -353,7 +361,7 @@ test("全部被置信度过滤：tips 产 []", async () => {
 
   await deliverReviewRun(input);
 
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as unknown[];
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as unknown[];
   expect(tips).toEqual([]);
   expect(logs.some((line) => line.includes("置信度过滤丢弃 1 条"))).toBe(true);
 });
@@ -575,4 +583,66 @@ test("deliverSkip：无可检视文件用四节结构，不谎报未发现缺陷
   expect(markdown).not.toContain("未发现缺陷");
   expect(markdown).toContain("—（未检视任何文件，不作星级评价）");
   expect(markdown).not.toContain("### 高优先级意见速览");
+});
+
+test("意见文件（ADR-0152）：submit 记实际投递，eval 保留无 code 条目", async () => {
+  const collector = new SubmitCollector({
+    mode: "mr",
+    taskId: "task-1",
+    transport: { kind: "mcp", enabled: true },
+    filters: { confidenceMin: 0.5, severityMin: "P3", genericReview: true },
+  });
+  // 模拟“源码行不可读”：平台收到该文件的空 tips，条目不进 submit。
+  collector.recordFile({
+    filePath: "src/a.ts",
+    shard: 1,
+    reviewTips: [],
+    ok: true,
+    reason: null,
+  });
+  collector.recordExcluded({
+    findingId: "F001",
+    filePath: "src/a.ts",
+    lineNum: 1,
+    reason: "code-unreadable",
+  });
+  const item = finding();
+  const { input, dir } = await makeInput({
+    findings: [item],
+    submitted: new Set([findingMergeKey(item)]),
+    semantic: new Map([[findingMergeKey(item), SEMANTIC]]),
+    opinions: { collector },
+  });
+
+  const outcome = await deliverReviewRun(input);
+
+  expect(outcome.deferredFailure).toBeUndefined();
+  const submit = JSON.parse(
+    await readFile(join(dir, REVIEWS_SUBMIT_FILENAME), "utf8"),
+  ) as {
+    files: { filePath: string; shard: number; reviewTips: unknown[]; ok: boolean }[];
+    summary: unknown;
+    excluded: unknown[];
+  };
+  expect(submit.files).toMatchObject([
+    { filePath: "src/a.ts", shard: 1, reviewTips: [], ok: true },
+  ]);
+  expect(submit.summary).toEqual({ files: 1, tips: 0, filesFailed: 0 });
+  expect(submit.excluded).toEqual([
+    { findingId: "F001", filePath: "src/a.ts", lineNum: 1, reason: "code-unreadable" },
+  ]);
+
+  const evalText = await readFile(join(dir, REVIEWS_EVAL_FILENAME), "utf8");
+  const evalDoc = JSON.parse(evalText) as {
+    filePath: string;
+    reviewTips: { code: string }[];
+  }[];
+  expect(evalDoc).toHaveLength(1);
+  expect(evalDoc[0]?.filePath).toBe("src/a.ts");
+  expect(evalDoc[0]?.reviewTips[0]).toMatchObject({ code: "" });
+  expect(evalDoc[0]?.reviewTips[0]).not.toHaveProperty("mergeKey");
+
+  // Phase 6：旧名别名停写。
+  await expect(readFile(join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8")).rejects.toThrow(/ENOENT/);
+  expect(await readFile(join(dir, "review-result.json"), "utf8")).toBe(evalText);
 });

@@ -14,8 +14,8 @@ import {
 
 /**
  * 执行目录副本单测（ADR-0017 决策 14 / ADR-0027）：同一份分组意见另存到
- * 进程 cwd，**只用**下游约定名 `review-result.json`（真源永远是 run 目录里的
- * `rep-<N>/reviews_tips_zh.json`）。
+ * 进程 cwd，**只用**下游约定名 `review-result.json`（任务级测评真源是
+ * `<task>/runs/reviews_eval.json`；旧名 `reviews_tips_zh.json` 已在 Phase 6 退场）。
  *
  * 锁定面：
  * - 只写一个名字（cwd 里两个同内容文件只会让人猜哪个权威）；
@@ -74,6 +74,18 @@ test("只写 review-result.json：内容带尾换行，不再写原名副本", a
 
 test("文件名族就是这一个（ADR-0027：cwd 只保留 review-result.json）", () => {
   expect(EXEC_DIR_TIPS_FILENAMES).toEqual(["review-result.json"]);
+});
+
+test("写入时带走 cwd 旧名副本（Phase 6：reviews_tips_zh.json 退场）", async () => {
+  const dir = makeTempDir("review-tips-copies-legacy-");
+  writeFileSync(path.join(dir, REVIEWS_TIPS_ZH_FILENAME), "{}\n", "utf8");
+
+  const outcome = await writeExecDirTipsCopies(DOCUMENT, dir);
+
+  expect(outcome.problems).toEqual([]);
+  expect(outcome.touched).toContain(path.join(dir, REVIEWS_TIPS_ZH_FILENAME));
+  expect(existsSync(path.join(dir, REVIEWS_TIPS_ZH_FILENAME))).toBe(false);
+  expect(existsSync(path.join(dir, REVIEW_RESULT_FILENAME))).toBe(true);
 });
 
 test("写失败不抛错：失败进 problems", async () => {

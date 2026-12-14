@@ -11,6 +11,7 @@ import type {
   CandidateRejectionCounts,
   CoverageRepairAudit,
   GenericReviewSuppressionRecord,
+  GroupAuditRecord,
   LiteAuditRecord,
   RetrievalBudgetAudit,
   MrBoundaryRecord,
@@ -86,6 +87,11 @@ export interface AuditFileContent {
    * 紧接 skillPassLog，config 仍是最后一个可选尾键。
    */
   readonly shards?: readonly ShardAuditRecord[];
+  /**
+   * 全仓组索引（ADR-0152）：只在 Repo 任务级审计出现（组内审计仍完整）。
+   * 键序紧跟 shards，MR 审计零漂移。
+   */
+  readonly groups?: readonly GroupAuditRecord[];
   /** lite 阶段档留痕：只在 lite 模式出现 */
   readonly lite?: LiteAuditRecord;
   /**
@@ -199,6 +205,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.flowSkill !== undefined ? { flowSkill: args.audit.flowSkill } : {}),
     ...(args.audit.skillPassLog !== undefined ? { skillPassLog: args.audit.skillPassLog } : {}),
     ...(args.audit.shards !== undefined ? { shards: args.audit.shards } : {}),
+    ...(args.audit.groups !== undefined ? { groups: args.audit.groups } : {}),
     ...(args.audit.lite !== undefined ? { lite: args.audit.lite } : {}),
     ...(args.audit.toolBudget !== undefined ? { toolBudget: args.audit.toolBudget } : {}),
     ...(args.audit.explorationPlan !== undefined

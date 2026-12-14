@@ -5,6 +5,28 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
 import type { RunProgressSink } from "../contracts/progress.js";
+import type {
+  GroupAuditRecord,
+  RunAudit,
+  RunResult,
+  SkillAttribution,
+} from "../contracts/run.js";
+import { buildRunId, writeAuditFile } from "../audit/audit-writer.js";
+import type { Finding } from "../contracts/finding.js";
+import type { LlmUsage } from "../contracts/llm.js";
+import { buildReviewsExport, writeReviewsAll } from "../export/reviews.js";
+import {
+  attachOrigins,
+  attachSkillAttribution,
+  type FindingOrigin,
+} from "../export/reviews-attribution.js";
+import { LOCKED_EFFORT_LABEL } from "../provider/pi-client.js";
+import {
+  buildRunRecord,
+  runDirPath,
+  writeRunRecordAt,
+  type GroupRecord,
+} from "../run/run-record.js";
 
 import type {
   GenericReviewLimits,
@@ -31,7 +53,7 @@ import {
   summarizeUsage,
   type UsageLedgerSummary,
 } from "../observability/usage-ledger.js";
-import { mergeShardFindings } from "../run/findings-merge.js";
+import { findingMergeKey, mergeShardFindings } from "../run/findings-merge.js";
 import { runReviewOutcome, type ReviewRunResult } from "../run/review-run.js";
 import { buildRepoCoverage, coverageIsConsistent } from "./coverage.js";
 import { enumerateRepoFiles } from "./enumerate.js";
@@ -49,6 +71,9 @@ import {
   usageTotal,
   validateJob,
   writeJob,
+  type RepoJobAttemptRun,
+  type RepoJobGroup,
+  type RepoJobManifest,
 } from "./job.js";
 import {
   ensureDir,
@@ -56,6 +81,8 @@ import {
   formatPlanSummary,
   formatProgressLine,
   formatResultSummary,
+  groupAuditDir,
+  groupRunDir,
   groupSlug,
   writeJsonFile,
 } from "./output.js";
@@ -201,11 +228,20 @@ function groupStatsOf(
 /** 续跑时从组 `run.json` 补回工具 / 拒绝计数（done 组不会重新检视） */
 async function readGroupStats(
   outDir: string,
-  group: { readonly index: number; readonly key: string },
+  group: {
+    readonly index: number;
+    readonly key: string;
+    readonly attempts?: number;
+    readonly currentAttempt?: number;
+  },
 ): Promise<RepoGroupStats | undefined> {
-  const recordPath = path.join(outDir, "runs", groupSlug(group.index, group.key), "runs", "run.json");
+  const attempt = group.currentAttempt ?? group.attempts ?? 1;
+  const slug = groupSlug(group.index, group.key);
+  // Phase 6：只认 ADR-0152 布局；旧 `runs/<slug>/runs/` 不再读取。
   try {
-    const record = JSON.parse(await readFile(recordPath, "utf8")) as GroupRecordStatsShape;
+    const record = JSON.parse(
+      await readFile(path.join(groupRunDir(outDir, slug, attempt), "run.json"), "utf8"),
+    ) as GroupRecordStatsShape;
     return groupStatsOf(record);
   } catch {
     return undefined;
@@ -338,6 +374,7 @@ export async function runRepoSpike(
     // 放行配置变化后把基线改写成本次配置：否则下一次续跑会再次报同一差异。
     job = {
       ...job,
+      layoutVersion: 2,
       configHash: hashes.configHash,
       maxTotalTokens,
       status: "running",
@@ -382,6 +419,7 @@ export async function runRepoSpike(
       }
       // run.json 缺失或损坏：退回 pending，重新检视。
       group.attempts = 0;
+      delete group.currentAttempt;
       delete group.startedAt;
       delete group.finishedAt;
       delete group.runId;
@@ -470,11 +508,9 @@ export async function runRepoSpike(
 
     const slug = groupSlug(synthetic.group.index, synthetic.group.key);
     const caseId = `repo-review-${slug}`;
-    const runsRoot = path.join(outDir, "runs", slug);
     progress(
       `[repo-review] [${String(synthetic.group.index)}/${String(totalGroups)}] start ${synthetic.group.key} files=${String(synthetic.files.length)} chars=${String(synthetic.chars)} elapsed=${formatDuration(elapsedMs())} ${etaText()}`,
     );
-    await ensureDir(runsRoot);
     // 组级账本：同一组的所有重试 attempt 共用；失败 attempt 已产生的用量也
     // 留在账里（不能因为最后一次成功就把前几次的钱抹掉）。
     const groupLedger = createUsageLedger();
@@ -494,6 +530,12 @@ export async function runRepoSpike(
     for (let attempt = 0; attempt < groupAttempts; attempt += 1) {
       jobGroup.status = "running";
       jobGroup.attempts = (jobGroup.attempts ?? 0) + 1;
+      jobGroup.currentAttempt = jobGroup.attempts;
+      const attemptNo = jobGroup.attempts;
+      // ADR-0152：每次尝试独占目录，失败尝试不覆盖。
+      const runDir = groupRunDir(outDir, slug, attemptNo);
+      const auditDir = groupAuditDir(outDir, slug, attemptNo);
+      await ensureDir(runDir);
       jobGroup.startedAt = jobGroup.startedAt ?? now().toISOString();
       delete jobGroup.finishedAt;
       delete jobGroup.error;
@@ -528,14 +570,15 @@ export async function runRepoSpike(
             });
           }
         };
-        // 组级日志作用域（B-02）：本组检视过程写 `<group runsRoot>/review-pi.log`，
+        // 组级日志作用域（B-02）：本组检视过程写
+        // `<out>/runs/groups/<slug>/attempt-<NN>/review-pi.log`，
         // 顶层 `<out>/runs/review-pi.log` 只留调度、组结果与失败原因。
         const outcome = await withGroupTimeout(
           runWithRequestTimelineScope(() =>
             runWithLogScope(
               {
                 label: `group ${String(synthetic.group.index)}`,
-                file: path.join(runsRoot, SCOPE_LOG_FILENAME),
+                file: path.join(runDir, SCOPE_LOG_FILENAME),
               },
               () =>
                 runReviewOutcome({
@@ -551,7 +594,11 @@ export async function runRepoSpike(
                   runtime: groupRuntime,
                   fetch: fetchFn,
                   abortSignal: groupAbort.signal,
-                  runsRoot,
+                  runsRoot: outDir,
+                  runDir,
+                  auditDir,
+                  // 组目录不落意见副本（ADR-0152）：任务级一份是唯一真源。
+                  persistReviews: false,
                   rep: 1,
                   usageLedger: groupLedger,
                   onProgress: onGroupProgress,
@@ -575,6 +622,11 @@ export async function runRepoSpike(
             skippedOutcome(synthetic, outcome.skip.reason),
             groupLedger,
           );
+          appendAttemptRun(jobGroup, {
+            attempt: attemptNo,
+            status: "skipped",
+            skipReason: skipped.skipReason ?? outcome.skip.reason,
+          });
           jobGroup.status = "skipped";
           jobGroup.skipReason = skipped.skipReason;
           jobGroup.usage = skipped.usage;
@@ -582,7 +634,10 @@ export async function runRepoSpike(
           jobGroup.finishedAt = now().toISOString();
           return skipped;
         }
-        const reviewed = withGroupUsage(reviewedOutcome(synthetic, outcome.result), groupLedger);
+        const reviewed = {
+          ...withGroupUsage(reviewedOutcome(synthetic, outcome.result), groupLedger),
+          attempt: attemptNo,
+        };
         // B-01：从本组记录收集工具 / 拒绝 / 阶段 / Skill 明细（只在内存，不进结果文件）。
         // 键用 1-based 的组号（与 job group.index / stats runs[].group 对齐）。
         const timings = outcome.result.timings;
@@ -619,6 +674,11 @@ export async function runRepoSpike(
         jobGroup.usage = reviewed.usage;
         jobGroup.usageLedger = reviewed.usageLedger;
         jobGroup.finishedAt = now().toISOString();
+        appendAttemptRun(jobGroup, {
+          attempt: attemptNo,
+          status: "done",
+          ...(reviewed.runId !== undefined ? { runId: reviewed.runId } : {}),
+        });
         return reviewed;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -627,6 +687,11 @@ export async function runRepoSpike(
         const withinBudget = groupTimeBudgetMs === 0 || elapsed < groupTimeBudgetMs;
         const canRetry =
           !timedOut && attempt + 1 < groupAttempts && withinBudget && isTransientError(error);
+        appendAttemptRun(jobGroup, {
+          attempt: attemptNo,
+          status: "failed",
+          error: message,
+        });
         if (canRetry) {
           progress(`[repo-review] group ${String(synthetic.group.index)} transient failure, retrying: ${message}`);
           await delay(500 * (attempt + 1));
@@ -713,11 +778,22 @@ export async function runRepoSpike(
       // 上面跳过，不会重报。失败只留一行，不改变组状态与退出码。
       if (outcome.status === "reviewed" && deps.onGroupReviewed !== undefined) {
         try {
+          const presentationFindings =
+            outcome.presentationFindings ?? outcome.findings ?? [];
+          const presentationKeys = new Set(
+            presentationFindings.map((finding) => findingMergeKey(finding)),
+          );
+          const suppressedMergeKeys = (outcome.findings ?? [])
+            .map((finding) => findingMergeKey(finding))
+            .filter((key) => !presentationKeys.has(key));
           await deps.onGroupReviewed({
             index: outcome.index,
             key: outcome.key,
             files: outcome.files,
-            findings: outcome.presentationFindings ?? outcome.findings ?? [],
+            findings: presentationFindings,
+            ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
+            ...(outcome.attempt !== undefined ? { attempt: outcome.attempt } : {}),
+            ...(suppressedMergeKeys.length > 0 ? { suppressedMergeKeys } : {}),
             ...(outcome.skillByMergeKey !== undefined && outcome.skillByMergeKey.size > 0
               ? { skillByMergeKey: outcome.skillByMergeKey }
               : {}),
@@ -840,8 +916,22 @@ export async function runRepoSpike(
   };
   const resultPath = path.join(outDir, "repo-review-result.json");
   await writeJsonFile(resultPath, result);
-  // 兼容旧脚本：过渡期保留 repo-spike 文件名，内容与新产品名一致。
-  await writeJsonFile(path.join(outDir, "repo-spike-result.json"), result);
+
+  // 任务级记录（ADR-0152）：`runs/run.json`（groups[] 索引）+
+  // `audit/<aggRunId>.json`（聚合索引；正文在各组审计）。MR 已有同名对应物。
+  await persistTaskLevelRecord({
+    outDir,
+    taskId: path.basename(outDir),
+    model: deps.modelId ?? "",
+    completedAt: now(),
+    startedAt: new Date(statsStartedAt),
+    job,
+    groupOutcomes,
+    findings,
+    usage,
+    reviewed,
+  });
+
   progress(formatResultSummary(result));
   progress(`[repo-review] job: status=${job.status} path=${jobPath(outDir)}`);
 
@@ -872,6 +962,187 @@ export async function runRepoSpike(
     );
   }
   return exitCode;
+}
+
+/** 追加一次尝试留痕（失败尝试也保留，供 resume / 统计） */
+function appendAttemptRun(group: RepoJobGroup, entry: RepoJobAttemptRun): void {
+  group.attemptRuns = [...(group.attemptRuns ?? []), entry];
+}
+
+/**
+ * 任务级 `runs/run.json` + `audit/<aggRunId>.json` + `runs/reviews_all.json`
+ * （ADR-0152）。组目录不产意见副本；任务级意见每条带 `group` / `attempt` 来源。
+ */
+async function persistTaskLevelRecord(args: {
+  readonly outDir: string;
+  readonly taskId: string;
+  readonly model: string;
+  readonly completedAt: Date;
+  readonly startedAt: Date;
+  readonly job: RepoJobManifest;
+  readonly groupOutcomes: readonly RepoSpikeGroupOutcome[];
+  readonly findings: readonly Finding[];
+  readonly usage: LlmUsage;
+  readonly reviewed: readonly RepoSpikeGroupOutcome[];
+}): Promise<void> {
+  const runsDir = runDirPath(args.outDir);
+  const auditRoot = path.join(args.outDir, "audit");
+  const groupRecords: GroupRecord[] = [];
+  const groupAudits: GroupAuditRecord[] = [];
+  args.groupOutcomes.forEach((outcome, position) => {
+    const jobGroup = args.job.groups[position];
+    const attempt = jobGroup?.currentAttempt ?? jobGroup?.attempts ?? 0;
+    const slug = groupSlug(outcome.index, outcome.key);
+    const status = groupRecordStatus(outcome.status);
+    const record: GroupRecord = {
+      index: outcome.index,
+      key: outcome.key,
+      slug,
+      attempt,
+      ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
+      files: outcome.files.length,
+      chars: outcome.diffChars,
+      status,
+      ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
+      ...(outcome.rounds !== undefined ? { rounds: outcome.rounds } : {}),
+      ...(outcome.toolCalls !== undefined ? { toolCalls: outcome.toolCalls } : {}),
+      ...(outcome.transcriptPath !== undefined
+        ? { transcriptFile: relativePosix(runsDir, outcome.transcriptPath) }
+        : {}),
+      ...(outcome.auditPath !== undefined
+        ? { auditFile: relativePosix(auditRoot, outcome.auditPath) }
+        : {}),
+      ...(outcome.recordPath !== undefined
+        ? { recordFile: relativePosix(runsDir, outcome.recordPath) }
+        : {}),
+      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      ...(outcome.skipReason !== undefined ? { skipReason: outcome.skipReason } : {}),
+    };
+    groupRecords.push(record);
+    groupAudits.push({
+      index: record.index,
+      key: record.key,
+      slug: record.slug,
+      attempt: record.attempt,
+      files: record.files,
+      chars: record.chars,
+      filePaths: outcome.files,
+      ...(record.runId !== undefined ? { runId: record.runId } : {}),
+      status: record.status,
+      ...(record.usage !== undefined ? { usage: record.usage } : {}),
+      ...(record.rounds !== undefined ? { rounds: record.rounds } : {}),
+      ...(record.toolCalls !== undefined ? { toolCalls: record.toolCalls } : {}),
+      ...(record.error !== undefined ? { error: record.error } : {}),
+      ...(record.skipReason !== undefined ? { skipReason: record.skipReason } : {}),
+    });
+  });
+
+  const aggRunId =
+    args.groupOutcomes.find((outcome) => outcome.runId !== undefined)?.runId ??
+    buildRunId(args.completedAt);
+  const rounds = args.groupOutcomes.reduce((sum, outcome) => sum + (outcome.rounds ?? 0), 0);
+  const toolCalls = args.groupOutcomes.reduce(
+    (sum, outcome) => sum + (outcome.toolCalls ?? 0),
+    0,
+  );
+  const aggAudit: RunAudit = {
+    requests: [],
+    toolCallLog: [],
+    phaseLog: [],
+    rejections: [],
+    cacheBreaks: [],
+    truncated: false,
+    truncationReasons: [],
+    groups: groupAudits,
+  };
+  const auditPath = await writeAuditFile(auditRoot, {
+    runId: aggRunId,
+    caseId: args.taskId,
+    model: args.model,
+    effort: LOCKED_EFFORT_LABEL,
+    startedAt: args.startedAt.toISOString(),
+    finishedAt: args.completedAt.toISOString(),
+    durationMs: Math.max(0, args.completedAt.getTime() - args.startedAt.getTime()),
+    rounds,
+    toolCalls,
+    truncated: false,
+    truncationReasons: [],
+    usage: args.usage,
+    findings: args.findings,
+    phaseLog: [],
+    rejections: [],
+    cacheBreaks: [],
+    requests: [],
+    toolCallLog: [],
+    groups: groupAudits,
+  });
+
+  const result: RunResult = {
+    caseId: args.taskId,
+    model: args.model,
+    findings: args.findings,
+    usage: args.usage,
+    rounds,
+    toolCalls,
+    audit: aggAudit,
+    auditPath,
+  };
+  const record = buildRunRecord({
+    source: "repo-scan",
+    caseId: args.taskId,
+    rep: 1,
+    model: args.model,
+    completedAt: args.completedAt,
+    result,
+    groups: groupRecords,
+  });
+  await writeRunRecordAt(runsDir, record);
+
+  // 任务级 `reviews_all.json`：合并后的全量 findings，每条带组 / 尝试来源。
+  const attemptByIndex = new Map(groupRecords.map((group) => [group.index, group.attempt]));
+  const originByMergeKey = new Map<string, FindingOrigin>();
+  const skillByMergeKey = new Map<string, SkillAttribution>();
+  for (const outcome of args.reviewed) {
+    const origin: FindingOrigin = {
+      group: groupSlug(outcome.index, outcome.key),
+      attempt: attemptByIndex.get(outcome.index) ?? 0,
+    };
+    for (const finding of outcome.findings ?? []) {
+      const key = findingMergeKey(finding);
+      if (!originByMergeKey.has(key)) {
+        originByMergeKey.set(key, origin);
+      }
+    }
+    for (const [key, attribution] of outcome.skillByMergeKey ?? []) {
+      if (!skillByMergeKey.has(key)) {
+        skillByMergeKey.set(key, attribution);
+      }
+    }
+  }
+  const exported = attachOrigins(
+    attachSkillAttribution(args.findings, skillByMergeKey),
+    originByMergeKey,
+  );
+  await writeReviewsAll(runsDir, {
+    generatedAt: args.completedAt.toISOString(),
+    runId: aggRunId,
+    source: "repo-scan",
+    caseId: args.taskId,
+    rep: 1,
+    model: args.model,
+    findings: exported,
+  });
+}
+
+function groupRecordStatus(
+  status: RepoSpikeGroupOutcome["status"],
+): "done" | "failed" | "skipped" {
+  return status === "reviewed" ? "done" : status;
+}
+
+/** 绝对路径 → 相对基准目录的 POSIX 路径（产物可搬迁） */
+function relativePosix(baseDir: string, filePath: string): string {
+  return path.relative(path.resolve(baseDir), path.resolve(filePath)).split(path.sep).join("/");
 }
 
 function skippedOutcome(
@@ -925,10 +1196,11 @@ function reviewedOutcome(
       : {}),
     runId: result.runId,
     usage: result.record.baseline.usage,
+    rounds: result.record.baseline.rounds,
+    toolCalls: result.record.baseline.toolCalls,
     ...(result.coverage !== undefined ? { coverage: result.coverage } : {}),
     recordPath: result.recordPath,
     auditPath: result.auditPath,
-    reviewsPath: result.reviewsPath,
     transcriptPath: result.transcriptPath,
   };
 }

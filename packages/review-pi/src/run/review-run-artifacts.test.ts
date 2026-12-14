@@ -402,6 +402,7 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
   // 形状零漂移：除单遍主转录路径（ADR-0088）外，审计与运行记录不携带转录/导出键。
   const audit = JSON.parse(readFileSync(auditPath, "utf8")) as Record<string, unknown>;
   expect(Object.keys(record)).toEqual([
+    "layoutVersion",
     "source",
     "caseId",
     "rep",

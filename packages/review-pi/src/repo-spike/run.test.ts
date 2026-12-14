@@ -22,6 +22,16 @@ function write(root: string, rel: string, content: string): void {
   writeFileSync(full, content);
 }
 
+/** 组 slug 列表（`<out>/runs/groups/gNNN-*`） */
+function groupSlugs(out: string): string[] {
+  return readdirSync(path.join(out, "runs", "groups")).filter((name) => /^g\d{3}-/.test(name));
+}
+
+/** 组 attempt-01 的 run 产物目录 */
+function groupRunDirOf(out: string, slug: string): string {
+  return path.join(out, "runs", "groups", slug, "attempt-01");
+}
+
 function options(root: string, out: string, overrides: Partial<RepoSpikeOptions> = {}): RepoSpikeOptions {
   return {
     repoPath: root,
@@ -141,12 +151,11 @@ test("repo 模式：模型消息是中性文件快照 + scan 提示，run.json s
   // 六阶段消息也不能出现 MR 的变更语义。
   expect(bodies.join("\n")).not.toContain("本次合并请求的 unified diff");
 
-  const runEntries = readdirSync(path.join(out, "runs"), { withFileTypes: true });
-  const runDirs = runEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  expect(runDirs).toHaveLength(1);
-  expect(runEntries.some((entry) => entry.name === "review-stats.json")).toBe(true);
+  const slugs = groupSlugs(out);
+  expect(slugs).toHaveLength(1);
+  expect(existsSync(path.join(out, "runs", "review-stats.json"))).toBe(true);
   const record = JSON.parse(
-    readFileSync(path.join(out, "runs", runDirs[0] ?? "", "runs", "run.json"), "utf8"),
+    readFileSync(path.join(groupRunDirOf(out, slugs[0] ?? ""), "run.json"), "utf8"),
   ) as { source: string };
   expect(record.source).toBe("repo-scan");
 });
@@ -202,13 +211,16 @@ test("路径修复：候选 file 少数拼写错误 → 修正到真实送检文
     { path: "src/util/helper.ts", state: "candidate", findingIds: ["F001"] },
   ]);
 
-  const groupDir = readdirSync(path.join(out, "runs"))[0] ?? "";
+  const groupDir = groupRunDirOf(out, groupSlugs(out)[0] ?? "");
   const reviews = JSON.parse(
-    readFileSync(path.join(out, "runs", groupDir, "runs", "reviews_all.json"), "utf8"),
+    readFileSync(path.join(out, "runs", "reviews_all.json"), "utf8"),
   ) as { findings: { file: string }[] };
   expect(reviews.findings[0]?.file).toBe("src/util/helper.ts");
+  // 组目录不落意见副本（ADR-0152）：任务级唯一真源带组来源。
+  expect(existsSync(path.join(groupDir, "reviews_all.json"))).toBe(false);
+  expect(reviews.findings[0]).toMatchObject({ group: groupSlugs(out)[0] });
   const record = JSON.parse(
-    readFileSync(path.join(out, "runs", groupDir, "runs", "run.json"), "utf8"),
+    readFileSync(path.join(groupDir, "run.json"), "utf8"),
   ) as { baseline?: { audit?: { pathRepairs?: { from: string; to: string }[] } } };
   expect(record.baseline?.audit?.pathRepairs).toEqual([
     { from: "src/utli/helper.ts", to: "src/util/helper.ts", distance: 2 },
@@ -261,11 +273,12 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
     groups: { auditPath?: string }[];
   };
   expect(result.findings).toHaveLength(1);
-  const groupDir = readdirSync(path.join(out, "runs"))[0] ?? "";
+  const groupDir = groupRunDirOf(out, groupSlugs(out)[0] ?? "");
   const reviews = JSON.parse(
-    readFileSync(path.join(out, "runs", groupDir, "runs", "reviews_all.json"), "utf8"),
+    readFileSync(path.join(out, "runs", "reviews_all.json"), "utf8"),
   ) as { findings: { id: string }[] };
   expect(reviews.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(existsSync(path.join(groupDir, "reviews_all.json"))).toBe(false);
   // MCP 上报走呈现层：被抑制的建议不上报。
   expect(reportedFindings).toEqual([]);
   const auditPath = result.groups[0]?.auditPath;
@@ -315,10 +328,8 @@ test("真跑：每组一次 runReviewOutcome，findings 合并后写独立结果
     notReached: 0,
   });
   expect(result.coverage.files.map((item) => item.state)).toEqual(["no-issue", "no-issue"]);
-  // 过渡期旧文件名仍写一份，内容一致。
-  expect(existsSync(path.join(out, "repo-spike-result.json"))).toBe(true);
-  const legacy = readFileSync(path.join(out, "repo-spike-result.json"), "utf8");
-  expect(legacy).toBe(readFileSync(path.join(out, "repo-review-result.json"), "utf8"));
+  // Phase 6：旧命令名兼容副本停写。
+  expect(existsSync(path.join(out, "repo-spike-result.json"))).toBe(false);
 });
 
 function sixPhaseWithUsage(usage: FakeReply["usage"]): FakeReply[] {
@@ -524,6 +535,76 @@ test("临时错误：请求级重试在组内消化，不触发整组重跑", as
   expect(job.groups[0]?.attempts).toBe(1);
 });
 
+test("组级重试：第 1 次尝试失败保留 attempt-01，第 2 次成功写 attempt-02", async () => {
+  const root = tempDir("repo-spike-run-root-");
+  const out = tempDir("repo-spike-run-out-");
+  write(root, "src/a.ts", "export const a = 1;\n");
+
+  const script = fakeFetch(sixPhase());
+  let calls = 0;
+  const flaky: typeof script.fetch = async (input, init) => {
+    calls += 1;
+    // 试满请求级重试（repo 缺省 reviewTurnAttempts=2）后仍失败 → 触发整组重试。
+    if (calls <= 2) {
+      throw new Error("500 upstream unavailable");
+    }
+    return script.fetch(input, init);
+  };
+  const code = await runRepoSpike(options(root, out, { groupAttempts: 2 }), {
+    apiKey: "test-key",
+    baseUrl: "http://example.invalid",
+    fetch: flaky,
+    now: () => new Date("2026-11-24T00:00:00.000Z"),
+  });
+  expect(code).toBe(0);
+  expect(calls).toBe(8);
+
+  const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
+    groups: {
+      status: string;
+      attempts: number;
+      currentAttempt?: number;
+      attemptRuns?: { attempt: number; status: string }[];
+    }[];
+  };
+  expect(job.groups[0]?.status).toBe("done");
+  expect(job.groups[0]?.attempts).toBe(2);
+  expect(job.groups[0]?.currentAttempt).toBe(2);
+  expect(job.groups[0]?.attemptRuns).toMatchObject([
+    { attempt: 1, status: "failed" },
+    { attempt: 2, status: "done" },
+  ]);
+
+  // 失败尝试目录保留；胜出尝试独占 attempt-02。
+  const slug = groupSlugs(out)[0] ?? "";
+  const groupRoot = path.join(out, "runs", "groups", slug);
+  expect(readdirSync(groupRoot)).toEqual(["attempt-01", "attempt-02"]);
+  expect(existsSync(path.join(groupRoot, "attempt-01", "run.json"))).toBe(false);
+  expect(existsSync(path.join(groupRoot, "attempt-02", "run.json"))).toBe(true);
+
+  // 任务级记录与统计都指向胜出尝试。
+  const taskRecord = JSON.parse(
+    readFileSync(path.join(out, "runs", "run.json"), "utf8"),
+  ) as { groups: { slug: string; attempt: number }[] };
+  expect(taskRecord.groups[0]).toMatchObject({ slug, attempt: 2 });
+  const stats = JSON.parse(
+    readFileSync(path.join(out, "runs", "review-stats.json"), "utf8"),
+  ) as { runs: { kind: string; attempt?: number; status: string }[] };
+  expect(stats.runs[0]).toMatchObject({ kind: "group", attempt: 2, status: "done" });
+
+  // resume 按 currentAttempt 读 attempt-02：done 组不再触模型。
+  const resumed = await runRepoSpike(options(root, out, { resume: true }), {
+    apiKey: "test-key",
+    baseUrl: "http://example.invalid",
+    fetch: (async () => {
+      throw new Error("resume must not fetch");
+    }) as unknown as FetchFunction,
+    now: () => new Date("2026-11-24T01:00:00.000Z"),
+  });
+  expect(resumed).toBe(0);
+  expect(script.requests).toHaveLength(6);
+});
+
 test("永久错误：不按 groupAttempts 重试", async () => {
   const root = tempDir("repo-spike-run-root-");
   const out = tempDir("repo-spike-run-out-");
@@ -542,10 +623,22 @@ test("永久错误：不按 groupAttempts 重试", async () => {
   });
   expect(code).toBe(1);
   const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
-    groups: { status: string; attempts: number }[];
+    groups: {
+      status: string;
+      attempts: number;
+      currentAttempt?: number;
+      attemptRuns?: { attempt: number; status: string; error?: string }[];
+    }[];
   };
   expect(job.groups[0]?.status).toBe("failed");
   expect(job.groups[0]?.attempts).toBe(1);
+  expect(job.groups[0]?.currentAttempt).toBe(1);
+  expect(job.groups[0]?.attemptRuns).toMatchObject([
+    { attempt: 1, status: "failed" },
+  ]);
+  // 失败尝试的目录保留，不覆盖。
+  const slug = groupSlugs(out)[0] ?? "";
+  expect(readdirSync(path.join(out, "runs", "groups", slug))).toEqual(["attempt-01"]);
 });
 
 test("上报缝：每个 reviewed 组完成后回调一次，携带组文件与 findings", async () => {
@@ -728,11 +821,11 @@ test("并发组：request-timeline 按组隔离，各自写满本组请求", asy
   );
   expect(code).toBe(0);
 
-  const runsRoot = path.join(out, "runs");
-  const groupDirs = readdirSync(runsRoot).filter((name) => name.startsWith("g"));
+  const groupsRoot = path.join(out, "runs", "groups");
+  const groupDirs = groupSlugs(out);
   expect(groupDirs).toHaveLength(2);
   for (const slug of groupDirs) {
-    const timelinePath = path.join(runsRoot, slug, "runs", "request-timeline.jsonl");
+    const timelinePath = path.join(groupsRoot, slug, "attempt-01", "request-timeline.jsonl");
     const entries = readFileSync(timelinePath, "utf8")
       .split("\n")
       .filter((line) => line.length > 0)

@@ -6,7 +6,7 @@ import type { SeverityFilterRecord } from "../contracts/run.js";
  *
  * 纪律：
  * - 判定恒为「本条 severity 低于 `limits.severity.min`」⇒ 丢弃（等于阈值保留）；
- * - **只服务中文 tips 与 MCP 上报**（`reviews_tips_zh.json`、`mrReviewResult.reviewTips`），
+ * - **只服务中文 tips 与 MCP 上报**（`reviews_eval.json`、`mrReviewResult.reviewTips`），
  *   `reviews_en.json` / stdout / 审计 findings 永远保留全量；
  * - 过滤阈值来自配置 `limits.severity.min`（P0–P3，缺省 P3 = 不过滤）；
  *   缺席 = 不过滤（内核直调 / 单测形态）；CLI 真跑恒传配置值。

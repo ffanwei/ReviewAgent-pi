@@ -27,12 +27,12 @@ import type {
 } from "../contracts/run.js";
 import {
   buildRunRecord,
-  writeRunRecord,
+  writeRunRecordAt,
   type RunRecord,
   type ShardRecord,
 } from "../run/run-record.js";
 import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
-import { attachSkillAttribution } from "../export/reviews-attribution.js";
+import { attachOrigins, attachSkillAttribution, type FindingOrigin } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
 import { mergeTipsFormatAudits } from "../loop/tips-sections.js";
@@ -52,7 +52,7 @@ import {
   type RepoSnapshotSideRecord,
 } from "./repo-side.js";
 import { findingContentKey } from "../finding/finding-key.js";
-import { mergeShardFindings } from "./findings-merge.js";
+import { findingMergeKey, mergeShardFindings } from "./findings-merge.js";
 import { mergeCoverageLedgers } from "./coverage-ledger.js";
 import {
   buildCoverageLedger,
@@ -134,6 +134,15 @@ export interface ReviewRunInput {
   readonly fetch: FetchFunction;
   /** 运行留痕根目录（fixture 或真实 runs/）；布局 `<runsRoot>/{runs,audit}/` */
   readonly runsRoot: string;
+  /**
+   * 显式 run 产物目录（ADR-0152）：MR 分片 / Repo 组传入，单遍缺省
+   * `<runsRoot>/runs`。传入时 `run.json`、转录、`reviews_all.json` 都落这里。
+   */
+  readonly runDir?: string;
+  /**
+   * 显式审计目录（ADR-0152）：与 `runDir` 成对；缺省 `<runsRoot>/audit`。
+   */
+  readonly auditDir?: string;
   readonly rep: number;
   /**
    * 记录落盘开关（#8 runner 执行缝）：缺省 true（内核自写 RunRecord——
@@ -141,6 +150,12 @@ export interface ReviewRunInput {
    * 内核不落盘（recordPath 返回空串），审计照常落盘。
    */
   readonly persistRecord?: boolean;
+  /**
+   * 意见副本落盘开关（ADR-0152）：缺省 true（单遍 / 嵌入直调）。
+   * Repo 组传 false——组目录不落 `reviews_all.json`，任务级一份是唯一真源。
+   * MR 分片由 pass 装配层强制 false（聚合层写任务级）。
+   */
+  readonly persistReviews?: boolean;
   /** 起始时间戳（测试确定性钩子；缺省当前时间） */
   readonly startedAt?: Date;
   /** 时钟注入（R-31 时间预算测试；缺省 `Date.now`） */
@@ -1101,6 +1116,20 @@ async function aggregateShards(
       }
     }
   }
+  // 片来源（ADR-0152）：按片执行顺序 first-wins；任务级 reviews_all 每条带 shard。
+  const originByMergeKey = new Map<string, FindingOrigin>();
+  for (const entry of executed) {
+    if (entry.descriptor.kind !== "shard") {
+      continue;
+    }
+    const shard = entry.descriptor.shard.index;
+    for (const finding of entry.pass.findings) {
+      const key = findingMergeKey(finding);
+      if (!originByMergeKey.has(key)) {
+        originByMergeKey.set(key, { shard });
+      }
+    }
+  }
   // 覆盖账本（F-01a）：各片账本合并；结果与片顺序无关。
   // 未到达片按本片 diff 补一份 not-reached(budget)，让覆盖分母完整。
   const skippedCoverage = skipped.map((entry) =>
@@ -1196,7 +1225,7 @@ async function aggregateShards(
       }
     }
     // 聚合 skillPassLog：把片内 basename 重写成 runs 目录相对路径，
-    // 这样 export / session 索引能直接寻址到 shards/attempt-…/sNN 下的转录
+    // 这样 export / session 索引能直接寻址到 shards/sNN/run-… 下的转录
     const passRunDir = path.dirname(pass.transcriptPath);
     for (const entry of pass.audit.skillPassLog ?? []) {
       skillPassLog.push({
@@ -1385,7 +1414,11 @@ async function aggregateShards(
       rep: context.rep,
       model: context.modelId,
       // ADR-0145：只给 reviews_all 附加 skill 归属；findings / baseline 不变。
-      findings: attachSkillAttribution(findings, skillByMergeKey),
+      // ADR-0152：再附加片来源（单遍路径不走这里，无 shard 键）。
+      findings: attachOrigins(
+        attachSkillAttribution(findings, skillByMergeKey),
+        originByMergeKey,
+      ),
     }),
   );
 
@@ -1479,7 +1512,8 @@ function persistRunRecord(context: ReviewRunContext, record: RunRecord): Promise
   if (!context.persistRecord) {
     return Promise.resolve("");
   }
-  return writeRunRecord(context.runsRoot, record);
+  // 显式 runDir（MR 分片 / Repo 组）直接写 `<runDir>/run.json`。
+  return writeRunRecordAt(context.runsDir, record);
 }
 
 /**

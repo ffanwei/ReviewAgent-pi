@@ -128,6 +128,15 @@ export interface RepoReviewedBatch {
   /** 该组实际送检的文件（仓库相对 POSIX 路径；不含组内跳过） */
   readonly files: readonly string[];
   readonly findings: readonly Finding[];
+  /** 本组检视的 runId（submit 的任务级 runId 取第一组；ADR-0152） */
+  readonly runId?: string;
+  /** 本组胜出尝试序号（submit 的 `attempt`；ADR-0152） */
+  readonly attempt?: number;
+  /**
+   * genericReview 抑制命中项的内容键（presentation 层已去掉）：任务级 eval
+   * 与 PR 同口径时据此排除（ADR-0152）。
+   */
+  readonly suppressedMergeKeys?: readonly string[];
   /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属 */
   readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }
@@ -149,14 +158,19 @@ export interface RepoSpikeGroupOutcome {
   /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属；内部用，写结果文件时剥掉 */
   readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   readonly runId?: string;
+  /** 1-based 尝试序号（目录 `attempt-<NN>` 的 NN；未执行组缺省 0） */
+  readonly attempt?: number;
   readonly usage?: LlmUsage;
   /** 组账本摘要（含 Agent / 一次性 / 覆盖补漏 / 失败 attempt） */
   readonly usageLedger?: UsageLedgerSummary;
   readonly coverage?: CoverageLedger;
   readonly recordPath?: string;
   readonly auditPath?: string;
-  readonly reviewsPath?: string;
   readonly transcriptPath?: string;
+  /** 组主会话轮数（任务级 groups[] / 聚合审计用） */
+  readonly rounds?: number;
+  /** 组工具调用数（任务级 groups[] / 聚合审计用） */
+  readonly toolCalls?: number;
   readonly error?: string;
   /** 结构化失败原因（ADR-0149）：当前只有硬时限 `timeout`；普通错误仍看 error */
   readonly failureReason?: "timeout";

@@ -47,13 +47,18 @@ import {
   removeExecDirTipsCopies,
   removeStaleReviewsTipsZh,
   writeExecDirTipsCopies,
-  writeReviewsTipsZh,
   type ExecDirTipsOutcome,
 } from "./reviews-tips-zh.js";
 import { removeStaleReviewsZh } from "./reviews-zh.js";
 import type { ReviewTipsDocumentLike } from "./presentation-projection.js";
 import type { UsageScope } from "../observability/usage-ledger.js";
 import { assembleUnifiedTips, countTips, filterFindingsForTips } from "./unified-tips.js";
+import {
+  remapSubmitFindingIds,
+  writeOpinionFiles,
+  writeReviewsEval,
+  type SubmitCollector,
+} from "./submit-document.js";
 
 /**
  * CLI 交付 module（ADR-0081）：`runReview` 返回之后的唯一收尾链。
@@ -115,7 +120,7 @@ export interface DeliveryInput {
   readonly identity: {
     readonly caseId: string;
     readonly taskId: string;
-    /** 进程 cwd（`reviews_tips_zh.json` 执行目录副本与 session 索引的落点） */
+    /** 进程 cwd（`review-result.json` 执行目录副本与 session 索引的落点） */
     readonly cwd: string;
   };
   readonly paths: {
@@ -158,6 +163,11 @@ export interface DeliveryInput {
     /** 未覆盖原因（同上） */
     readonly uncoveredReasonByMergeKey: Map<string, string>;
   };
+  /**
+   * 任务级意见文件（ADR-0152）：提供时收尾写 `reviews_submit.json`（实际投递）
+   * 与 `reviews_eval.json`（本地过滤口径；code 可为空），旧名别名同 eval。
+   */
+  readonly opinions?: { readonly collector: SubmitCollector };
   readonly timing: {
     /** run 开始时刻（收尾摘要的 durationMs 基准） */
     readonly startedAt: number;
@@ -204,6 +214,11 @@ export interface SkipDeliveryInput {
   readonly task?: DeliveryTaskPort;
   /** 已上报文件账本（补报会追加；跳过后进程结束，不再读取） */
   readonly reportedFiles: string[];
+  /**
+   * 跳过路径也写任务级意见文件（ADR-0152）：无上报 = `reviews_submit.files: []`、
+   * `reviews_eval.json: []`，让消费方不需要处理「文件时有时无」。
+   */
+  readonly opinions?: { readonly collector: SubmitCollector; readonly dir: string };
   readonly log: (line: string) => void;
 }
 
@@ -263,6 +278,16 @@ export async function deliverSkip(input: SkipDeliveryInput): Promise<SkipDeliver
       log(`review-pi: MCP saveReviewSummary 失败（${outcome.reason}）\n`);
     }
   }
+  // 跳过检视：仍落任务级意见文件（空集），无上报也写 `[]`（ADR-0152）。
+  if (input.opinions !== undefined) {
+    try {
+      const doc = input.opinions.collector.build({ runId: "", generatedAt: new Date() });
+      await writeOpinionFiles(input.opinions.dir, doc, []);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`review-pi: 意见文件落盘失败（${message}）\n`);
+    }
+  }
   return {
     stdoutDocument: renderJsonDocument({
       ok: true,
@@ -291,11 +316,40 @@ export async function deliverReviewRun(input: DeliveryInput): Promise<DeliveryOu
   timings.tipsMs += clock.now() - assemblyStartedAt;
   logFilterDrops(input, assembly);
 
+  // 任务级意见文件（ADR-0152）：
+  // - submit = 实际逐文件投递结果；
+  // - eval = 本地过滤口径（genericReview + 置信度 + 严重级），code 不可读
+  //   仍保留（`code: ""`）；两者差异由 submit.excluded[] 解释。
+  const submitDoc =
+    input.opinions !== undefined
+      ? remapSubmitFindingIds(
+          input.opinions.collector.build({
+            runId: input.run.runId,
+            generatedAt: new Date(clock.now()),
+          }),
+          input.run.record.baseline.findings,
+        )
+      : undefined;
+  const evalDoc =
+    input.opinions !== undefined ? (assembly.tipsDoc ?? []) : undefined;
+  const tipsDoc = evalDoc ?? assembly.tipsDoc;
+
   const persistStartedAt = clock.now();
-  const deferredFailure = await persistTips(input, assembly.tipsDoc);
+  let opinionsFailure: unknown;
+  if (submitDoc !== undefined && input.run.reviewsPath !== undefined) {
+    try {
+      await writeOpinionFiles(dirname(input.run.reviewsPath), submitDoc, evalDoc ?? []);
+    } catch (error) {
+      opinionsFailure = error;
+      const message = error instanceof Error ? error.message : String(error);
+      input.ports.log(`review-pi: 意见文件落盘失败（${message}）\n`);
+    }
+  }
+  const tipsFailure = await persistTips(input, tipsDoc);
+  const deferredFailure = opinionsFailure ?? tipsFailure;
   timings.tipsMs += clock.now() - persistStartedAt;
 
-  const summaryTiming = await publishSummary(input, assembly.tipsDoc);
+  const summaryTiming = await publishSummary(input, tipsDoc);
   timings.summaryMs = summaryTiming.summaryMs;
   timings.settleMs = summaryTiming.settleMs;
 
@@ -438,6 +492,9 @@ async function assembleTips(input: DeliveryInput): Promise<TipsAssembly> {
     minConfidence,
     minSeverity,
     uncoveredReasonByMergeKey: input.tips.uncoveredReasonByMergeKey,
+    ...(input.run.skillByMergeKey !== undefined
+      ? { skillByMergeKey: input.run.skillByMergeKey }
+      : {}),
   });
   for (const missed of unifiedTips.uncovered) {
     log(
@@ -527,8 +584,10 @@ function logFilterDrops(input: DeliveryInput, assembly: TipsAssembly): void {
 }
 
 /**
- * 中文产物落盘：`reviews_tips_zh.json` + cwd 副本；失败只记下（deferred），
- * 不阻断后续总结与 finalize。
+ * 中文产物落盘（Phase 6）：run 目录只留 `reviews_eval.json`（有 opinions 时由
+ * `writeOpinionFiles` 写，这里只在无 opinions 的嵌入形态补写）；cwd 只写
+ * `review-result.json`。旧名 `reviews_tips_zh.json` 停写并清理历史副本。
+ * 失败只记下（deferred），不阻断后续总结与 finalize。
  */
 async function persistTips(
   input: DeliveryInput,
@@ -539,24 +598,25 @@ async function persistTips(
   try {
     const reviewsPath = input.run.reviewsPath;
     if (reviewsPath !== undefined) {
-      const removed = await removeStaleReviewsZh(dirname(reviewsPath));
-      if (removed !== undefined) {
+      const tipsDir = dirname(reviewsPath);
+      const removedZh = await removeStaleReviewsZh(tipsDir);
+      if (removedZh !== undefined) {
         log(
-          `review-pi: 本次不产 reviews_zh.json（中文产物 = reviews_tips_zh.json），` +
-            `已清除陈旧 ${removed}\n`,
+          `review-pi: 本次不产 reviews_zh.json（中文产物 = reviews_eval.json），` +
+            `已清除陈旧 ${removedZh}\n`,
         );
       }
-    }
-    if (reviewsPath !== undefined) {
-      const tipsDir = dirname(reviewsPath);
+      // Phase 6：旧名停写；上一轮留下的 alias 从本次产物目录清掉。
+      const removedAlias = await removeStaleReviewsTipsZh(tipsDir);
+      if (removedAlias !== undefined) {
+        log(`review-pi: 已清除旧名 ${removedAlias}（改用 reviews_eval.json）\n`);
+      }
       if (tipsDoc !== undefined) {
-        await writeReviewsTipsZh(tipsDir, tipsDoc);
+        if (input.opinions === undefined) {
+          await writeReviewsEval(tipsDir, tipsDoc);
+        }
         reportExecDirTips(await writeExecDirTipsCopies(tipsDoc, input.identity.cwd), "写入", log);
       } else {
-        const removed = await removeStaleReviewsTipsZh(tipsDir);
-        if (removed !== undefined) {
-          log(`review-pi: 已清除陈旧 ${removed}\n`);
-        }
         reportExecDirTips(await removeExecDirTipsCopies(input.identity.cwd), "清除", log);
       }
     }

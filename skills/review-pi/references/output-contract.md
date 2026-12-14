@@ -75,11 +75,49 @@ Structured fields (`id`, `severity`, `file`, `line`, `rule`, code excerpts)
 stay English/verbatim. Translate for the user if needed; do not rewrite the
 stored artifacts.
 
-## `reviews_tips_zh.json`
+## Opinion files: `reviews_submit.json` / `reviews_eval.json`
 
-Written under `<tasks-dir>/<taskId>/runs/` when at least one finding survives
-the confidence/severity filters and has coverage. Top-level shape is a plain
-array of file groups:
+Two task-level files under `<tasks-dir>/<taskId>/runs/` describe what was
+submitted (ADR-0152):
+
+| File | Meaning |
+|---|---|
+| `reviews_submit.json` | **Actual per-file delivery result** (object envelope). Empty-tip files are kept as coverage records. Each file entry carries `shard` (MR), `group` / `attempt` (repo), `ok` / `reason`. `excluded[]` explains findings not delivered (`below-confidence`, `below-severity`, `out-of-shard`, `code-unreadable`). |
+| `reviews_eval.json` | Evaluation view = **local filter** (genericReview + confidence + severity). Tips keep 12 keys + optional `skillName` / `ruleSkillName`; `code` may be `""` when the source line is unreadable. Not a projection of `reviews_submit.json`. Always written; `[]` when empty. |
+| `reviews_tips_zh.json` | Removed (ADR-0152 Phase 6). No longer written; a stale copy is cleaned up when opinion files are written. |
+
+`reviews_submit.json` shape:
+
+```json
+{
+  "schemaVersion": 1,
+  "mode": "mr",
+  "taskId": "change-001",
+  "runId": "20261031_101500_000",
+  "reviewsAllPath": "reviews_all.json",
+  "transport": { "kind": "mcp", "enabled": true },
+  "filters": { "confidenceMin": 0.5, "severityMin": "P3", "genericReview": true },
+  "files": [
+    {
+      "filePath": "src/a.ts",
+      "shard": 1,
+      "reviewTips": [ "...12-key tip..." ],
+      "ok": true,
+      "reason": null
+    }
+  ],
+  "summary": { "files": 1, "tips": 1, "filesFailed": 0 },
+  "excluded": []
+}
+```
+
+When MCP reporting is off, the file is still written with
+`transport: { "kind": "none" }` and per-file `ok: false` /
+`reason: "mcp-disabled"` — it records the intended submission set.
+
+## `reviews_eval.json` (formerly `reviews_tips_zh.json`)
+
+Top-level shape is a plain array of file groups:
 
 ```json
 [
@@ -105,8 +143,6 @@ array of file groups:
 ]
 ```
 
-- One entry per `file` + `line` (the first wins; later same-line findings are
-  only in `reviews_all.json` / stdout).
 - `severity` mapping: `P0→Fatal`, `P1→Major`, `P2→Minor`, `P3→Suggestion`.
 - `source` is `rule-reviewer` for findings whose id starts with `RULE-CHECK@`,
   otherwise a model-source label.
@@ -114,8 +150,17 @@ array of file groups:
   `规则ID：<number>` marker (the number is extracted); frontmatter ids
   (`GEN-SQL-001`), skill names and free-form labels yield an empty `ruleId`
   here and `null` in MCP.
-- Filters (`limits.confidence.min`, `limits.severity.min`) affect tips and MCP
-  reporting **only**; stdout / `reviews_all.json` stay complete.
+- Optional `skillName` / `ruleSkillName` carry skill attribution (ADR-0144).
+- `code` is the source line at `file:line`. When it cannot be read (file absent
+  from the snapshot, line out of range), eval keeps the tip with `code: ""`;
+  the same finding is not delivered over MCP and appears in
+  `reviews_submit.json.excluded[]` as `code-unreadable`.
+- Filters (`limits.confidence.min`, `limits.severity.min`) affect the submit
+  set and eval view **only**; stdout / `reviews_all.json` stay complete.
+- Evaluation baseline is the **local filtered view** (genericReview +
+  confidence + severity), not the MCP delivery set. This keeps environment
+  gaps (missing snapshot files, out-of-range lines) from looking like missing
+  findings.
 
 ## Artifacts
 
@@ -126,7 +171,8 @@ Given `--tasks-dir <root>` and `--taskId <id>`:
 ├── runs/
 │   ├── run.json                 # RunRecord (usage, timing)
 │   ├── reviews_all.json         # { generatedAt, runId, caseId, model, findings, ... }
-│   ├── reviews_tips_zh.json     # grouped Chinese tips (when produced)
+│   ├── reviews_submit.json      # actual per-file delivery result
+│   ├── reviews_eval.json        # local-filtered evaluation view (always written)
 │   ├── session-*.json           # transcripts (main + rule-skill sessions)
 │   ├── request-timeline.jsonl   # per-request timing (diagnostics)
 │   └── review-pi.log
@@ -134,12 +180,37 @@ Given `--tasks-dir <root>` and `--taskId <id>`:
 ```
 
 The process cwd also receives `review-result.json` (the same content as
-`reviews_all.json`) and a hidden `.review-pi-session.json` index on success.
+`reviews_eval.json`) and a hidden `.review-pi-session.json` index on success.
 Run the CLI from a scratch directory if you do not want those in a repo.
 
 Sharded reviews put per-shard artifacts under
-`runs/shards/attempt-<ts>/sNN/` and `audit/shards/...`; the top level holds the
-merged findings.
+`runs/shards/sNN/run-<entryTs>/` and `audit/shards/sNN/run-<entryTs>/`; the top
+level holds the merged findings and run record. Shard directories carry no
+opinion copies — `reviews_all.json` findings carry a `shard` origin instead.
+
+Repo reviews use the same two-tree shape with `groups/` as the unit kind:
+
+```text
+<root>/<id>/
+├── runs/
+│   ├── run.json                 # task record: groups[] index + merged findings
+│   ├── reviews_all.json         # pre-filter full set; each finding carries group / attempt
+│   ├── reviews_submit.json      # per-file delivery (group / attempt / ok / reason)
+│   ├── reviews_eval.json
+│   ├── opencode-trace/
+│   └── groups/g001-<slug>/attempt-<NN>/
+│       ├── run.json             # group run record (resume; not an opinion source)
+│       ├── session-*.json
+│       ├── request-timeline.jsonl
+│       └── review-pi.log
+└── audit/
+    ├── <aggRunId>.json          # aggregate audit: groups[] index
+    └── groups/g001-<slug>/attempt-<NN>/<runId>.json
+```
+
+Group directories never hold `reviews_all.json`. `review-pi export --taskId`
+reads `run.json.groups[]`; tasks created before ADR-0152 (no task-level
+`run.json`) are no longer supported.
 
 ## Exit codes
 

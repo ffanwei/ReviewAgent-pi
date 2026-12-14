@@ -346,6 +346,9 @@ test("分片 findings 合并 + 账目闭合 + run.json.shards 可寻址", async 
       enabled: true,
       maxShardChars: Math.max(BLOCK_A.length, BLOCK_B.length) + 1,
       maxShards: 4,
+      // 本用例用一份顺序脚本（第 1 片的回复在前）：必须串行执行，否则两片
+      // 抢同一条脚本回复会让「哪片产出哪条候选」变成竞态。
+      concurrency: 1,
     },
     // 本用例专门验证「跨片同位置候选合并」：第 2 片故意重报第 1 片的文件，
     // 默认的非 diff 区域过滤会（正确地）把它挡在片外，故这里关闭过滤。
@@ -436,9 +439,12 @@ test("分片 findings 合并 + 账目闭合 + run.json.shards 可寻址", async 
   expect(run.transcriptPaths.every((file) => file.includes(`${path.sep}shards${path.sep}`))).toBe(
     true,
   );
-  // 聚合 reviews_all.json 只有一份，findings 与记录同源
-  const reviews = JSON.parse(readFileSync(run.reviewsPath, "utf8")) as { findings: { id: string }[] };
+  // 聚合 reviews_all.json 只有一份，findings 与记录同源；每条带片来源（ADR-0152）
+  const reviews = JSON.parse(readFileSync(run.reviewsPath, "utf8")) as {
+    findings: { id: string; shard?: number }[];
+  };
   expect(reviews.findings.map((finding) => finding.id)).toEqual(["F001", "F002"]);
+  expect(reviews.findings.map((finding) => finding.shard)).toEqual([1, 2]);
 
   // 进度：一次 run.start（shards.total=2）+ 一次 run.end（ok=2/failed=0）；片内事件带标签
   const runEvents = events.filter((event) => event.kind === "run");
@@ -481,15 +487,18 @@ test("第二片失败：退出抛错、不写聚合产物，已完成的片产�
   // 聚合产物一律不写
   expect(existsSync(path.join(runsRoot, "runs", "run.json"))).toBe(false);
   expect(existsSync(path.join(runsRoot, "runs", "reviews_all.json"))).toBe(false);
-  // 第 1 片的产物保留（s01 目录里应有转录与 reviews_all.json）
+  // 第 1 片的产物保留（shards/s01/run-…/ 里应有转录）
   const shardsDir = path.join(runsRoot, "runs", "shards");
-  const attempts = existsSync(shardsDir) ? readdirSync(shardsDir) : [];
-  expect(attempts).toHaveLength(1);
-  const shardOneDir = path.join(shardsDir, attempts[0] as string, "s01");
+  const shardNames = existsSync(shardsDir) ? readdirSync(shardsDir) : [];
+  expect(shardNames.sort()).toEqual(["s01", "s02"]);
+  const s01Entries = readdirSync(path.join(shardsDir, "s01"));
+  expect(s01Entries).toHaveLength(1);
+  const shardOneDir = path.join(shardsDir, "s01", s01Entries[0] as string);
   expect(existsSync(shardOneDir)).toBe(true);
   const files = readdirSync(shardOneDir);
   expect(files.some((file) => file.startsWith("session-"))).toBe(true);
-  expect(files).toContain("reviews_all.json");
+  // 片内不落意见副本（ADR-0152）：意见只在任务级一份。
+  expect(files).not.toContain("reviews_all.json");
 
   // 进度：run.start 带片数、run.end 为 failed
   const runEvents = events.filter((event) => event.kind === "run");

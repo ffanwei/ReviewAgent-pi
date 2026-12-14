@@ -1,28 +1,20 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ReviewTipsDocumentLike } from "./presentation-projection.js";
 
 /**
- * 分组式检视意见中文导出（ADR-0017）。
+ * 分组式检视意见的中文落盘辅助（ADR-0017 / ADR-0152）。
  *
- * 核外面（CLI 呈现缝）：`reviews_tips_zh.json` 是核外投影的**唯一中文落盘产物**
- * （ADR-0022：`reviews_zh.json` 已停产）——与 `reviews_en.json` 同目录、同 rep，
- * 内容就是文件分组数组（无 `{ files }` 信封：出处由路径与 `reviews_en.json`
- * 承担）。本模块只
- * 编排「写 / 清 / 拷」，绝不触碰请求字节、审计、`RunRecord` 或 Finding 契约。
+ * Phase 6（ADR-0152）：`reviews_tips_zh.json` 停写，任务级测评视图改名为
+ * `reviews_eval.json`（由 `submit-document.ts` 写）。本模块保留：
+ * - 旧名常量的**清理**入口（上一轮遗留副本退场）；
+ * - 执行目录副本 `review-result.json` 的写 / 清编排。
  *
  * 生命周期（与其它产物同口径）：
- * - 投影成功且 tips 形状合法 ⇒ 写 `reviews_tips_zh.json`；**写失败抛错**
- *   （产物即契约，与 en 同档）；
- * - 未配置引擎 / 投影降级 / tips 形状非法 ⇒ **不产** + 主动删除**本次 run 的
- *   产物目录**（ADR-0032：`<out>/runs/`）里的陈旧文件。
- *
- * 执行目录副本（ADR-0017 决策 14 / ADR-0027）：run 产物目录里是**真源**
- * （`<out>/runs/reviews_tips_zh.json`），cwd 只放一份下游约定名
- * `review-result.json`，内容与真源逐字节相同。cwd 属用户目录（可能只读、可能
- * 本身是 git 仓库根），故这一路**永不抛错**：失败只进 stderr 警告，检视本身
- * 照常成功（exit 0）；本次不产时把陈旧副本（含旧版本写过的原名副本）一并清除。
+ * - 写 `review-result.json` **永不抛错**：cwd 属用户目录，可能只读、可能本身
+ *   是 git 仓库根；失败只进 stderr 警告，检视本身照常成功（exit 0）。
+ * - 本次不产时把陈旧副本（含旧版本写过的原名副本）一并清除。
  */
 
 /** 分组意见导出的文件名（与 `reviews_en.json` 同目录：`<out>/runs/`） */
@@ -49,31 +41,8 @@ export interface ExecDirTipsOutcome {
 }
 
 /**
- * 落盘 `reviews_tips_zh.json`（`<dir>/reviews_tips_zh.json`，覆盖重写；
- * 2 空格缩进 + 尾换行）。**写失败抛错**——产物即契约。
- */
-export async function writeReviewsTipsZh(
-  dir: string,
-  document: ReviewTipsDocumentLike,
-): Promise<string> {
-  const resolved = path.resolve(dir);
-  const filePath = path.join(resolved, REVIEWS_TIPS_ZH_FILENAME);
-  try {
-    await mkdir(resolved, { recursive: true });
-    await writeFile(filePath, `${JSON.stringify(document, null, 2)}\n`, "utf8");
-    return filePath;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `failed to persist grouped review export ${filePath}: ${message}`,
-      { cause: error },
-    );
-  }
-}
-
-/**
- * 删除同目录陈旧 `reviews_tips_zh.json`（本次 run 不产时使磁盘与本次 run 一致）。
- * 只动调用方给出的**本次 run 的产物目录**。返回被删路径；
+ * 删除同目录旧名 `reviews_tips_zh.json`（Phase 6：新运行不再产出，只做退场
+ * 清理；本次 run 的产物目录内不得残留上一轮副本）。返回被删路径；
  * 不存在则 `undefined`；其余删除失败抛错。
  */
 export async function removeStaleReviewsTipsZh(dir: string): Promise<string | undefined> {
@@ -104,10 +73,11 @@ function isNotFound(error: unknown): boolean {
 /**
  * 把分组意见另存到**执行目录**（进程 cwd，ADR-0017 决策 14 / ADR-0027）：
  * 只写下游约定名 `review-result.json`，内容与 run 产物目录里的
- * `<out>/runs/reviews_tips_zh.json` 逐字节相同（2 空格缩进 + 尾换行）。
+ * `<task>/runs/reviews_eval.json` 逐字节相同（2 空格缩进 + 尾换行）。
+ * 同时对 cwd 里旧版本写过的 `reviews_tips_zh.json` 做 best-effort 清除。
  *
  * 只留一个名字：cwd 不是产物目录，两个同内容文件只会让人猜哪个是权威——
- * 权威永远是 run 目录里那份。
+ * 权威永远是任务级 `<task>/runs/reviews_eval.json`。
  *
  * **永不抛错**：cwd 属用户目录，可能只读、可能落在系统目录；失败项收敛进
  * `problems` 由调用方打 stderr，检视本身照常成功（exit 0）。不 `mkdir`——
@@ -127,6 +97,21 @@ export async function writeExecDirTipsCopies(
       touched.push(filePath);
     } catch (error) {
       problems.push(`${filePath}: ${errorMessageOf(error)}`);
+    }
+  }
+  // Phase 6：cwd 里上一轮写过的旧名副本一并退场（best effort，失败进 problems）。
+  for (const name of EXEC_DIR_STALE_FILENAMES) {
+    if ((EXEC_DIR_TIPS_FILENAMES as readonly string[]).includes(name)) {
+      continue;
+    }
+    const filePath = path.resolve(execDir, name);
+    try {
+      await rm(filePath);
+      touched.push(filePath);
+    } catch (error) {
+      if (!isNotFound(error)) {
+        problems.push(`${filePath}: ${errorMessageOf(error)}`);
+      }
     }
   }
   return { touched, problems };

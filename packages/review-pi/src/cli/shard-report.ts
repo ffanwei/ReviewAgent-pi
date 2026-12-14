@@ -4,6 +4,7 @@ import {
   normalizeReportFilePath,
   type McpReporter,
 } from "../mcp/index.js";
+import type { MrReviewResultArgs } from "../mcp/task-tools.js";
 import { findingMergeKey } from "../run/findings-merge.js";
 import { isSeverityBelow } from "../shared/severity-filter.js";
 import { isConfidenceBelow } from "../shared/tips-filter.js";
@@ -12,6 +13,7 @@ import { readCodeLines } from "./code-lines.js";
 import { buildShardReport, type SemanticTipEntry } from "./report-payload.js";
 import { describeReportFailure } from "./report-failure.js";
 import { reportFilesWithoutTips } from "./report-files.js";
+import type { SubmitCollector } from "./submit-document.js";
 
 /**
  * 片级上报编排（ADR-0045 / ADR-0056 / ADR-0061）：该片 findings 定型 → 读源码行 →
@@ -31,7 +33,12 @@ export async function reportShardFindings(input: {
   readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
   readonly taskId: string;
   readonly repoPath: string;
-  readonly reporter: McpReporter;
+  /** `null` = MCP 关闭：仍走过滤 / 组装 / submit 采集，只是不投递 */
+  readonly reporter: McpReporter | null;
+  /** 本片片号（1-based；submit 的来源字段） */
+  readonly shard: number;
+  /** 任务级 submit 采集器（ADR-0152）：MCP 关闭时同样采集 */
+  readonly submit?: SubmitCollector;
   /** 跨片累积已上报文件（收尾总结的 reportedFiles 输入；按片序追加） */
   readonly reportedFiles: string[];
   /**
@@ -67,7 +74,18 @@ export async function reportShardFindings(input: {
     reportFilesWithoutTips({
       label,
       taskId: input.taskId,
-      reportFileResult: (args) => input.reporter.task.reportFileResult(args),
+      ...(input.reporter !== null
+        ? { reportFileResult: (args: MrReviewResultArgs) => input.reporter!.task.reportFileResult(args) }
+        : {}),
+      onFile: (event) => {
+        input.submit?.recordFile({
+          filePath: event.filePath,
+          ...(input.label.total > 1 ? { shard: input.shard } : {}),
+          reviewTips: [],
+          ok: event.ok,
+          reason: event.reason,
+        });
+      },
       files: input.files,
       reportedFiles: input.reportedFiles,
       exclude: attempted,
@@ -103,14 +121,35 @@ export async function reportShardFindings(input: {
     keptFindings = input.findings.filter((finding) => {
       if (!inShard(finding)) {
         droppedOutOfShard += 1;
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "out-of-shard",
+        });
         return false;
       }
-      return (
-        !isConfidenceBelow(finding.confidence, input.confidenceMin) &&
-        !isSeverityBelow(finding.severity, input.severityMin)
-      );
+      if (isConfidenceBelow(finding.confidence, input.confidenceMin)) {
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "below-confidence",
+        });
+        return false;
+      }
+      if (isSeverityBelow(finding.severity, input.severityMin)) {
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "below-severity",
+        });
+        return false;
+      }
+      return true;
     });
-    if (droppedOutOfShard > 0) {
+    if (droppedOutOfShard > 0 && input.reporter !== null) {
       process.stderr.write(
         `review-pi: MCP mrReviewResult${label} 忽略 ${String(droppedOutOfShard)} 条不属于本片的意见\n`,
       );
@@ -121,11 +160,11 @@ export async function reportShardFindings(input: {
       // 决定「产不产中文意见」，不改变「文件已被检视」这一事实——平台需要每个
       // 文件都有一次登记，否则「检视过、没意见」与「从未检视」在远端无法区分。
       const sent = await reportRemainingFiles();
-      if (sent > 0) {
+      if (input.reporter !== null && sent > 0) {
         process.stderr.write(
           `review-pi: MCP mrReviewResult${label} 已上报 ${String(sent)} 文件 / 0 条意见\n`,
         );
-      } else if (input.files.length === 0) {
+      } else if (input.reporter !== null && input.files.length === 0) {
         // 零静默：本片拿不到任何文件路径（空 diff / 预过滤后无残留），
         // 没有「已检视」可登记——留一行原因，避免事后误判成调用链断了。
         process.stderr.write(
@@ -135,6 +174,18 @@ export async function reportShardFindings(input: {
       return;
     }
     const codeByFinding = await readCodeLines(input.repoPath, keptFindings);
+    // 源码行不可读 = 该条不会进入 MCP 报文（绝不编），submit 差集要能解释。
+    for (const finding of keptFindings) {
+      const code = codeByFinding[finding.id];
+      if (code === undefined || code === "") {
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "code-unreadable",
+        });
+      }
+    }
     // ADR-0090：报文为纯确定性组装（语义字段来自 Finding.tips），无模型调用。
     const outcome = buildShardReport({
       findings: keptFindings,
@@ -147,7 +198,7 @@ export async function reportShardFindings(input: {
       // 纯组装不会失败；防御分支保持覆盖率兜底语义。
       markUncovered(keptFindings, `片级报文组装失败：${outcome.reason}`);
       const sent = await reportRemainingFiles();
-      if (sent > 0) {
+      if (input.reporter !== null && sent > 0) {
         process.stderr.write(
           `review-pi: MCP mrReviewResult${label} 已上报 ${String(sent)} 文件 / 0 条意见（报文组装失败，全部补空）\n`,
         );
@@ -167,13 +218,19 @@ export async function reportShardFindings(input: {
       }
     }
     for (const problem of outcome.skippedFiles) {
-      process.stderr.write(`review-pi: MCP mrReviewResult${label} 跳过文件组（${problem}）\n`);
+      if (input.reporter !== null) {
+        process.stderr.write(`review-pi: MCP mrReviewResult${label} 跳过文件组（${problem}）\n`);
+      }
     }
     for (const problem of outcome.skippedTips) {
-      process.stderr.write(`review-pi: MCP mrReviewResult${label} 跳过单条意见（${problem}）\n`);
+      if (input.reporter !== null) {
+        process.stderr.write(`review-pi: MCP mrReviewResult${label} 跳过单条意见（${problem}）\n`);
+      }
     }
     for (const problem of outcome.degradedTips) {
-      process.stderr.write(`review-pi: MCP mrReviewResult${label} 意见字段降级（${problem}）\n`);
+      if (input.reporter !== null) {
+        process.stderr.write(`review-pi: MCP mrReviewResult${label} 意见字段降级（${problem}）\n`);
+      }
     }
     let sent = 0;
     let tips = 0;
@@ -187,10 +244,28 @@ export async function reportShardFindings(input: {
         ...tip,
         ...formatTipBlocksPair(tip.review, tip.suggestion),
       }));
+      // MCP 关闭：不投递，但 submit 仍记录本应上报的文件与 tips（ADR-0152）。
+      if (input.reporter === null) {
+        input.submit?.recordFile({
+          filePath: file.filePath,
+          ...(input.label.total > 1 ? { shard: input.shard } : {}),
+          reviewTips: file.fileTips,
+          ok: false,
+          reason: "mcp-disabled",
+        });
+        continue;
+      }
       const result = await input.reporter.task.reportFileResult({
         taskId: input.taskId,
         filePath: file.filePath,
         reviewTips,
+      });
+      input.submit?.recordFile({
+        filePath: file.filePath,
+        ...(input.label.total > 1 ? { shard: input.shard } : {}),
+        reviewTips: file.fileTips,
+        ok: result.ok,
+        reason: result.ok ? null : result.reason,
       });
       if (result.ok) {
         sent += 1;

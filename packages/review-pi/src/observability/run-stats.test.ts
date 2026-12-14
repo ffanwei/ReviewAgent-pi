@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, test } from "vitest";
 
 import type { StageClock } from "../cli/stage-clock.js";
@@ -63,8 +66,8 @@ test("failed：异常退出也产出统计，使用已发生的账本与阶段�
   expect(stats.runs[0]?.durationMs).toBe(1_900);
 });
 
-test("分片 runs[]：按账本 shard 取 calls / attempts，recordPath 指顶层，auditPath 相对 runs", () => {
-  const attempt = "attempt-20261212_010000_000";
+test("分片 runs[]：按账本 shard 取 calls / attempts，runDir 为 shards/sNN/run-…", () => {
+  const attempt = "run-20261212_010000_000";
   const shards = [1, 2].map((index) => ({
     index,
     runId: `run${String(index)}`,
@@ -79,8 +82,8 @@ test("分片 runs[]：按账本 shard 取 calls / attempts，recordPath 指顶�
     },
     rounds: 1,
     toolCalls: index === 1 ? 2 : 3,
-    transcriptFile: `shards/${attempt}/s0${String(index)}/session-run${String(index)}.json`,
-    auditFile: `shards/${attempt}/s0${String(index)}/run${String(index)}.json`,
+    transcriptFile: `shards/s0${String(index)}/${attempt}/session-run${String(index)}.json`,
+    auditFile: `shards/s0${String(index)}/${attempt}/run${String(index)}.json`,
   }));
   const record = {
     baseline: {
@@ -178,10 +181,10 @@ test("分片 runs[]：按账本 shard 取 calls / attempts，recordPath 指顶�
     usage: { calls: 1, input: 1_100, output: 10, cacheRead: 1_000 },
     requests: { calls: 1, attempts: 2 },
     tools: { totalCalls: 2 },
-    recordPath: "run.json",
-    auditPath: `../audit/shards/${attempt}/s01/run1.json`,
+    recordPath: "runs/run.json",
+    auditPath: `audit/shards/s01/${attempt}/run1.json`,
   });
-  expect(stats.runs[0]?.runDir).toBe(`shards/${attempt}/s01`);
+  expect(stats.runs[0]?.runDir).toBe(`runs/shards/s01/${attempt}`);
   expect(stats.runs[1]).toMatchObject({
     shard: 2,
     usage: { calls: 1, input: 2_200, output: 20, cacheRead: 2_000 },
@@ -291,6 +294,7 @@ test("全仓：组级工具 / 拒绝计数聚合，Agent 与一次性按来源�
   expect(stats.tokens.input.uncached).toBe(1_000);
   expect(stats.runs[0]).toMatchObject({
     kind: "group",
+    attempt: 1,
     status: "done",
     durationMs: 10_000,
     requests: { calls: 5, attempts: 6 },
@@ -406,4 +410,147 @@ test("全仓：阶段 / Skill 明细按组落盘，bySkill 合并同名 Skill �
     input: 150,
     output: 10,
   });
+});
+
+test("runs[] 路径统一相对 <task>：每个 runDir / recordPath / auditPath 都能解析到真实文件", () => {
+  const task = mkdtempSync(path.join(tmpdir(), "run-stats-paths-"));
+  try {
+    const baseUsage = { inputTokens: 10, outputTokens: 2 };
+    const write = (rel: string): string => {
+      const full = path.join(task, ...rel.split("/"));
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, "{}\n", "utf8");
+      return full;
+    };
+    const expectResolvable = (
+      entry: { readonly runDir?: string; readonly recordPath?: string; readonly auditPath?: string },
+      root: string,
+    ): void => {
+      for (const rel of [entry.runDir, entry.recordPath, entry.auditPath]) {
+        expect(rel, JSON.stringify(entry)).toBeDefined();
+        expect(existsSync(path.join(root, ...(rel as string).split("/"))), rel).toBe(true);
+      }
+    };
+
+    // MR 单遍
+    const singleRunId = "20261212_010000_000";
+    write("runs/run.json");
+    write(`audit/${singleRunId}.json`);
+    const singleRecord = {
+      layoutVersion: 2,
+      source: "mr",
+      caseId: "t1",
+      rep: 1,
+      model: "m",
+      verifier: "off",
+      completedAt: "2026-12-12T01:00:10.000Z",
+      baseline: {
+        findings: [],
+        usage: baseUsage,
+        rounds: 1,
+        toolCalls: 0,
+        auditPath: path.join(task, "audit", `${singleRunId}.json`),
+        audit: { toolCallLog: [], skillPassLog: [] },
+      },
+      effective: null,
+      verifierPass: null,
+    } as unknown as RunRecord;
+    const singleStats = buildMrRunStats({
+      taskId: "t1",
+      status: "ok",
+      exitCode: 0,
+      modelId: "m",
+      baseUrl: "https://gateway.example/v1",
+      stageClock: clock(),
+      record: singleRecord,
+      now: BASE + 2_000,
+      runsRoot: path.join(task, "runs"),
+    });
+    expectResolvable(singleStats.runs[0] ?? {}, task);
+
+    // MR 分片
+    const entry = "run-20261212_010000_000";
+    write("runs/run.json");
+    write(`runs/shards/s01/${entry}/session-run1.json`);
+    write(`audit/shards/s01/${entry}/run1.json`);
+    const shardRecord = {
+      ...singleRecord,
+      shards: [
+        {
+          index: 1,
+          runId: "run1",
+          files: 1,
+          chars: 10,
+          complete: true,
+          truncated: false,
+          usage: baseUsage,
+          rounds: 1,
+          toolCalls: 0,
+          transcriptFile: `shards/s01/${entry}/session-run1.json`,
+          auditFile: `shards/s01/${entry}/run1.json`,
+        },
+      ],
+    } as unknown as RunRecord;
+    const shardStats = buildMrRunStats({
+      taskId: "t1",
+      status: "ok",
+      exitCode: 0,
+      modelId: "m",
+      baseUrl: "https://gateway.example/v1",
+      stageClock: clock(),
+      record: shardRecord,
+      now: BASE + 2_000,
+      runsRoot: path.join(task, "runs"),
+    });
+    expectResolvable(shardStats.runs[0] ?? {}, task);
+
+    // Repo 组（第 2 次尝试胜出）
+    const slug = "g001-group-1";
+    const groupRecord = write(`runs/groups/${slug}/attempt-02/run.json`);
+    const groupRunId = "20261212_010100_000";
+    const groupAudit = write(`audit/groups/${slug}/attempt-02/${groupRunId}.json`);
+    const repoStats = buildRepoRunStats({
+      taskId: "repo-t1",
+      status: "ok",
+      exitCode: 0,
+      modelId: "m",
+      baseUrl: "https://gateway.example/v1",
+      result: {
+        groups: [
+          {
+            index: 1,
+            key: "group-1",
+            status: "reviewed",
+            findingsCount: 0,
+            recordPath: groupRecord,
+            auditPath: groupAudit,
+          },
+        ],
+        findings: [],
+        usage: baseUsage,
+      } as unknown as Parameters<typeof buildRepoRunStats>[0]["result"],
+      job: {
+        status: "completed",
+        groups: [
+          {
+            index: 1,
+            key: "group-1",
+            files: ["a.ts"],
+            diffChars: 10,
+            status: "done",
+            attempts: 2,
+            currentAttempt: 2,
+          },
+        ],
+      } as unknown as Parameters<typeof buildRepoRunStats>[0]["job"],
+      startedAt: BASE,
+      now: BASE + 10_000,
+      outDir: task,
+    });
+    expect(repoStats.runs[0]?.attempt).toBe(2);
+    expect(repoStats.runs[0]?.runDir).toBe(`runs/groups/${slug}/attempt-02`);
+    expectResolvable(repoStats.runs[0] ?? {}, task);
+  } finally {
+    rmSync(task, { recursive: true, force: true });
+  }
 });

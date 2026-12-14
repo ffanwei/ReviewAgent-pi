@@ -18,7 +18,7 @@ import { REVIEW_PI_VERSION } from "../shared/version.js";
  *   生产 / CI 被管道采集时可直接排序、过滤；TTY 保持原样，交互体验不变）；
  * - **分片 / 分组日志分离**（B-02）：当执行器用 `runWithLogScope` 包住一片 /
  *   一组时，作用域内的行只写该作用域自己的 `review-pi.log`（分片在
- *   `runs/shards/attempt-…/sNN/`、全仓组在 `runs/<group>/`），顶层日志保留
+ *   `runs/shards/sNN/run-…/`、全仓组在 `runs/groups/<slug>/attempt-<NN>/`），顶层日志保留
  *   调度、汇总、跨片错误与收尾账本；作用域文件打不开时回落到顶层日志，
  *   保证内容不丢；
  * - 另提供 `detail()`：只落日志、不上 stderr——未捕获异常的完整堆栈走这里；

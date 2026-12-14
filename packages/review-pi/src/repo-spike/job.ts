@@ -7,13 +7,23 @@ import type { Finding } from "../contracts/finding.js";
 import { ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 import type { ToolBudgetLimits } from "../shared/config-limits.js";
-import { groupSlug } from "./output.js";
+import { groupRunDir, groupSlug } from "./output.js";
 import type {
   RepoSpikeGroupOutcome,
   SyntheticGroup,
 } from "./types.js";
 
 export type RepoJobGroupStatus = "pending" | "running" | "done" | "failed" | "skipped";
+
+/** 组的一次尝试留痕（Phase 4 的 resume / 统计入口；ADR-0152） */
+export interface RepoJobAttemptRun {
+  /** 1-based 尝试序号（目录 `attempt-<NN>` 的 NN） */
+  readonly attempt: number;
+  readonly runId?: string;
+  readonly status: "done" | "failed" | "skipped";
+  readonly error?: string;
+  readonly skipReason?: string;
+}
 
 export interface RepoJobGroup {
   readonly index: number;
@@ -22,6 +32,10 @@ export interface RepoJobGroup {
   readonly diffChars: number;
   status: RepoJobGroupStatus;
   attempts: number;
+  /** 当前（最后一次）尝试序号：resume 读 `attempt-<NN>` 用 */
+  currentAttempt?: number;
+  /** 历次尝试（失败尝试也保留） */
+  attemptRuns?: readonly RepoJobAttemptRun[];
   startedAt?: string | undefined;
   finishedAt?: string | undefined;
   runId?: string | undefined;
@@ -36,6 +50,8 @@ export interface RepoJobGroup {
 }
 
 export interface RepoJobManifest {
+  /** 产物布局版本（ADR-0152）：新任务恒写 2；旧 job.json 无此键 */
+  readonly layoutVersion?: 2;
   readonly schemaVersion: 1;
   readonly mode: "repo-review-job";
   readonly jobId: string;
@@ -177,6 +193,7 @@ export function createJob(input: {
 }): RepoJobManifest {
   const jobId = `repo-review-${input.now.toISOString().replaceAll(/[:.]/g, "-")}`;
   return {
+    layoutVersion: 2,
     schemaVersion: 1,
     mode: "repo-review-job",
     jobId,
@@ -269,10 +286,26 @@ export async function readDoneGroup(
   group: RepoJobGroup,
 ): Promise<RepoSpikeGroupOutcome | undefined> {
   const slug = groupSlug(group.index, group.key);
-  const recordPath = path.join(outDir, "runs", slug, "runs", "run.json");
+  const attempt = group.currentAttempt ?? group.attempts ?? 1;
+  // Phase 6：只认 ADR-0152 布局；旧 `runs/<slug>/runs/` 不再读取。
+  return readDoneGroupAt(groupRunDir(outDir, slug, attempt), group);
+}
+
+async function readDoneGroupAt(
+  runDir: string,
+  group: RepoJobGroup,
+): Promise<RepoSpikeGroupOutcome | undefined> {
+  const recordPath = path.join(runDir, "run.json");
   try {
     const record = JSON.parse(await readFile(recordPath, "utf8")) as {
-      baseline?: { findings?: Finding[]; usage?: LlmUsage; auditPath?: string; transcriptPath?: string };
+      baseline?: {
+        findings?: Finding[];
+        usage?: LlmUsage;
+        rounds?: number;
+        toolCalls?: number;
+        auditPath?: string;
+        transcriptPath?: string;
+      };
     };
     const findings = record.baseline?.findings;
     if (!Array.isArray(findings)) {
@@ -286,14 +319,18 @@ export async function readDoneGroup(
       status: "reviewed",
       findingsCount: findings.length,
       findings,
+      attempt: group.currentAttempt ?? group.attempts ?? 1,
       usage: record.baseline?.usage ?? ZERO_USAGE,
+      ...(record.baseline?.rounds !== undefined ? { rounds: record.baseline.rounds } : {}),
+      ...(record.baseline?.toolCalls !== undefined
+        ? { toolCalls: record.baseline.toolCalls }
+        : {}),
       ...(group.usageLedger !== undefined ? { usageLedger: group.usageLedger } : {}),
       ...(record.baseline?.auditPath !== undefined ? { auditPath: record.baseline.auditPath } : {}),
       ...(record.baseline?.transcriptPath !== undefined
         ? { transcriptPath: record.baseline.transcriptPath }
         : {}),
       recordPath,
-      reviewsPath: path.join(outDir, "runs", slug, "runs", "reviews_all.json"),
     };
   } catch {
     return undefined;

@@ -947,11 +947,11 @@ ${excludeGlobLines}
       "streamReplayBudgetMs": 600000
     },
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
-    // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
+    // （reviews_eval.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 0–1，缺省 0.5（只保留 Medium / High 置信度）；0 = 不过滤。
     "confidence": { "min": 0.5 },
     // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
-    // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
+    // （reviews_eval.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
     "severity": { "min": "P3" },
     // 测试文件是否跳过检视（缺省 false = 不跳过，ADR-0092）：
