@@ -604,3 +604,41 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 - `source` 仍是粗粒度车道，不要用 skillName 反推 source。
 
 这样三份意见文件对 skill 归属的口径一致：`reviews_all`（Finding 附加键）、`reviews_submit`（tip 可选键）、`reviews_eval`（tip 可选键）。
+
+## 2026-12-14 · Phase 1 实施记录（共享意见管线）
+
+落地内容：
+
+- 新增 `packages/review-pi/src/cli/tip-projection.ts`：`LEVEL_BY_SEVERITY` /
+  `TIP_SEVERITY_BY_CODE` / confidence 阈值 / `SemanticTipEntry` / `toReviewTip`
+  单点化；`report-payload` 与 `unified-tips` 改为复用，不再各写一遍 12 键投影。
+- `ShardFileReport` 新增 `fileTips`（12 键），MCP 报文仍是它的 8 字段投影。
+- Repo 补齐与 MR 相同的置信度 / 严重级过滤（`full-repo-report.ts`）；被裁条目
+  进入 `excluded[]`。
+- 新增 `cli/submit-document.ts`：`SubmitCollector` + `reviews_submit.json`
+  （`schemaVersion` / `transport` / `filters` / `files[]` / `summary` /
+  `excluded[]`）+ `projectEvalDocument` + `writeOpinionFiles`。
+- MR `reportShardFindings` 与 Repo `reportFullRepoBatch` 在**同一上报循环**
+  采集；`reporter` / `lifecycle` 允许 `null`，MCP 关闭时仍记 `ok=false` /
+  `reason="mcp-disabled"`。`reportFilesWithoutTips` 增加 `onFile` 回调与
+  “只采集”模式。
+- 任务级 id 对齐：片 / 组内 tip 先在提交时带 `mergeKey`，任务级用合并
+  findings 重映射为合并 id（`remapSubmitFindingIds`），保证 submit / eval 与
+  `reviews_all` 可 join。
+- `reviews_eval.json` = submit 投影；旧名 `reviews_tips_zh.json` 同内容双写；
+  cwd `review-result.json` 改为 eval 副本。跳过检视也写空 submit 与 `[]` eval。
+
+口径变化（已同步测试）：
+
+- eval 从“本地全量合格”切到“实际提交集”（A 口径）。fixture 中源码行不可读的
+  候选（如 `sample.txt` 不在仓快照）不再出现在 eval，而是进 `excluded[]`
+  （`code-unreadable`）。
+- 分片 / 多组场景的 eval id 使用任务级合并 id（不再保留片内编号）。
+
+暂留：
+
+- Repo 组内 `reviews_all.json` 仍在（任务级 `run.json` / `reviews_all` 属
+  Phase 3）；Phase 2/3 收敛后再删组内副本。
+- `reviews_all.json` 每条 finding 的 `shard` / `group` / `attempt` 来源字段随
+  任务级收敛一起做（Phase 2/3）：MR 可从 `shard.files` 投影，Repo 需要先有
+  任务级 `run.json.groups[]` 才能稳定归属。

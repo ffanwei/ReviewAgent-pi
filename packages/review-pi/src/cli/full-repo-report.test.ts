@@ -9,6 +9,7 @@ import type { FullRepoLifecycle } from "../mcp/full-repo-lifecycle.js";
 import type { MrReviewResultArgs } from "../mcp/task-tools.js";
 import { findingMergeKey } from "../run/findings-merge.js";
 import { reportFullRepoBatch } from "./full-repo-report.js";
+import { SubmitCollector } from "./submit-document.js";
 
 const dirs: string[] = [];
 
@@ -27,7 +28,7 @@ afterAll(() => {
   }
 });
 
-function finding(): Finding {
+function finding(overrides: Partial<Finding> = {}): Finding {
   return {
     id: "F001",
     severity: "P1",
@@ -44,6 +45,7 @@ function finding(): Finding {
       suggestion: "[重构思路] 判空。代码示例：```if (a == null) return;```",
       subcategory: "空指针安全",
     },
+    ...overrides,
   };
 }
 
@@ -80,6 +82,9 @@ test("按文件上报：有意见带 8 字段 tip，无意见文件补空包", a
       findings: [finding()],
     },
     lifecycle,
+    group: { slug: "g001-src" },
+    confidenceMin: 0.5,
+    severityMin: "P3",
     log: (line) => logs.push(line),
   });
 
@@ -117,6 +122,9 @@ test("ADR-0144：来源表命中的全仓规则意见带 ruleSkillName", async (
       ]),
     },
     lifecycle,
+    group: { slug: "g001-src" },
+    confidenceMin: 0.5,
+    severityMin: "P3",
     log: () => undefined,
   });
 
@@ -137,6 +145,9 @@ test("零意见组：每个文件各报一次空 tips（不合并成一条）", 
     repoPath,
     batch: { index: 1, key: "src", files, findings: [] },
     lifecycle,
+    group: { slug: "g001-src" },
+    confidenceMin: 0.5,
+    severityMin: "P3",
     log: () => undefined,
   });
 
@@ -162,6 +173,9 @@ test("上报失败只留痕：不抛错，失败文件不重复补空包", async
         findings: [finding()],
       },
       lifecycle,
+      group: { slug: "g001-src" },
+      confidenceMin: 0.5,
+      severityMin: "P3",
       log: (line) => logs.push(line),
     }),
   ).resolves.toBeUndefined();
@@ -186,9 +200,85 @@ test("非法 filePath 的 finding 跳过，不阻塞同批文件", async () => {
       findings: [{ ...finding(), file: "../escape.ts" }],
     },
     lifecycle,
+    group: { slug: "g001-src" },
+    confidenceMin: 0.5,
+    severityMin: "P3",
     log: (line) => logs.push(line),
   });
 
   expect(lifecycle.calls.map((call) => call.filePath)).toEqual(["src/a.ts"]);
   expect(logs.join("\n")).toContain("跳过文件组");
+});
+
+/** 与 MR 共用的过滤链：Repo 也按置信度 / 严重级裁剪上报集 */
+function submitCollector(): SubmitCollector {
+  return new SubmitCollector({
+    mode: "repo",
+    taskId: "repo-1",
+    transport: { kind: "mcp", enabled: true },
+    filters: { confidenceMin: 0.5, severityMin: "P3", genericReview: true },
+  });
+}
+
+test("Repo 补齐置信度 / 严重级过滤：被裁意见进 excluded，文件补空包", async () => {
+  const repoPath = tempRepo();
+  const lifecycle = fakeLifecycle();
+  const submit = submitCollector();
+
+  await reportFullRepoBatch({
+    taskId: "repo-1",
+    repoPath,
+    batch: {
+      index: 1,
+      key: "src",
+      files: ["src/a.ts"],
+      findings: [finding({ id: "F-low", confidence: 0.1 })],
+    },
+    lifecycle,
+    group: { slug: "g001-src" },
+    confidenceMin: 0.5,
+    severityMin: "P3",
+    submit,
+    log: () => undefined,
+  });
+
+  const doc = submit.build({ runId: "run-1", generatedAt: new Date() });
+  expect(doc.filters).toMatchObject({ confidenceMin: 0.5, severityMin: "P3" });
+  expect(doc.excluded).toEqual([
+    { findingId: "F-low", filePath: "src/a.ts", lineNum: 2, reason: "below-confidence" },
+  ]);
+  expect(lifecycle.calls).toEqual([
+    { filePath: "src/a.ts", reviewTips: [] },
+  ]);
+  expect(doc.files).toEqual([
+    { filePath: "src/a.ts", group: "g001-src", reviewTips: [], ok: true, reason: null },
+  ]);
+});
+
+test("Repo MCP 关闭：lifecycle=null 仍采集逐文件上报集（ok=false）", async () => {
+  const repoPath = tempRepo();
+  const submit = submitCollector();
+
+  await reportFullRepoBatch({
+    taskId: "repo-1",
+    repoPath,
+    batch: {
+      index: 1,
+      key: "src",
+      files: ["src/a.ts", "src/b.ts"],
+      findings: [finding()],
+    },
+    lifecycle: null,
+    group: { slug: "g001-src" },
+    confidenceMin: 0.5,
+    severityMin: "P3",
+    submit,
+    log: () => undefined,
+  });
+
+  const doc = submit.build({ runId: "run-1", generatedAt: new Date() });
+  expect(doc.files.map((file) => file.filePath)).toEqual(["src/a.ts", "src/b.ts"]);
+  expect(doc.files[0]?.reviewTips).toHaveLength(1);
+  expect(doc.files[0]).toMatchObject({ group: "g001-src", ok: false, reason: "mcp-disabled" });
+  expect(doc.summary).toEqual({ files: 2, tips: 1, filesFailed: 2 });
 });

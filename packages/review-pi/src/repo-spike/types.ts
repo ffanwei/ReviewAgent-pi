@@ -128,6 +128,8 @@ export interface RepoReviewedBatch {
   /** 该组实际送检的文件（仓库相对 POSIX 路径；不含组内跳过） */
   readonly files: readonly string[];
   readonly findings: readonly Finding[];
+  /** 本组检视的 runId（submit 的任务级 runId 取第一组；ADR-0152） */
+  readonly runId?: string;
   /** Skill 来源表（ADR-0133 / ADR-0144）：内容键 → 归属 */
   readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }

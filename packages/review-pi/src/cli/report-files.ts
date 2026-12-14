@@ -23,8 +23,21 @@ export async function reportFilesWithoutTips(input: {
   readonly exclude?: ReadonlySet<string>;
   /** 出参：本函数处理过（含跳过）的文件路径，供调用方后续兜底去重 */
   readonly attempted?: Set<string>;
+  /**
+   * 逐文件结果回调（ADR-0152）：submit 采集用。`ok` 与实际投递一致；
+   * MCP 关闭（未注入 `reportFileResult`）时恒 `false` / `mcp-disabled`。
+   */
+  readonly onFile?: (event: {
+    readonly filePath: string;
+    readonly ok: boolean;
+    readonly reason: string | null;
+  }) => void;
   readonly log: (line: string) => void;
-  readonly reportFileResult: (args: MrReviewResultArgs) => Promise<TaskCallResult>;
+  /**
+   * 实际投递口。缺席 = 只采集（MCP 关闭）：不调平台、不产 MCP 日志，
+   * `onFile` 收到 `ok=false, reason="mcp-disabled"`。
+   */
+  readonly reportFileResult?: (args: MrReviewResultArgs) => Promise<TaskCallResult>;
 }): Promise<number> {
   const tool = input.toolLabel ?? "mrReviewResult";
   const seen = new Set<string>();
@@ -44,7 +57,12 @@ export async function reportFilesWithoutTips(input: {
     // 因此必须先过排除判断再登记，否则刚加入的路径会把自己排除掉。
     seen.add(filePath);
     input.attempted?.add(filePath);
-    const result = await input.reportFileResult({
+    const report = input.reportFileResult;
+    if (report === undefined) {
+      input.onFile?.({ filePath, ok: false, reason: "mcp-disabled" });
+      continue;
+    }
+    const result = await report({
       taskId: input.taskId,
       filePath,
       reviewTips: [] as readonly AgentReviewTip[],
@@ -52,7 +70,9 @@ export async function reportFilesWithoutTips(input: {
     if (result.ok) {
       sent += 1;
       input.reportedFiles.push(filePath);
+      input.onFile?.({ filePath, ok: true, reason: null });
     } else {
+      input.onFile?.({ filePath, ok: false, reason: result.reason });
       input.log(
         `review-pi: MCP ${tool}${input.label} ${filePath} 失败（${result.reason}）\n`,
       );

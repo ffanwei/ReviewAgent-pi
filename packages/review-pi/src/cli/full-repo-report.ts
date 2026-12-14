@@ -1,10 +1,14 @@
 import type { FullRepoLifecycle } from "../mcp/full-repo-lifecycle.js";
 import { normalizeReportFilePath } from "../mcp/task-tools.js";
+import type { Finding } from "../contracts/finding.js";
 import type { RepoReviewedBatch } from "../repo-spike/types.js";
+import { isSeverityBelow } from "../shared/severity-filter.js";
+import { isConfidenceBelow } from "../shared/tips-filter.js";
 import { readCodeLines } from "./code-lines.js";
 import { describeReportFailure } from "./report-failure.js";
 import { reportFilesWithoutTips } from "./report-files.js";
 import { buildShardReport } from "./report-payload.js";
+import type { SubmitCollector } from "./submit-document.js";
 import { formatTipBlocksPair } from "./tip-format.js";
 
 /**
@@ -23,15 +27,62 @@ export async function reportFullRepoBatch(input: {
   readonly taskId: string;
   readonly repoPath: string;
   readonly batch: RepoReviewedBatch;
-  readonly lifecycle: FullRepoLifecycle;
+  /** `null` = MCP 关闭：仍走过滤 / 组装 / submit 采集，只是不投递 */
+  readonly lifecycle: FullRepoLifecycle | null;
+  /** 组来源（submit 的 `group` / `attempt`） */
+  readonly group: { readonly slug: string; readonly attempt?: number };
+  /** 置信度阈值（ADR-0052；与 MR 共用同一过滤链） */
+  readonly confidenceMin: number;
+  /** 严重级阈值（与 MR 共用同一过滤链） */
+  readonly severityMin: Finding["severity"];
+  /** 任务级 submit 采集器（ADR-0152） */
+  readonly submit?: SubmitCollector;
   readonly log: (line: string) => void;
 }): Promise<void> {
   const { batch, lifecycle, log } = input;
   const batchLabel = `（批次 ${String(batch.index)} ${batch.key}）`;
+  const source = {
+    group: input.group.slug,
+    ...(input.group.attempt !== undefined ? { attempt: input.group.attempt } : {}),
+  };
   try {
-    const codeByFinding = await readCodeLines(input.repoPath, batch.findings);
+    // 与 MR 同一条过滤链（ADR-0152 / D9）：置信度先判、严重级后判。
+    const keptFindings = batch.findings.filter((finding) => {
+      if (isConfidenceBelow(finding.confidence, input.confidenceMin)) {
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "below-confidence",
+        });
+        return false;
+      }
+      if (isSeverityBelow(finding.severity, input.severityMin)) {
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "below-severity",
+        });
+        return false;
+      }
+      return true;
+    });
+    const codeByFinding = await readCodeLines(input.repoPath, keptFindings);
+    // 源码行不可读 = 该条不会进入 MCP 报文；submit 差集要能解释。
+    for (const finding of keptFindings) {
+      const code = codeByFinding[finding.id];
+      if (code === undefined || code === "") {
+        input.submit?.recordExcluded({
+          findingId: finding.id,
+          filePath: finding.file,
+          lineNum: finding.line,
+          reason: "code-unreadable",
+        });
+      }
+    }
     const outcome = buildShardReport({
-      findings: batch.findings,
+      findings: keptFindings,
       codeByFinding,
       ...(batch.skillByMergeKey !== undefined
         ? { skillByMergeKey: batch.skillByMergeKey }
@@ -43,14 +94,16 @@ export async function reportFullRepoBatch(input: {
     let tips = 0;
 
     if (outcome.kind === "ok") {
-      for (const problem of outcome.skippedFiles) {
-        log(`review-pi: MCP fullRepoReportReviewResult${batchLabel} 跳过文件组（${problem}）\n`);
-      }
-      for (const problem of outcome.skippedTips) {
-        log(`review-pi: MCP fullRepoReportReviewResult${batchLabel} 跳过单条意见（${problem}）\n`);
-      }
-      for (const problem of outcome.degradedTips) {
-        log(`review-pi: MCP fullRepoReportReviewResult${batchLabel} 意见字段降级（${problem}）\n`);
+      if (lifecycle !== null) {
+        for (const problem of outcome.skippedFiles) {
+          log(`review-pi: MCP fullRepoReportReviewResult${batchLabel} 跳过文件组（${problem}）\n`);
+        }
+        for (const problem of outcome.skippedTips) {
+          log(`review-pi: MCP fullRepoReportReviewResult${batchLabel} 跳过单条意见（${problem}）\n`);
+        }
+        for (const problem of outcome.degradedTips) {
+          log(`review-pi: MCP fullRepoReportReviewResult${batchLabel} 意见字段降级（${problem}）\n`);
+        }
       }
       for (const file of outcome.files) {
         const normalized = normalizeReportFilePath(file.filePath);
@@ -62,9 +115,26 @@ export async function reportFullRepoBatch(input: {
           ...tip,
           ...formatTipBlocksPair(tip.review, tip.suggestion),
         }));
-        const result = await input.lifecycle.reportFile({
+        if (lifecycle === null) {
+          input.submit?.recordFile({
+            filePath: file.filePath,
+            ...source,
+            reviewTips: file.fileTips,
+            ok: false,
+            reason: "mcp-disabled",
+          });
+          continue;
+        }
+        const result = await lifecycle.reportFile({
           filePath: file.filePath,
           reviewTips,
+        });
+        input.submit?.recordFile({
+          filePath: file.filePath,
+          ...source,
+          reviewTips: file.fileTips,
+          ok: result.ok,
+          reason: result.ok ? null : result.reason,
         });
         if (!result.ok) {
           log(
@@ -86,9 +156,22 @@ export async function reportFullRepoBatch(input: {
       reportedFiles: [],
       exclude: attempted,
       attempted,
+      ...(lifecycle !== null
+        ? {
+            reportFileResult: (args) =>
+              lifecycle.reportFile({ filePath: args.filePath, reviewTips: args.reviewTips }),
+          }
+        : {}),
+      onFile: (event) => {
+        input.submit?.recordFile({
+          filePath: event.filePath,
+          ...source,
+          reviewTips: [],
+          ok: event.ok,
+          reason: event.reason,
+        });
+      },
       log,
-      reportFileResult: (args) =>
-        lifecycle.reportFile({ filePath: args.filePath, reviewTips: args.reviewTips }),
     });
 
     if (sent + emptySent > 0 || tips > 0) {

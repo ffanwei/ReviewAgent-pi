@@ -54,6 +54,12 @@ import { removeStaleReviewsZh } from "./reviews-zh.js";
 import type { ReviewTipsDocumentLike } from "./presentation-projection.js";
 import type { UsageScope } from "../observability/usage-ledger.js";
 import { assembleUnifiedTips, countTips, filterFindingsForTips } from "./unified-tips.js";
+import {
+  projectEvalDocument,
+  remapSubmitFindingIds,
+  writeOpinionFiles,
+  type SubmitCollector,
+} from "./submit-document.js";
 
 /**
  * CLI 交付 module（ADR-0081）：`runReview` 返回之后的唯一收尾链。
@@ -158,6 +164,11 @@ export interface DeliveryInput {
     /** 未覆盖原因（同上） */
     readonly uncoveredReasonByMergeKey: Map<string, string>;
   };
+  /**
+   * 任务级意见文件（ADR-0152）：提供时收尾写 `reviews_submit.json` /
+   * `reviews_eval.json`（+ 旧名别名），并以 eval 投影作为 tipsDoc。
+   */
+  readonly opinions?: { readonly collector: SubmitCollector };
   readonly timing: {
     /** run 开始时刻（收尾摘要的 durationMs 基准） */
     readonly startedAt: number;
@@ -204,6 +215,11 @@ export interface SkipDeliveryInput {
   readonly task?: DeliveryTaskPort;
   /** 已上报文件账本（补报会追加；跳过后进程结束，不再读取） */
   readonly reportedFiles: string[];
+  /**
+   * 跳过路径也写任务级意见文件（ADR-0152）：无上报 = `reviews_submit.files: []`、
+   * `reviews_eval.json: []`，让消费方不需要处理「文件时有时无」。
+   */
+  readonly opinions?: { readonly collector: SubmitCollector; readonly dir: string };
   readonly log: (line: string) => void;
 }
 
@@ -263,6 +279,16 @@ export async function deliverSkip(input: SkipDeliveryInput): Promise<SkipDeliver
       log(`review-pi: MCP saveReviewSummary 失败（${outcome.reason}）\n`);
     }
   }
+  // 跳过检视：仍落任务级意见文件（空集），无上报也写 `[]`（ADR-0152）。
+  if (input.opinions !== undefined) {
+    try {
+      const doc = input.opinions.collector.build({ runId: "", generatedAt: new Date() });
+      await writeOpinionFiles(input.opinions.dir, doc, projectEvalDocument(doc));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`review-pi: 意见文件落盘失败（${message}）\n`);
+    }
+  }
   return {
     stdoutDocument: renderJsonDocument({
       ok: true,
@@ -291,11 +317,37 @@ export async function deliverReviewRun(input: DeliveryInput): Promise<DeliveryOu
   timings.tipsMs += clock.now() - assemblyStartedAt;
   logFilterDrops(input, assembly);
 
+  // 任务级意见文件（ADR-0152）：eval 是 submit 的投影；有采集器时 tipsDoc
+  // 一律取投影（无上报 = `[]`），不再与 submit 各写一遍。
+  const submitDoc =
+    input.opinions !== undefined
+      ? remapSubmitFindingIds(
+          input.opinions.collector.build({
+            runId: input.run.runId,
+            generatedAt: new Date(clock.now()),
+          }),
+          input.run.record.baseline.findings,
+        )
+      : undefined;
+  const evalDoc = submitDoc !== undefined ? projectEvalDocument(submitDoc) : undefined;
+  const tipsDoc = evalDoc ?? assembly.tipsDoc;
+
   const persistStartedAt = clock.now();
-  const deferredFailure = await persistTips(input, assembly.tipsDoc);
+  let opinionsFailure: unknown;
+  if (submitDoc !== undefined && input.run.reviewsPath !== undefined) {
+    try {
+      await writeOpinionFiles(dirname(input.run.reviewsPath), submitDoc, evalDoc ?? []);
+    } catch (error) {
+      opinionsFailure = error;
+      const message = error instanceof Error ? error.message : String(error);
+      input.ports.log(`review-pi: 意见文件落盘失败（${message}）\n`);
+    }
+  }
+  const tipsFailure = await persistTips(input, tipsDoc);
+  const deferredFailure = opinionsFailure ?? tipsFailure;
   timings.tipsMs += clock.now() - persistStartedAt;
 
-  const summaryTiming = await publishSummary(input, assembly.tipsDoc);
+  const summaryTiming = await publishSummary(input, tipsDoc);
   timings.summaryMs = summaryTiming.summaryMs;
   timings.settleMs = summaryTiming.settleMs;
 
@@ -438,6 +490,9 @@ async function assembleTips(input: DeliveryInput): Promise<TipsAssembly> {
     minConfidence,
     minSeverity,
     uncoveredReasonByMergeKey: input.tips.uncoveredReasonByMergeKey,
+    ...(input.run.skillByMergeKey !== undefined
+      ? { skillByMergeKey: input.run.skillByMergeKey }
+      : {}),
   });
   for (const missed of unifiedTips.uncovered) {
     log(

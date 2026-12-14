@@ -718,6 +718,7 @@ export async function runRepoSpike(
             key: outcome.key,
             files: outcome.files,
             findings: outcome.presentationFindings ?? outcome.findings ?? [],
+            ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
             ...(outcome.skillByMergeKey !== undefined && outcome.skillByMergeKey.size > 0
               ? { skillByMergeKey: outcome.skillByMergeKey }
               : {}),

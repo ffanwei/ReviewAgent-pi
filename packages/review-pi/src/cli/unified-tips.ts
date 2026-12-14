@@ -1,16 +1,23 @@
 import type { Finding, FindingTips } from "../contracts/finding.js";
 import { isReviewCategory } from "../contracts/finding.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import { findingMergeKey } from "../run/findings-merge.js";
 import { extractRuleId } from "../finding/rule-id.js";
 import { isSeverityBelow, severityRankOf } from "../shared/severity-filter.js";
 import { isConfidenceBelow } from "../shared/tips-filter.js";
-import { formatTipBlocksPair } from "./tip-format.js";
 import type { ReviewTipsDocumentLike, ReviewTipLike } from "./presentation-projection.js";
-import { LEVEL_BY_SEVERITY, type SemanticTipEntry } from "./report-payload.js";
+import {
+  CONFIDENCE_HIGH_MIN,
+  CONFIDENCE_MEDIUM_MIN,
+  LEVEL_BY_SEVERITY,
+  TIP_SEVERITY_BY_CODE,
+  toReviewTip,
+  type SemanticTipEntry,
+} from "./tip-projection.js";
 
 /**
  * 统一 tips 组装（ADR-0045 统一 tips）：把各片统一生成调用登记的语义字段，
- * 按合并键 join 回 **merged findings**，组装成 `reviews_tips_zh.json` 的
+ * 按合并键 join 回 **merged findings**，组装成 `reviews_eval.json` 的
  * 12 键形态（10 键 + `id` + `level`，只增不删——用户约束）。
  *
  * 与 mrReviewResult **同一份生成、两个投影**：
@@ -31,18 +38,6 @@ import { LEVEL_BY_SEVERITY, type SemanticTipEntry } from "./report-payload.js";
  * - `severity` / `confidence` 沿用 ADR-0017 单源映射；`source` / `ruleId`
  *   来自片级登记（聚合重编号后无法重推）。
  */
-
-/** `severity` → tips 四档（ADR-0052：与平台 `level` 同值，P3 = Suggestion） */
-const TIP_SEVERITY_BY_CODE: Readonly<Record<Finding["severity"], string>> = {
-  P0: "Fatal",
-  P1: "Major",
-  P2: "Minor",
-  P3: "Suggestion",
-};
-
-/** confidence 分档阈值（ADR-0052：≥0.7 High、≥0.5 Medium、其余 Low；非有限数按 Low） */
-const CONFIDENCE_HIGH_MIN = 0.7;
-const CONFIDENCE_MEDIUM_MIN = 0.5;
 
 /** 置信度显示档 → 该档的置信度上界（过滤未 join 到 finding 的 tip 时用） */
 const CONFIDENCE_BUCKET_CEILING: Readonly<Record<string, number>> = {
@@ -81,6 +76,11 @@ export interface AssembleUnifiedTipsInput {
    * 缺席 = 只有覆盖面事实、没有原因（留痕回落「原因未知」）。
    */
   readonly uncoveredReasonByMergeKey?: ReadonlyMap<string, string>;
+  /**
+   * Skill 来源表（键 = 合并键）：命中时给 eval tips 带 `skillName` /
+   * `ruleSkillName`（ADR-0144 / ADR-0152）。
+   */
+  readonly skillByMergeKey?: ReadonlyMap<string, SkillAttribution>;
 }
 
 /** 未获统一生成覆盖的一条 finding（留痕文案 + 具体原因） */
@@ -353,7 +353,10 @@ export function assembleUnifiedTips(input: AssembleUnifiedTipsInput): UnifiedTip
       });
       continue;
     }
-    const tip = toUnifiedTip(finding, entry, input.codeByFinding[finding.id] ?? "");
+    const attribution = input.skillByMergeKey?.get(mergeKey);
+    const tip = toReviewTip(finding, entry, input.codeByFinding[finding.id] ?? "", {
+      ...(attribution !== undefined ? { attribution } : {}),
+    });
     const group = groups.get(finding.file);
     if (group === undefined) {
       groups.set(finding.file, [tip]);
@@ -368,39 +371,6 @@ export function assembleUnifiedTips(input: AssembleUnifiedTipsInput): UnifiedTip
   return { tips, uncovered, droppedByConfidence, droppedBySeverity };
 }
 
-/** merged finding + 语义登记 → 12 键 tip（确定性，无 I/O） */
-function toUnifiedTip(
-  finding: Finding,
-  entry: SemanticTipEntry,
-  code: string,
-): ReviewTipLike {
-  const formatted = formatTipBlocksPair(entry.review, entry.suggestion);
-  return {
-    id: finding.id,
-    code,
-    review: formatted.review,
-    suggestion: formatted.suggestion,
-    category: entry.category,
-    subcategory: entry.subcategory,
-    severity: TIP_SEVERITY_BY_CODE[finding.severity],
-    level: LEVEL_BY_SEVERITY[finding.severity],
-    ruleId: entry.ruleId,
-    lineNum: finding.line,
-    source: entry.source,
-    confidence: confidenceOf(finding.confidence),
-  };
-}
+/** merged finding + 语义登记 → 12 键 tip 由 `tip-projection.ts` 单点提供（ADR-0152） */
 
-/** confidence 0–1 → High/Medium/Low（ADR-0052 阈值；不编高置信） */
-function confidenceOf(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "Low";
-  }
-  if (value >= CONFIDENCE_HIGH_MIN) {
-    return "High";
-  }
-  if (value >= CONFIDENCE_MEDIUM_MIN) {
-    return "Medium";
-  }
-  return "Low";
-}
+/** confidence 0–1 → High/Medium/Low 由 `tip-projection.ts` 单点提供（ADR-0152） */

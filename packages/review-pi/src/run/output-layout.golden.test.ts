@@ -16,12 +16,10 @@ import { runReview } from "./review-run.js";
 /**
  * 输出布局 golden tree（ADR-0152）。
  *
- * Phase 0 只做两件事：
  * - 用当前实现锁定 MR 单遍 / 分片的事实布局（回归基线）；
  * - 用 `test.fails` 标出 Repo 目标布局，Phase 2 改为普通断言。
  *
- * Phase 1 新增的 reviews_submit / reviews_eval 目前用 `test.todo` 占位，
- * 实现后改为真实断言。
+ * Phase 1 的任务级意见文件由 CLI 交付层写，不在这棵内核树里（见下方注释）。
  */
 
 const dirs: string[] = [];
@@ -121,7 +119,8 @@ test("MR 单遍：任务级 runs/ + audit/ 当前布局", async () => {
   expect(sessions).toHaveLength(1);
   expect(existsSync(path.join(runsDir, "opencode", sessions[0] ?? ""))).toBe(true);
 
-  // Phase 1 目标（当前不产）：任务级三份意见文件。
+  // 内核不写任务级意见文件：`reviews_submit` / `reviews_eval` 由 CLI 交付层
+  // （`deliverReviewRun`）从上报集投影落盘（ADR-0152）。
   expect(existsSync(path.join(runsDir, "reviews_submit.json"))).toBe(false);
   expect(existsSync(path.join(runsDir, "reviews_eval.json"))).toBe(false);
 });
@@ -164,8 +163,11 @@ test("MR 分片：runs/shards/attempt-<ts>/sNN + audit 镜像（当前布局）"
   }
 });
 
-test.todo("Phase 1：任务级 reviews_submit.json / reviews_eval.json（PR 单遍 / 分片）");
-test.todo("Phase 1：任务级 reviews_submit.json / reviews_eval.json（Repo）");
+// Phase 1 的任务级意见文件由 CLI 交付 / 上报层写（`deliverReviewRun`、
+// `reportShardFindings`、`reportFullRepoBatch`），内核 golden 树不含它们；
+// 形状 / MCP 关闭仍产出 / 落盘分别由 `cli/submit-document.test.ts`、
+// `cli/shard-report.test.ts`、`cli/full-repo-report.test.ts`、
+// `cli/delivery.test.ts` 覆盖。
 
 /** 临时仓库：两个可检视文件，`groupBy: none` + 1 文件/组 → 2 组 */
 function repoFixture(): string {

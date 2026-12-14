@@ -21,6 +21,12 @@ export interface ReviewTipLike {
   readonly lineNum: number;
   readonly source: string;
   readonly confidence: string;
+  /** 流程 Skill 发现者（ADR-0144；规则 Skill 发现时 = 本次第一个流程 Skill） */
+  readonly skillName?: string;
+  /** 规则 Skill 发现者（ADR-0144）；流程 / 主会话发现时缺席 */
+  readonly ruleSkillName?: string;
+  /** 内容键 `(file,line,title)`：submit 便于与 `reviews_all` join；eval 不带 */
+  readonly mergeKey?: string;
 }
 
 /** 一个文件下的意见分组（空组不落盘——ADR-0017：只含有意见的文件） */

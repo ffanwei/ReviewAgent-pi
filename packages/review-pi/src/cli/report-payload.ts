@@ -7,10 +7,18 @@ import {
   agentReviewTipFromUnknown,
   normalizeReportFilePath,
   type AgentReviewCategory,
-  type AgentReviewLevel,
   type AgentReviewTip,
   type MrFileReport,
 } from "../mcp/task-tools.js";
+import type { ReviewTipLike } from "./presentation-projection.js";
+import {
+  LEVEL_BY_SEVERITY,
+  toReviewTip,
+  type SemanticTipEntry,
+} from "./tip-projection.js";
+
+export { LEVEL_BY_SEVERITY } from "./tip-projection.js";
+export type { SemanticTipEntry } from "./tip-projection.js";
 
 /**
  * 片级报文组装（ADR-0090：候选阶段直接产出 tips，本模块退化为纯投影）。
@@ -36,13 +44,9 @@ import {
  * `severity` → 工具 `level`（Q18：按工具契约用满四档——P3 是建议级）。
  * ADR-0052 起，本地 tips 的 `severity` 也用同一套四档映射（P3→Suggestion），
  * 统一 tips 的 `severity` 与 `level` **同值**。
+ *
+ * 定义已抽到 `tip-projection.ts`（ADR-0152），此处 re-export 保持既有导入面。
  */
-export const LEVEL_BY_SEVERITY: Readonly<Record<Finding["severity"], AgentReviewLevel>> = {
-  P0: "Fatal",
-  P1: "Major",
-  P2: "Minor",
-  P3: "Suggestion",
-};
 
 /** 规则 / 流程会话候选 id 前缀（单源在 `knowledge/skill-pass-brief.ts` 的模板） */
 const RULE_REVIEWER_ID_PREFIX = "RULE-CHECK@";
@@ -68,6 +72,11 @@ export interface ShardReportInput {
  */
 export interface ShardFileReport extends MrFileReport {
   readonly findings: readonly Finding[];
+  /**
+   * 12 键投影（`reviews_submit` / `reviews_eval` 的同一份 tip）：与 `reviewTips`
+   * 同序同长，后者是 MCP 报文的 8 字段子集（ADR-0152）。
+   */
+  readonly fileTips: readonly ReviewTipLike[];
 }
 
 export type ShardReportOutcome =
@@ -95,21 +104,8 @@ export type ShardReportOutcome =
 /**
  * 语义字段全集（mrReviewResult 与 tips 共用；ADR-0090 起直接来自 `Finding.tips`）：
  * `source` / `ruleId` 聚合重编号后无法从 merged finding 重推导，仍在此登记。
+ * 定义在 `tip-projection.ts`（ADR-0152），此处 re-export 保持既有导入面。
  */
-export interface SemanticTipEntry {
-  readonly review: string;
-  readonly suggestion: string;
-  readonly category: string;
-  readonly subcategory: string;
-  /**
-   * 判据来源：规则会话（rule-reviewer）、流程 Skill（flow-reviewer）还是
-   * 主会话（common-reviewer）。MCP 另用 `skillName` / `ruleSkillName` 表达
-   * 具体来源（ADR-0144）。
-   */
-  readonly source: "rule-reviewer" | "flow-reviewer" | "common-reviewer";
-  /** 规则会话产出且命中 `规则ID：<数字>` 标记才带数字，否则空串（B-03） */
-  readonly ruleId: string;
-}
 
 /**
  * 纯确定性组装：findings 的 `tips` 块 → 按文件分组的报文。
@@ -121,7 +117,10 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
   const degradedTips: string[] = [];
   const skippedFiles: string[] = [];
   const reportedBadPaths = new Set<string>();
-  const groups = new Map<string, { tips: AgentReviewTip[]; findings: Finding[] }>();
+  const groups = new Map<
+    string,
+    { tips: AgentReviewTip[]; fileTips: ReviewTipLike[]; findings: Finding[] }
+  >();
   const semanticByKey = new Map<string, SemanticTipEntry>();
   const uncoveredByKey = new Map<string, string>();
 
@@ -154,14 +153,15 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
             ? "rule-reviewer"
             : "common-reviewer";
     const isRuleSession = source === "rule-reviewer";
-    semanticByKey.set(findingMergeKey(finding), {
+    const entry: SemanticTipEntry = {
       review,
       suggestion,
       category,
       subcategory,
       source,
       ruleId: isRuleSession ? (extractRuleId(finding.rule) ?? "") : "",
-    });
+    };
+    semanticByKey.set(findingMergeKey(finding), entry);
 
     // ---- mrReviewResult 报文的附加结构要求（不影响 tips 登记） ----
     const filePath = normalizeReportFilePath(finding.file);
@@ -199,11 +199,16 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
     // 终检（防实现 bug）：按构造应恒过；不过 = bug，跳过并原样留痕
     const gate = agentReviewTipFromUnknown(composed);
     if (gate.tip !== undefined) {
+      const fileTip = toReviewTip(finding, entry, code, {
+        ...(attribution !== undefined ? { attribution } : {}),
+        includeMergeKey: true,
+      });
       const group = groups.get(filePath);
       if (group === undefined) {
-        groups.set(filePath, { tips: [gate.tip], findings: [finding] });
+        groups.set(filePath, { tips: [gate.tip], fileTips: [fileTip], findings: [finding] });
       } else {
         group.tips.push(gate.tip);
+        group.fileTips.push(fileTip);
         group.findings.push(finding);
       }
     } else {
@@ -217,6 +222,7 @@ export function buildShardReport(input: ShardReportInput): ShardReportOutcome {
       filePath,
       reviewTips: group.tips,
       findings: group.findings,
+      fileTips: group.fileTips,
     })),
     skippedTips,
     degradedTips,

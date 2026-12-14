@@ -22,6 +22,12 @@ import {
 } from "./delivery.js";
 import type { ProgressSummary } from "./progress-render.js";
 import type { SemanticTipEntry } from "./report-payload.js";
+import {
+  REVIEWS_EVAL_FILENAME,
+  REVIEWS_SUBMIT_FILENAME,
+  SubmitCollector,
+} from "./submit-document.js";
+import { REVIEWS_TIPS_ZH_FILENAME } from "./reviews-tips-zh.js";
 import { DIFF_TOO_LARGE_SUMMARY_MARKDOWN } from "./review-summary.js";
 
 // 交付 module（ADR-0081 / 0086）：fake task/events + 临时目录锁顺序、失败语义与产物。
@@ -161,6 +167,7 @@ async function makeInput(options: {
   readonly reviewsPath?: string;
   readonly cwd?: string;
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
+  readonly opinions?: { readonly collector: SubmitCollector };
 } = {}): Promise<{
   readonly input: DeliveryInput;
   readonly dir: string;
@@ -206,6 +213,7 @@ async function makeInput(options: {
       semanticByMergeKey: new Map(options.semantic ?? []),
       uncoveredReasonByMergeKey: new Map(),
     },
+    ...(options.opinions !== undefined ? { opinions: options.opinions } : {}),
     timing: { startedAt: 0 },
     ports: {
       oneShot: options.oneShot ?? {
@@ -575,4 +583,61 @@ test("deliverSkip：无可检视文件用四节结构，不谎报未发现缺陷
   expect(markdown).not.toContain("未发现缺陷");
   expect(markdown).toContain("—（未检视任何文件，不作星级评价）");
   expect(markdown).not.toContain("### 高优先级意见速览");
+});
+
+test("意见文件（ADR-0152）：submit / eval / 旧名别名落盘，cwd 副本 = eval", async () => {
+  const collector = new SubmitCollector({
+    mode: "mr",
+    taskId: "task-1",
+    transport: { kind: "mcp", enabled: true },
+    filters: { confidenceMin: 0.5, severityMin: "P3", genericReview: true },
+  });
+  collector.recordFile({
+    filePath: "src/a.ts",
+    shard: 1,
+    reviewTips: [
+      {
+        id: "F001",
+        code: "handle(input);",
+        review: "review",
+        suggestion: "suggestion",
+        category: "安全",
+        subcategory: "输入校验",
+        severity: "Major",
+        level: "Major",
+        ruleId: "",
+        lineNum: 1,
+        source: "common-reviewer",
+        confidence: "High",
+        mergeKey: "src/a.ts\u00001\u0000未校验的输入",
+      },
+    ],
+    ok: true,
+    reason: null,
+  });
+  const item = finding();
+  const { input, dir } = await makeInput({
+    findings: [item],
+    submitted: new Set([findingMergeKey(item)]),
+    semantic: new Map([[findingMergeKey(item), SEMANTIC]]),
+    opinions: { collector },
+  });
+
+  const outcome = await deliverReviewRun(input);
+
+  expect(outcome.deferredFailure).toBeUndefined();
+  const submit = JSON.parse(
+    await readFile(join(dir, REVIEWS_SUBMIT_FILENAME), "utf8"),
+  ) as { files: { filePath: string; shard: number; ok: boolean }[]; summary: unknown };
+  expect(submit.files).toMatchObject([{ filePath: "src/a.ts", shard: 1, ok: true }]);
+  expect(submit.summary).toEqual({ files: 1, tips: 1, filesFailed: 0 });
+
+  const evalText = await readFile(join(dir, REVIEWS_EVAL_FILENAME), "utf8");
+  const evalDoc = JSON.parse(evalText) as { filePath: string; reviewTips: unknown[] }[];
+  expect(evalDoc).toHaveLength(1);
+  expect(evalDoc[0]?.filePath).toBe("src/a.ts");
+  expect(evalDoc[0]?.reviewTips[0]).not.toHaveProperty("mergeKey");
+
+  expect(await readFile(join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8")).toBe(evalText);
+  expect(await readFile(join(dir, "review-result.json"), "utf8")).toBe(evalText);
 });

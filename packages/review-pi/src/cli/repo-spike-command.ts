@@ -23,6 +23,7 @@ import {
   type InvalidationSummary,
 } from "../repo-spike/history-invalidation.js";
 import type { RepoReviewedBatch } from "../repo-spike/types.js";
+import { groupSlug } from "../repo-spike/output.js";
 import type { ResolvedConfig } from "../shared/config.js";
 import { modelIdForGateway } from "../shared/config-schema.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
@@ -33,6 +34,12 @@ import { reportFullRepoBatch } from "./full-repo-report.js";
 import { McpCallLog, writeMcpCallLog } from "./mcp-call-log.js";
 import { describeReportFailure } from "./report-failure.js";
 import { resolveRepoScanSettings } from "./repo-scan-settings.js";
+import {
+  SubmitCollector,
+  projectEvalDocument,
+  remapSubmitFindingIds,
+  writeOpinionFiles,
+} from "./submit-document.js";
 
 /**
  * `repo-spike` 命令执行缝。
@@ -162,8 +169,20 @@ export async function runRepoSpikeCommand(
   }
 
   const taskToolsOn = reporter !== null && taskToolsConfigured;
+  // 任务级 submit 采集（ADR-0152）：与 MCP 开关独立——关闭时仍记「本应上报」
+  // 的集合（transport: none），让测评视图稳定存在。
+  const submitCollector = new SubmitCollector({
+    mode: "repo",
+    taskId: repoTaskId,
+    transport: taskToolsOn ? { kind: "mcp", enabled: true } : { kind: "none" },
+    filters: {
+      confidenceMin: config.limits.confidence.min,
+      severityMin: config.limits.severity.min,
+      genericReview: true,
+    },
+  });
+  let repoRunId: string | undefined;
   let lifecycle: FullRepoLifecycle | undefined;
-  let onGroupReviewed: ((batch: RepoReviewedBatch) => Promise<void>) | undefined;
   /** 按批次串行上报 currentTips（组可能并发完成；MCP 调用保持单链） */
   let batchReportChain: Promise<void> = Promise.resolve();
   // 历史意见失效检查（R-21）：只在 MCP task 上报可用时启用——判定结果的唯一
@@ -179,7 +198,6 @@ export async function runRepoSpikeCommand(
       sleep: (ms) => delay(ms),
       log,
     });
-    const repoLifecycle = lifecycle;
     invalidation = await prepareHistoryInvalidation({
       config,
       repoPath: common.repoPath,
@@ -189,44 +207,6 @@ export async function runRepoSpikeCommand(
       apiKey: endpoint.apiKey,
       log,
     });
-    const runner = invalidation;
-    onGroupReviewed = async (batch) => {
-      // 先上报（平台可见优先），再随组入队判定：矩阵同步定案、LLM 候选进
-      // 队列异步跑（不阻塞该 worker 取下一组）。
-      await reportFullRepoBatch({
-        taskId: repoTaskId,
-        repoPath: common.repoPath,
-        batch,
-        lifecycle: repoLifecycle,
-        log,
-      });
-      if (runner !== undefined) {
-        const handle = runner.enqueueBatch(batch);
-        // 本批裁决跑完后上报本批新增失效；串行链保证 MCP currentTips 不并发。
-        batchReportChain = batchReportChain
-          .then(async () => {
-            const tips = await handle.done;
-            if (tips.length === 0) {
-              return;
-            }
-            const reported = await repoLifecycle.reportCurrentTips({
-              invalidatedTips: tips,
-            });
-            if (reported.ok) {
-              handle.markReported(tips);
-            } else {
-              log(
-                `review-pi: MCP fullRepoFilerCurrentTips（批次 ${String(batch.index)}）失败` +
-                  `（${reported.reason}），收尾补发\n`,
-              );
-            }
-          })
-          .catch((error: unknown) => {
-            const message = error instanceof Error ? error.message : String(error);
-            log(`review-pi: 历史意见批次上报异常（${message}），收尾补发\n`);
-          });
-      }
-    };
     const started = await lifecycle.start();
     if (!started.ok) {
       log(`review-pi: MCP fullRepoStartTask 失败（${started.reason}），继续检视`);
@@ -234,6 +214,50 @@ export async function runRepoSpikeCommand(
   } else {
     await noteSkippedInvalidation(common.repoPath, log);
   }
+  const repoLifecycle = lifecycle;
+  const runner = invalidation;
+  const onGroupReviewed = async (batch: RepoReviewedBatch): Promise<void> => {
+    repoRunId ??= batch.runId;
+    // 先上报（平台可见优先），再随组入队判定：矩阵同步定案、LLM 候选进
+    // 队列异步跑（不阻塞该 worker 取下一组）。
+    await reportFullRepoBatch({
+      taskId: repoTaskId,
+      repoPath: common.repoPath,
+      batch,
+      lifecycle: repoLifecycle ?? null,
+      group: { slug: groupSlug(batch.index, batch.key) },
+      confidenceMin: config.limits.confidence.min,
+      severityMin: config.limits.severity.min,
+      submit: submitCollector,
+      log,
+    });
+    if (runner !== undefined && repoLifecycle !== undefined) {
+      const handle = runner.enqueueBatch(batch);
+      // 本批裁决跑完后上报本批新增失效；串行链保证 MCP currentTips 不并发。
+      batchReportChain = batchReportChain
+        .then(async () => {
+          const tips = await handle.done;
+          if (tips.length === 0) {
+            return;
+          }
+          const reported = await repoLifecycle.reportCurrentTips({
+            invalidatedTips: tips,
+          });
+          if (reported.ok) {
+            handle.markReported(tips);
+          } else {
+            log(
+              `review-pi: MCP fullRepoFilerCurrentTips（批次 ${String(batch.index)}）失败` +
+                `（${reported.reason}），收尾补发\n`,
+            );
+          }
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          log(`review-pi: 历史意见批次上报异常（${message}），收尾补发\n`);
+        });
+    }
+  };
 
   let invalidatedTips: readonly InvalidatedTip[] = [];
   try {
@@ -249,8 +273,29 @@ export async function runRepoSpikeCommand(
       repoScanTimeouts: settings.timeouts,
       repoScanRetry: settings.retry,
       repoScanRetrievalMaxReadChars: settings.retrievalMaxReadChars,
-      ...(onGroupReviewed !== undefined ? { onGroupReviewed } : {}),
+      onGroupReviewed,
     });
+    // 任务级意见文件（ADR-0152）：submit + eval（+ 旧名别名）。写失败只留一行，
+    // 不改变组结果与退出码。
+    try {
+      const result = await readRepoReviewResult(outDir);
+      const submitDoc = remapSubmitFindingIds(
+        submitCollector.build({
+          runId: repoRunId ?? "",
+          generatedAt: new Date(),
+        }),
+        result.findings,
+      );
+      await writeOpinionFiles(
+        runDirPath(outDir),
+        submitDoc,
+        projectEvalDocument(submitDoc),
+      );
+    } catch (error) {
+      log(
+        `review-pi: 意见文件写入失败（${describeReportFailure(error)}），不影响检视结果`,
+      );
+    }
     if (invalidation !== undefined) {
       // 先让每批的 currentTips 落定，再收尾汇总：已上报的批次不再补发，
       // 失败批次与 end-sweep（文件已删除 / 续跑补判）由收尾统一兜底。

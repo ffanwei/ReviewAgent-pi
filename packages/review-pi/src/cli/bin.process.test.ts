@@ -1426,7 +1426,7 @@ function writeMr(diff: string): string {
 }
 
 test(
-  "中文产物：业务关闭也产 tips（ADR-0065 统一生成兜底）→ 12 键落盘 + stdout 恒英文 + 无引擎/无翻译",
+  "中文产物：业务关闭也产任务级意见文件（ADR-0152）→ 不可读代码不进提交集，eval 为 []",
   async () => {
     const stub = await startLoopbackStub(oneFindingCorpus());
     try {
@@ -1456,26 +1456,31 @@ test(
       // 六回合检视（ADR-0090：tips 随候选产出，业务关闭零额外调用）
       expect(stub.requests()).toHaveLength(6);
       expect(countOneShotGatewayCalls(stub)).toBe(0);
-      // 分组意见（ADR-0017 / ADR-0065）：12 键统一形态，业务关闭也照产
+      // 任务级意见文件（ADR-0152 A 口径）：本 fixture 的 sample.txt 不在仓快照，
+      // 源码行不可读 ⇒ 该条不进入提交集；eval 稳定为 []。
       const tipsPath = path.join(runsDir, "reviews_tips_zh.json");
       expect(existsSync(tipsPath)).toBe(true);
       const tips = JSON.parse(readFileSync(tipsPath, "utf8")) as unknown[];
-      expect(Array.isArray(tips)).toBe(true);
-      const firstTip = (tips as { reviewTips: Record<string, unknown>[] }[])[0]?.reviewTips[0];
-      expect(firstTip).toMatchObject({
-        id: "F100",
-        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
-        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
-        category: "可靠性",
-        subcategory: "哨兵",
-        severity: "Minor",
-        level: "Minor",
-        ruleId: "",
-        lineNum: 1,
-        source: "common-reviewer",
-        confidence: "Medium",
+      expect(tips).toEqual([]);
+      const evalDoc = JSON.parse(
+        readFileSync(path.join(runsDir, "reviews_eval.json"), "utf8"),
+      ) as unknown[];
+      expect(evalDoc).toEqual([]);
+      const submit = JSON.parse(
+        readFileSync(path.join(runsDir, "reviews_submit.json"), "utf8"),
+      ) as {
+        files: { filePath: string; reviewTips: unknown[]; ok: boolean; reason: string | null }[];
+        excluded: { findingId: string; reason: string }[];
+      };
+      expect(submit.files).toHaveLength(1);
+      expect(submit.files[0]).toMatchObject({
+        reviewTips: [],
+        ok: false,
+        reason: "mcp-disabled",
       });
-      expect(typeof firstTip?.["code"]).toBe("string");
+      expect(submit.excluded).toMatchObject([
+        { findingId: "F100", reason: "code-unreadable" },
+      ]);
       // 执行目录副本（ADR-0017 决策 14 / ADR-0027）：cwd 只放 review-result.json，
       // 内容与 runs/ 那份逐字节相同
       const cwdTipsPath = path.join(run.cwd, "reviews_tips_zh.json");
@@ -3191,8 +3196,11 @@ test(
       expect(run.stderr).toContain("跳过检视");
       expect(stub.requests()).toHaveLength(0);
 
-      // 跳过路径不写 run 产物
-      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(false);
+      // 跳过路径也写任务级意见文件（ADR-0152）：submit 空集、eval 稳定为 []。
+      expect(
+        JSON.parse(readFileSync(path.join(cliRunsDir(outDir), "reviews_eval.json"), "utf8")),
+      ).toEqual([]);
+      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_submit.json"))).toBe(true);
       const outcome = JSON.parse(run.stdout) as { skipped?: string; findings: unknown[] };
       expect(outcome.skipped).toBe("no-reviewable-files");
       expect(outcome.findings).toEqual([]);
@@ -4448,7 +4456,11 @@ test(
       expect(outcome.findings).toEqual([]);
       // 跳过路径不调模型、不写 run 产物
       expect(stub.requests()).toHaveLength(0);
-      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(false);
+      // 跳过路径也写任务级意见文件（ADR-0152）：submit 空集、eval 稳定为 []。
+      expect(
+        JSON.parse(readFileSync(path.join(cliRunsDir(outDir), "reviews_eval.json"), "utf8")),
+      ).toEqual([]);
+      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_submit.json"))).toBe(true);
       expect(run.stderr).toContain("跳过检视");
     } finally {
       await stub.close();
@@ -4781,6 +4793,34 @@ test(
       });
       expect(mcpLog.calls.every((call) => call.ok)).toBe(true);
       expect(mcpLog.calls[0]?.output.response).toBeTypeOf("string");
+      // ADR-0152：任务级 submit / eval 与 MCP 上报集同源。
+      const submitDoc = JSON.parse(
+        readFileSync(path.join(outDir, "runs", "reviews_submit.json"), "utf8"),
+      ) as {
+        files: {
+          filePath: string;
+          group?: string;
+          reviewTips: { id?: string; mergeKey?: string }[];
+          ok: boolean;
+        }[];
+      };
+      expect(submitDoc.files).toHaveLength(1);
+      expect(submitDoc.files[0]).toMatchObject({
+        filePath: "service/cmd/main.go",
+        ok: true,
+      });
+      expect(submitDoc.files[0]?.group).toMatch(/^g\d{3}-/);
+      expect(submitDoc.files[0]?.reviewTips[0]?.id).toBeTruthy();
+      expect(submitDoc.files[0]?.reviewTips[0]?.mergeKey).toBeTruthy();
+      const evalDoc = JSON.parse(
+        readFileSync(path.join(outDir, "runs", "reviews_eval.json"), "utf8"),
+      ) as { filePath: string; reviewTips: { id?: string; mergeKey?: string }[] }[];
+      expect(evalDoc).toHaveLength(1);
+      expect(evalDoc[0]?.filePath).toBe("service/cmd/main.go");
+      expect(evalDoc[0]?.reviewTips[0]?.id).toBe(
+        submitDoc.files[0]?.reviewTips[0]?.id,
+      );
+      expect(evalDoc[0]?.reviewTips[0]).not.toHaveProperty("mergeKey");
       // 不误用 PR 的四个 tool
       expect(
         calls.filter((call) =>

@@ -104,7 +104,9 @@ import { runVersionCommand } from "./version-command.js";
 import { McpCallLog } from "./mcp-call-log.js";
 import { openRunLog, type RunLog } from "./run-log.js";
 import type { SemanticTipEntry } from "./report-payload.js";
-import { reportShardFindings } from "./shard-report.js";import { buildReviewSummary } from "./review-summary.js";
+import { reportShardFindings } from "./shard-report.js";
+import { SubmitCollector } from "./submit-document.js";
+import { buildReviewSummary } from "./review-summary.js";
 import {
   deliverReviewRun,
   deliverSkip,
@@ -352,37 +354,53 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
   // 未覆盖原因（ADR-0045 诊断增强）：键 = 合并键；只用于 stderr 逐条留痕，
   // 不改变 tips 形态与退出码。片级 / 逐条失败在 `reportShardFindings` 写入。
   const uncoveredReasonByMergeKey = new Map<string, string>();
-  const onShardFindings =
-    taskToolsOn && activeReporter !== null
-      ? async (
-          label: { readonly index: number; readonly total: number },
-          findings: readonly Finding[],
-          files: readonly string[],
-          skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
-        ) => {
-          // 报文生成 + 逐文件上报都在这个回调里；单独计时，便于和审计拆账。
-          const startedAt = Date.now();
-          try {
-            await reportShardFindings({
-              label,
-              findings,
-              files,
-              skillByMergeKey,
-              taskId: args.taskId,
-              repoPath,
-              reporter: activeReporter,
-              reportedFiles,
-              submittedFindingKeys,
-              semanticByMergeKey,
-              uncoveredReasonByMergeKey,
-              confidenceMin: config.limits.confidence.min,
-              severityMin: config.limits.severity.min,
-            });
-          } finally {
-            stageClock.reportMs += Date.now() - startedAt;
-          }
-        }
-      : undefined;
+  // 业务 task reporter（`mcp.report.task=false` 时即使事件通道已连也不调业务 tool）。
+  const taskReporter = taskToolsOn ? activeReporter : null;
+  // 任务级 submit 采集（ADR-0152）：与 MCP 开关独立。MCP 关闭时仍走过滤 /
+  // 组装，只把逐文件结果记成 `ok=false` / `reason=mcp-disabled`。
+  const submitCollector = new SubmitCollector({
+    mode: "mr",
+    taskId: args.taskId,
+    transport:
+      taskReporter !== null
+        ? { kind: "mcp", enabled: true }
+        : { kind: "none" },
+    filters: {
+      confidenceMin: config.limits.confidence.min,
+      severityMin: config.limits.severity.min,
+      genericReview: true,
+    },
+  });
+  const onShardFindings = async (
+    label: { readonly index: number; readonly total: number },
+    findings: readonly Finding[],
+    files: readonly string[],
+    skillByMergeKey: ReadonlyMap<string, SkillAttribution>,
+  ) => {
+    // 报文生成 + 逐文件上报都在这个回调里；单独计时，便于和审计拆账。
+    const startedAt = Date.now();
+    try {
+      await reportShardFindings({
+        label,
+        findings,
+        files,
+        skillByMergeKey,
+        taskId: args.taskId,
+        repoPath,
+        reporter: taskReporter,
+        shard: label.index,
+        submit: submitCollector,
+        reportedFiles,
+        submittedFindingKeys,
+        semanticByMergeKey,
+        uncoveredReasonByMergeKey,
+        confidenceMin: config.limits.confidence.min,
+        severityMin: config.limits.severity.min,
+      });
+    } finally {
+      stageClock.reportMs += Date.now() - startedAt;
+    }
+  };
 
   // runReview 成功后回填，供 finally 收尾把生命周期步骤写进会话（ADR-0073）
   let lifecycleRun:
@@ -558,6 +576,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
           : {}),
         ...(taskLifecycle !== undefined ? { task: taskLifecycle } : {}),
         reportedFiles,
+        opinions: { collector: submitCollector, dir: runDirPath(runsRoot) },
         log: (line) => process.stderr.write(line),
       });
       await writeStdout(delivered.stdoutDocument);
@@ -617,6 +636,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         flushTimeoutMs: reportConfig?.flushTimeoutMs ?? 0,
       },
       tips: { semanticByMergeKey, uncoveredReasonByMergeKey },
+      opinions: { collector: submitCollector },
       timing: { startedAt },
       ports: {
         oneShot: deliveryOneShot,

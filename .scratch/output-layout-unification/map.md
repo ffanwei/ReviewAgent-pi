@@ -27,7 +27,7 @@
 
 | ID | 任务 | 优先级 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|
-| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0 完成：ADR-0152 + golden tree `src/run/output-layout.golden.test.ts` | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
+| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径） | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
 
 ## 关键结论（2026-12-14）
 
@@ -52,3 +52,4 @@
 - 2026-12-14：测评文件改名为 **`reviews_eval.json`**（测评输入视图，格式不变：顶层数组 + 12 键 tip）；PR / Repo 都产在 `<task>/runs/`，旧名 `reviews_tips_zh.json` 双写一个 minor 后删除。
 - 2026-12-14：D10 定案——`run.json.baseline.findings` 与审计 `findings` **暂时保留全量**；意见真源仍是 `reviews_all` / `reviews_submit`，审计瘦身留后续。
 - 2026-12-14：可选 skill 归属——`reviews_submit` / `reviews_eval` 的 tip 增加可选 `skillName` / `ruleSkillName`（与 ADR-0144/0145 一致）；`mergeKey` 只进 submit；严格 schema 的测评端只取 12 键。
+- 2026-12-14：Phase 1 实施口径——新增 `cli/tip-projection.ts` 作为 12 键唯一投影（`report-payload` / `unified-tips` / 新 `submit-document` 共用）；`SubmitCollector` 在 MR `reportShardFindings` / Repo `reportFullRepoBatch` 的同一上报循环采集，MCP 关闭时仍记录（`transport: none`，`ok=false`）；eval = submit 投影；片 / 组内 id 在任务级用 `mergeKey` 重映射为合并 id；跳过检视也写空 submit / `[]` eval。Repo 组内 `reviews_all.json` 暂留到 Phase 2/3 任务级收敛。
