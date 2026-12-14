@@ -840,3 +840,21 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 
 修复后重跑两类任务：MR submit 文件组不再带 `shard`；Repo submit 文件组带
 `group` + `attempt: 1`。
+
+## 2026-12-14 · 真实分片 MR 验收
+
+配置 `limits.split = { enabled: true, maxShardChars: 10000, maxShards: 4,
+concurrency: 1 }`，用 `sample` + `golden/two-file-shard.diff` 实跑：
+
+- 实跑切成 2 片（Alpha / Beta），18 次模型调用，findings 为空（该 diff 无缺陷）。
+- `run.json.layoutVersion = 2`；`shards[].transcriptFile` / `auditFile` 形如
+  `shards/sNN/run-<entryTs>/...`，两片共享同一个 `run-<entryTs>`。
+- 片目录只有转录 / opencode / timeline / log，无 `reviews_all` /
+  `reviews_submit` / `reviews_eval` 副本。
+- 任务级 `reviews_submit.json` 文件组带 `shard: 1` / `shard: 2`，无
+  `group` / `attempt`。
+- `review-stats.runs[]` 两条 `kind=shard`：`attempt=run-<entryTs>`、
+  `runDir=runs/shards/sNN/run-<entryTs>`、`recordPath=runs/run.json`、
+  `auditPath=audit/shards/...`，三条路径均可解析。
+- 任务级 `audit/<runId>.json` + `audit/shards/sNN/run-<entryTs>/<runId>.json`
+  均存在；cwd `review-result.json` 与空 `reviews_eval.json` 逐字节相同。
