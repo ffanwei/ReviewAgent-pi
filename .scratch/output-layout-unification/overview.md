@@ -177,7 +177,7 @@ MR 与 Repo 必须共用；当前 Repo 缺置信度 / 严重级过滤，需要�
 
 | Phase | 内容 |
 |---|---|
-| 0 | 新增 ADR（建议 0150）+ golden tree 测试骨架 |
+| 0 | ADR-0152 + golden tree 测试骨架（已完成） |
 | 1 | 共享意见管线：统一过滤、submit 落盘、eval 投影、tips 别名；Repo 补置信度 / 严重级 |
 | 2 | 显式单元布局：PR `shards/sNN/run-<ts>`；Repo `groups/<slug>/attempt-NN`；审计镜像 |
 | 3 | 任务级记录：Repo `run.json.groups[]`、聚合审计、`export`、`opencode-trace` |

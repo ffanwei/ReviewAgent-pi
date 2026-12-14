@@ -1,6 +1,6 @@
 # output-layout-unification · MR / Repo 产物目录统一
 
-> 状态：TODO（未排期）
+> 状态：DOING（`exp/output-layout`）
 > 总览：[overview.md](overview.md) · 完整方案：[spec.md](spec.md)
 > 建立：2026-12-14
 > 来源：`fix/0.7.4` 分支上的现状分析（2026-12-14）
@@ -27,7 +27,7 @@
 
 | ID | 任务 | 优先级 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|
-| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | TODO | 目标布局的 golden tree 测试 + MR 2 片 / Repo 2 组真实运行 + `export` 对 repo 任务可用 | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
+| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0 完成：ADR-0152 + golden tree `src/run/output-layout.golden.test.ts` | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
 
 ## 关键结论（2026-12-14）
 

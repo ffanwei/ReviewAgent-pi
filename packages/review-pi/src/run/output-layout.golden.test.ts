@@ -1,0 +1,216 @@
+import type { FetchFunction } from "@earendil-works/pi-ai";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, expect, test } from "vitest";
+
+import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
+import { runRepoSpike } from "../repo-spike/run.js";
+import type { RepoSpikeOptions } from "../repo-spike/types.js";
+import { DEFAULT_LIMITS, type SplitLimits } from "../shared/config.js";
+import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
+import { repoFixturePath } from "../testing/repos.js";
+import { VUL4J_1_ISSUE } from "../testing/vul4j1-script.js";
+import { runReview } from "./review-run.js";
+
+/**
+ * 输出布局 golden tree（ADR-0152）。
+ *
+ * Phase 0 只做两件事：
+ * - 用当前实现锁定 MR 单遍 / 分片的事实布局（回归基线）；
+ * - 用 `test.fails` 标出 Repo 目标布局，Phase 2 改为普通断言。
+ *
+ * Phase 1 新增的 reviews_submit / reviews_eval 目前用 `test.todo` 占位，
+ * 实现后改为真实断言。
+ */
+
+const dirs: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+afterAll(() => {
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
+
+/** 一轮零工具：六相位各一条回复（stageCompression 固定 off） */
+function sixPhase(): FakeReply[] {
+  return [
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: "ok", usage: ZERO },
+    { text: '{"candidates":[]}', usage: ZERO },
+    { text: '{"verdicts":[],"complete":true}', usage: ZERO },
+  ];
+}
+
+/** 一个 `diff --git` 文件块（内容带唯一标记，便于分片隔离） */
+function fileBlock(name: string, marker: string): string {
+  return [
+    `diff --git a/${name} b/${name}`,
+    `--- a/${name}`,
+    `+++ b/${name}`,
+    "@@ -1,2 +1,3 @@",
+    " line one",
+    `+// ${marker}`,
+    " line two",
+  ].join("\n");
+}
+
+const ALPHA = "src/main/java/com/example/Alpha.java";
+const BETA = "src/main/java/com/example/Beta.java";
+const ONE_FILE_DIFF = fileBlock(ALPHA, "ALPHA");
+const TWO_FILE_DIFF = `${fileBlock(ALPHA, "ALPHA")}\n${fileBlock(BETA, "BETA")}`;
+
+function runtime(overrides: Partial<SplitLimits> = {}): ReviewRuntime {
+  return {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_LIMITS,
+      // golden tree 只关心落点，不关心重试：固定单次尝试。
+      retry: { ...DEFAULT_LIMITS.retry, maxAttempts: 1, reviewTurnAttempts: 1 },
+      split: { ...DEFAULT_LIMITS.split, ...overrides },
+      // 候选与 diff hunk 不保证精确重合；布局测试关闭区域过滤。
+      findingScope: { enabled: false, contextLines: 10 },
+    },
+  };
+}
+
+function mrInput(
+  runsRoot: string,
+  diff: string,
+  fetch: FetchFunction,
+  overrides: Partial<SplitLimits> = {},
+): Parameters<typeof runReview>[0] {
+  return {
+    caseId: "GOLDEN-MR",
+    repoPath: repoFixturePath("sample"),
+    diff,
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch,
+    runsRoot,
+    rep: 1,
+    runtime: runtime(overrides),
+    ruleSkillLoader: async () => [],
+  };
+}
+
+test("MR 单遍：任务级 runs/ + audit/ 当前布局", async () => {
+  const runsRoot = tempDir("review-pi-golden-mr-");
+  const script = fakeFetch(sixPhase());
+  const run = await runReview(mrInput(runsRoot, ONE_FILE_DIFF, script.fetch));
+
+  const runsDir = path.join(runsRoot, "runs");
+  expect(existsSync(path.join(runsDir, "run.json"))).toBe(true);
+  expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
+  expect(existsSync(run.recordPath)).toBe(true);
+  expect(existsSync(run.reviewsPath)).toBe(true);
+  expect(run.auditPath.startsWith(path.join(runsRoot, "audit"))).toBe(true);
+  expect(existsSync(run.auditPath)).toBe(true);
+
+  const sessions = readdirSync(runsDir).filter((name) => name.startsWith("session-"));
+  expect(sessions).toHaveLength(1);
+  expect(existsSync(path.join(runsDir, "opencode", sessions[0] ?? ""))).toBe(true);
+
+  // Phase 1 目标（当前不产）：任务级三份意见文件。
+  expect(existsSync(path.join(runsDir, "reviews_submit.json"))).toBe(false);
+  expect(existsSync(path.join(runsDir, "reviews_eval.json"))).toBe(false);
+});
+
+test("MR 分片：runs/shards/attempt-<ts>/sNN + audit 镜像（当前布局）", async () => {
+  const runsRoot = tempDir("review-pi-golden-shard-");
+  const script = fakeFetch([...sixPhase(), ...sixPhase()]);
+  const run = await runReview(
+    mrInput(runsRoot, TWO_FILE_DIFF, script.fetch, {
+      enabled: true,
+      maxShardChars: Math.max(fileBlock(ALPHA, "ALPHA").length, fileBlock(BETA, "BETA").length) + 1,
+      maxShards: 4,
+      concurrency: 1,
+    }),
+  );
+
+  expect(run.record.shards?.map((shard) => shard.index)).toEqual([1, 2]);
+  const attempts = readdirSync(path.join(runsRoot, "runs", "shards"));
+  expect(attempts).toHaveLength(1);
+  const attempt = attempts[0] ?? "";
+  expect(attempt).toMatch(/^attempt-\d{8}_\d{6}_\d{3}$/);
+  expect(readdirSync(path.join(runsRoot, "runs", "shards", attempt)).sort()).toEqual(["s01", "s02"]);
+
+  for (const shard of ["s01", "s02"]) {
+    const shardDir = path.join(runsRoot, "runs", "shards", attempt, shard);
+    expect(readdirSync(shardDir).some((name) => name.startsWith("session-"))).toBe(true);
+    expect(
+      readdirSync(path.join(runsRoot, "audit", "shards", attempt, shard)).some((name) =>
+        name.endsWith(".json"),
+      ),
+    ).toBe(true);
+  }
+
+  const persisted = JSON.parse(readFileSync(path.join(runsRoot, "runs", "run.json"), "utf8")) as {
+    shards: { transcriptFile: string; auditFile: string }[];
+  };
+  for (const shard of persisted.shards) {
+    expect(existsSync(path.join(runsRoot, "runs", shard.transcriptFile))).toBe(true);
+    expect(existsSync(path.join(runsRoot, "audit", shard.auditFile))).toBe(true);
+  }
+});
+
+test.todo("Phase 1：任务级 reviews_submit.json / reviews_eval.json（PR 单遍 / 分片）");
+test.todo("Phase 1：任务级 reviews_submit.json / reviews_eval.json（Repo）");
+
+/** 临时仓库：两个可检视文件，`groupBy: none` + 1 文件/组 → 2 组 */
+function repoFixture(): string {
+  const root = tempDir("review-pi-golden-repo-");
+  for (const [rel, text] of [
+    ["src/a.ts", "export const a = 1;\n"],
+    ["src/b.ts", "export const b = 2;\n"],
+  ] as const) {
+    const full = path.join(root, ...rel.split("/"));
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, text);
+  }
+  return root;
+}
+
+function repoOptions(root: string, outDir: string): RepoSpikeOptions {
+  return {
+    repoPath: root,
+    outDir,
+    groupBy: "none",
+    maxFilesPerGroup: 1,
+    maxGroupChars: 80_000,
+    maxGroups: 500,
+    maxFiles: 20,
+    maxFileChars: 120_000,
+    maxRounds: 1,
+    groupConcurrency: 1,
+    includeTests: false,
+    dryRun: false,
+  };
+}
+
+test.fails("Repo 目标布局：runs/groups/<slug>/attempt-01 + audit/groups/...", async () => {
+  const root = repoFixture();
+  const outDir = tempDir("review-pi-golden-repo-out-");
+  const script = fakeFetch([...sixPhase(), ...sixPhase()]);
+
+  const code = await runRepoSpike(repoOptions(root, outDir), {
+    apiKey: "test-key",
+    baseUrl: "http://example.invalid",
+    fetch: script.fetch,
+    now: () => new Date("2026-12-14T00:00:00.000Z"),
+  });
+  expect(code).toBe(0);
+
+  expect(existsSync(path.join(outDir, "runs", "groups"))).toBe(true);
+  expect(existsSync(path.join(outDir, "audit", "groups"))).toBe(true);
+});

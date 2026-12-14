@@ -439,10 +439,10 @@ reviews_eval.json =
 
 ## 6. 实施阶段（文件级）
 
-### Phase 0 · 冻结契约
+### Phase 0 · 冻结契约（已完成）
 
-- 新增 ADR（建议 0150）：本方案的不变量与兼容窗口。
-- 新增 golden tree 测试骨架（先只断言 MR 现状，Repo 用 `test.failing` 标出目标）。
+- ADR-0152：`docs/adr/0152-output-layout-and-opinion-files.md`。
+- golden tree：`packages/review-pi/src/run/output-layout.golden.test.ts`；MR 单遍 / 分片断言当前布局，Repo 目标用 `test.fails` 标记（Phase 2 转正）。
 
 ### Phase 1 · 共享意见管线（`reviews_all` / `reviews_submit`）
 
