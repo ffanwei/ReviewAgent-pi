@@ -7,13 +7,23 @@ import type { Finding } from "../contracts/finding.js";
 import { ZERO_USAGE } from "../provider/usage-map.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 import type { ToolBudgetLimits } from "../shared/config-limits.js";
-import { groupSlug } from "./output.js";
+import { groupRunDir, groupSlug } from "./output.js";
 import type {
   RepoSpikeGroupOutcome,
   SyntheticGroup,
 } from "./types.js";
 
 export type RepoJobGroupStatus = "pending" | "running" | "done" | "failed" | "skipped";
+
+/** 组的一次尝试留痕（Phase 4 的 resume / 统计入口；ADR-0152） */
+export interface RepoJobAttemptRun {
+  /** 1-based 尝试序号（目录 `attempt-<NN>` 的 NN） */
+  readonly attempt: number;
+  readonly runId?: string;
+  readonly status: "done" | "failed" | "skipped";
+  readonly error?: string;
+  readonly skipReason?: string;
+}
 
 export interface RepoJobGroup {
   readonly index: number;
@@ -22,6 +32,10 @@ export interface RepoJobGroup {
   readonly diffChars: number;
   status: RepoJobGroupStatus;
   attempts: number;
+  /** 当前（最后一次）尝试序号：resume 读 `attempt-<NN>` 用 */
+  currentAttempt?: number;
+  /** 历次尝试（失败尝试也保留） */
+  attemptRuns?: readonly RepoJobAttemptRun[];
   startedAt?: string | undefined;
   finishedAt?: string | undefined;
   runId?: string | undefined;
@@ -269,7 +283,26 @@ export async function readDoneGroup(
   group: RepoJobGroup,
 ): Promise<RepoSpikeGroupOutcome | undefined> {
   const slug = groupSlug(group.index, group.key);
-  const recordPath = path.join(outDir, "runs", slug, "runs", "run.json");
+  const attempt = group.currentAttempt ?? group.attempts ?? 1;
+  // 新布局优先；旧任务目录（`runs/<slug>/runs/`）只读兼容一个 minor。
+  const candidates = [
+    groupRunDir(outDir, slug, attempt),
+    path.join(outDir, "runs", slug, "runs"),
+  ];
+  for (const runDir of candidates) {
+    const outcome = await readDoneGroupAt(runDir, group);
+    if (outcome !== undefined) {
+      return outcome;
+    }
+  }
+  return undefined;
+}
+
+async function readDoneGroupAt(
+  runDir: string,
+  group: RepoJobGroup,
+): Promise<RepoSpikeGroupOutcome | undefined> {
+  const recordPath = path.join(runDir, "run.json");
   try {
     const record = JSON.parse(await readFile(recordPath, "utf8")) as {
       baseline?: { findings?: Finding[]; usage?: LlmUsage; auditPath?: string; transcriptPath?: string };
@@ -293,7 +326,7 @@ export async function readDoneGroup(
         ? { transcriptPath: record.baseline.transcriptPath }
         : {}),
       recordPath,
-      reviewsPath: path.join(outDir, "runs", slug, "runs", "reviews_all.json"),
+      reviewsPath: path.join(runDir, "reviews_all.json"),
     };
   } catch {
     return undefined;

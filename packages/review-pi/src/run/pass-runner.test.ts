@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import type { RunProgressEvent } from "../contracts/progress.js";
 import { DEFAULT_REVIEW_RUNTIME } from "../shared/review-runtime.js";
 import {
-  attemptName,
+  runEntryName,
   buildPass,
   ruleSkillCacheRoot,
   runPasses,
@@ -114,18 +114,18 @@ test("repoSnapshotSide 原样传给单遍与分片输入（ADR-0109）", () => {
   expect(sharded.input.repoSnapshotSide).toBe(side);
 });
 
-test("分片：目录在 shards/attempt-…/sNN、带片标签、run 级审计值缺席", () => {
+test("分片：目录在 shards/sNN/run-…、带片标签、run 级审计值缺席", () => {
   const ctx = context();
   const built = buildPass(ctx, { kind: "shard", shard: SHARD, total: 3 }, ctx.startedAt);
-  const attempt = attemptName(ctx.startedAt);
+  const entry = runEntryName(ctx.startedAt);
 
   expect(built.input.diff).toBe(SHARD_DIFF);
   expect(built.input.initialDiff).toBe(SHARD_DIFF);
   expect(built.input.runDir).toBe(
-    path.join(ctx.runsDir, "shards", attempt, "s02"),
+    path.join(ctx.runsDir, "shards", "s02", entry),
   );
   expect(built.input.auditDir).toBe(
-    path.join(ctx.auditRoot, "shards", attempt, "s02"),
+    path.join(ctx.auditRoot, "shards", "s02", entry),
   );
   expect(built.input.boundary).toEqual({ degraded: false });
   expect(built.input.config).toBeUndefined();
@@ -323,7 +323,7 @@ test("日志作用域（B-02）：分片在自己的 run 目录写 review-pi.log
   });
   expect(scopes[1]).toEqual({
     label: "s2/3",
-    file: path.join(ctx.runsDir, "shards", attemptName(ctx.startedAt), "s02", SCOPE_LOG_FILENAME),
+    file: path.join(ctx.runsDir, "shards", "s02", runEntryName(ctx.startedAt), SCOPE_LOG_FILENAME),
   });
 });
 
@@ -339,13 +339,13 @@ test("并行分片：每片在自己的日志作用域内执行，跨 await 不�
       return passResult(new Date());
     },
   });
-  const attempt = attemptName(ctx.startedAt);
+  const entry = runEntryName(ctx.startedAt);
   for (const index of [1, 2, 3]) {
     const file = path.join(
       ctx.runsDir,
       "shards",
-      attempt,
       `s0${String(index)}`,
+      entry,
       SCOPE_LOG_FILENAME,
     );
     expect(seen.get(index)).toBe(`${file}|s${String(index)}/3`);

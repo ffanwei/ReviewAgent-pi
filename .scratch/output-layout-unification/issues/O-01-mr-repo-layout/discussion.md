@@ -667,3 +667,29 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 实现：MR 交付直接用 `assembleUnifiedTips` 的 tips（旧口径）；Repo 在命令收尾
 从 `repo-review-result.json.findings` 过滤 genericReview 抑制键后，
 用 `assembleUnifiedTips` 生成任务级 eval。`projectEvalDocument` 删除。
+
+## 2026-12-14 · Phase 2 实施记录（显式单元布局）
+
+落地内容：
+
+- MR 分片：`<task>/runs/shards/sNN/run-<entryTs>/`，审计
+  `<task>/audit/shards/sNN/run-<entryTs>/<runId>.json`；`ShardRecord.transcriptFile`
+  / `auditFile` 相对路径同步。
+- `ReviewRunInput` 新增 `runDir` / `auditDir`；`buildRunContext` 优先使用显式
+  目录；`persistRunRecord` 写 `<runsDir>/run.json`（新增 `writeRunRecordAt`）。
+- Repo 组：`<out>/runs/groups/<slug>/attempt-<NN>/`，审计
+  `<out>/audit/groups/<slug>/attempt-<NN>/`；失败尝试目录保留。
+- `output.ts` 新增 `attemptDirName` / `groupRootDir` / `groupRunDir` /
+  `groupAuditDir` 单点 helper。
+- `job.json` 组条目新增 `currentAttempt` / `attemptRuns`；`readDoneGroup` 用
+  `currentAttempt` 寻址，并保留旧布局 `runs/<slug>/runs/` 只读回退。
+- `run-stats` 的 `attemptOf()` 识别 `shards/sNN/run-…`，旧 `attempt-…/sNN`
+  仅作只读兼容。
+- golden test：MR 分片改为新树断言；Repo `test.fails` 转正，断言
+  `groups/<slug>/attempt-01` + 审计镜像、无 `runs/runs`。
+
+口径：
+
+- MR 的 `run-<entryTs>` 是**一次 CLI 调用**（所有片共享），不是片重试；
+  Repo 的 `attempt-<NN>` 才是组级重试序号。
+- Repo 组内 `reviews_all.json` 仍在 attempt 目录（Phase 3 任务级收敛后移除）。

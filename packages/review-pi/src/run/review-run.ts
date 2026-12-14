@@ -27,7 +27,7 @@ import type {
 } from "../contracts/run.js";
 import {
   buildRunRecord,
-  writeRunRecord,
+  writeRunRecordAt,
   type RunRecord,
   type ShardRecord,
 } from "../run/run-record.js";
@@ -134,6 +134,15 @@ export interface ReviewRunInput {
   readonly fetch: FetchFunction;
   /** 运行留痕根目录（fixture 或真实 runs/）；布局 `<runsRoot>/{runs,audit}/` */
   readonly runsRoot: string;
+  /**
+   * 显式 run 产物目录（ADR-0152）：MR 分片 / Repo 组传入，单遍缺省
+   * `<runsRoot>/runs`。传入时 `run.json`、转录、`reviews_all.json` 都落这里。
+   */
+  readonly runDir?: string;
+  /**
+   * 显式审计目录（ADR-0152）：与 `runDir` 成对；缺省 `<runsRoot>/audit`。
+   */
+  readonly auditDir?: string;
   readonly rep: number;
   /**
    * 记录落盘开关（#8 runner 执行缝）：缺省 true（内核自写 RunRecord——
@@ -1196,7 +1205,7 @@ async function aggregateShards(
       }
     }
     // 聚合 skillPassLog：把片内 basename 重写成 runs 目录相对路径，
-    // 这样 export / session 索引能直接寻址到 shards/attempt-…/sNN 下的转录
+    // 这样 export / session 索引能直接寻址到 shards/sNN/run-… 下的转录
     const passRunDir = path.dirname(pass.transcriptPath);
     for (const entry of pass.audit.skillPassLog ?? []) {
       skillPassLog.push({
@@ -1479,7 +1488,8 @@ function persistRunRecord(context: ReviewRunContext, record: RunRecord): Promise
   if (!context.persistRecord) {
     return Promise.resolve("");
   }
-  return writeRunRecord(context.runsRoot, record);
+  // 显式 runDir（MR 分片 / Repo 组）直接写 `<runDir>/run.json`。
+  return writeRunRecordAt(context.runsDir, record);
 }
 
 /**

@@ -125,7 +125,7 @@ test("MR 单遍：任务级 runs/ + audit/ 当前布局", async () => {
   expect(existsSync(path.join(runsDir, "reviews_eval.json"))).toBe(false);
 });
 
-test("MR 分片：runs/shards/attempt-<ts>/sNN + audit 镜像（当前布局）", async () => {
+test("MR 分片：runs/shards/sNN/run-<ts> + audit 镜像", async () => {
   const runsRoot = tempDir("review-pi-golden-shard-");
   const script = fakeFetch([...sixPhase(), ...sixPhase()]);
   const run = await runReview(
@@ -138,26 +138,31 @@ test("MR 分片：runs/shards/attempt-<ts>/sNN + audit 镜像（当前布局）"
   );
 
   expect(run.record.shards?.map((shard) => shard.index)).toEqual([1, 2]);
-  const attempts = readdirSync(path.join(runsRoot, "runs", "shards"));
-  expect(attempts).toHaveLength(1);
-  const attempt = attempts[0] ?? "";
-  expect(attempt).toMatch(/^attempt-\d{8}_\d{6}_\d{3}$/);
-  expect(readdirSync(path.join(runsRoot, "runs", "shards", attempt)).sort()).toEqual(["s01", "s02"]);
+  const shardsRoot = path.join(runsRoot, "runs", "shards");
+  expect(readdirSync(shardsRoot).sort()).toEqual(["s01", "s02"]);
 
   for (const shard of ["s01", "s02"]) {
-    const shardDir = path.join(runsRoot, "runs", "shards", attempt, shard);
+    const entries = readdirSync(path.join(shardsRoot, shard));
+    expect(entries).toHaveLength(1);
+    const entry = entries[0] ?? "";
+    expect(entry).toMatch(/^run-\d{8}_\d{6}_\d{3}$/);
+    const shardDir = path.join(shardsRoot, shard, entry);
     expect(readdirSync(shardDir).some((name) => name.startsWith("session-"))).toBe(true);
     expect(
-      readdirSync(path.join(runsRoot, "audit", "shards", attempt, shard)).some((name) =>
+      readdirSync(path.join(runsRoot, "audit", "shards", shard, entry)).some((name) =>
         name.endsWith(".json"),
       ),
     ).toBe(true);
   }
+  // 不变量：路径里不再出现 runs/runs。
+  expect(existsSync(path.join(runsRoot, "runs", "runs"))).toBe(false);
 
   const persisted = JSON.parse(readFileSync(path.join(runsRoot, "runs", "run.json"), "utf8")) as {
     shards: { transcriptFile: string; auditFile: string }[];
   };
   for (const shard of persisted.shards) {
+    expect(shard.transcriptFile).toMatch(/^shards\/s\d{2}\/run-[^/]+\//);
+    expect(shard.auditFile).toMatch(/^shards\/s\d{2}\/run-[^/]+\//);
     expect(existsSync(path.join(runsRoot, "runs", shard.transcriptFile))).toBe(true);
     expect(existsSync(path.join(runsRoot, "audit", shard.auditFile))).toBe(true);
   }
@@ -200,7 +205,7 @@ function repoOptions(root: string, outDir: string): RepoSpikeOptions {
   };
 }
 
-test.fails("Repo 目标布局：runs/groups/<slug>/attempt-01 + audit/groups/...", async () => {
+test("Repo 组布局：runs/groups/<slug>/attempt-01 + audit 镜像", async () => {
   const root = repoFixture();
   const outDir = tempDir("review-pi-golden-repo-out-");
   const script = fakeFetch([...sixPhase(), ...sixPhase()]);
@@ -213,6 +218,18 @@ test.fails("Repo 目标布局：runs/groups/<slug>/attempt-01 + audit/groups/...
   });
   expect(code).toBe(0);
 
-  expect(existsSync(path.join(outDir, "runs", "groups"))).toBe(true);
-  expect(existsSync(path.join(outDir, "audit", "groups"))).toBe(true);
+  const groupsRoot = path.join(outDir, "runs", "groups");
+  const slugs = readdirSync(groupsRoot).filter((name) => /^g\d{3}-/.test(name));
+  expect(slugs).toHaveLength(2);
+  for (const slug of slugs) {
+    const attemptDir = path.join(groupsRoot, slug, "attempt-01");
+    expect(readdirSync(path.join(groupsRoot, slug))).toEqual(["attempt-01"]);
+    expect(existsSync(path.join(attemptDir, "run.json"))).toBe(true);
+    expect(existsSync(path.join(attemptDir, "reviews_all.json"))).toBe(true);
+    expect(existsSync(path.join(attemptDir, "request-timeline.jsonl"))).toBe(true);
+    expect(readdirSync(attemptDir).some((name) => name.startsWith("session-"))).toBe(true);
+    const auditDir = path.join(outDir, "audit", "groups", slug, "attempt-01");
+    expect(readdirSync(auditDir).some((name) => name.endsWith(".json"))).toBe(true);
+  }
+  expect(existsSync(path.join(outDir, "runs", "runs"))).toBe(false);
 });

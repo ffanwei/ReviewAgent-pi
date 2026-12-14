@@ -63,8 +63,8 @@ test("failed：异常退出也产出统计，使用已发生的账本与阶段�
   expect(stats.runs[0]?.durationMs).toBe(1_900);
 });
 
-test("分片 runs[]：按账本 shard 取 calls / attempts，recordPath 指顶层，auditPath 相对 runs", () => {
-  const attempt = "attempt-20261212_010000_000";
+test("分片 runs[]：按账本 shard 取 calls / attempts，runDir 为 shards/sNN/run-…", () => {
+  const attempt = "run-20261212_010000_000";
   const shards = [1, 2].map((index) => ({
     index,
     runId: `run${String(index)}`,
@@ -79,8 +79,8 @@ test("分片 runs[]：按账本 shard 取 calls / attempts，recordPath 指顶�
     },
     rounds: 1,
     toolCalls: index === 1 ? 2 : 3,
-    transcriptFile: `shards/${attempt}/s0${String(index)}/session-run${String(index)}.json`,
-    auditFile: `shards/${attempt}/s0${String(index)}/run${String(index)}.json`,
+    transcriptFile: `shards/s0${String(index)}/${attempt}/session-run${String(index)}.json`,
+    auditFile: `shards/s0${String(index)}/${attempt}/run${String(index)}.json`,
   }));
   const record = {
     baseline: {
@@ -179,9 +179,9 @@ test("分片 runs[]：按账本 shard 取 calls / attempts，recordPath 指顶�
     requests: { calls: 1, attempts: 2 },
     tools: { totalCalls: 2 },
     recordPath: "run.json",
-    auditPath: `../audit/shards/${attempt}/s01/run1.json`,
+    auditPath: `../audit/shards/s01/${attempt}/run1.json`,
   });
-  expect(stats.runs[0]?.runDir).toBe(`shards/${attempt}/s01`);
+  expect(stats.runs[0]?.runDir).toBe(`shards/s01/${attempt}`);
   expect(stats.runs[1]).toMatchObject({
     shard: 2,
     usage: { calls: 1, input: 2_200, output: 20, cacheRead: 2_000 },

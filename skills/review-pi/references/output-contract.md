@@ -185,8 +185,8 @@ The process cwd also receives `review-result.json` (the same content as
 Run the CLI from a scratch directory if you do not want those in a repo.
 
 Sharded reviews put per-shard artifacts under
-`runs/shards/attempt-<ts>/sNN/` and `audit/shards/...`; the top level holds the
-merged findings.
+`runs/shards/sNN/run-<entryTs>/` and `audit/shards/sNN/run-<entryTs>/`; the top
+level holds the merged findings and run record.
 
 ## Exit codes
 

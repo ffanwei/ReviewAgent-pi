@@ -1062,7 +1062,7 @@
           <div class="tag">路径</div>
           <ul>
             <li>PR：<code>&lt;tasks&gt;/&lt;taskId&gt;/runs/</code>、<code>audit/</code>、<code>.cache/rule-skills/</code>。</li>
-            <li>分片：<code>runs/shards/attempt-&lt;ts&gt;/sNN/</code>，审计同构。</li>
+            <li>分片：<code>runs/shards/sNN/run-&lt;ts&gt;/</code>，审计同构（<code>audit/shards/sNN/run-&lt;ts&gt;/</code>）。</li>
             <li>REPO：<code>&lt;out&gt;/runs/&lt;gNNN-slug&gt;/runs/</code>，聚合在 <code>&lt;out&gt;/</code>。</li>
             <li>tasks 根：<code>--tasks-dir</code> &gt; 配置 <code>tasksDir</code> &gt; 缺省（POSIX 可写 <code>/opt/review-pi/tasks</code>，否则 <code>~/.PiAgent/tasks</code>）。</li>
           </ul>
@@ -1469,7 +1469,7 @@ review-pi export --native</code></pre>
           <tbody>
             <tr><td>触发</td><td><code>planReviewShards</code> 返回 <code>null</code></td><td>返回 ≥2 片，或单片但有截取</td></tr>
             <tr><td>执行单元</td><td>一个 pass = 整份 diff</td><td>一个 pass = 一个 shard</td></tr>
-            <tr><td>目录</td><td><code>&lt;runsRoot&gt;/runs/</code>、<code>&lt;runsRoot&gt;/audit/</code></td><td><code>runs/shards/attempt-&lt;ts&gt;/sNN/</code>；审计同构</td></tr>
+            <tr><td>目录</td><td><code>&lt;runsRoot&gt;/runs/</code>、<code>&lt;runsRoot&gt;/audit/</code></td><td><code>runs/shards/sNN/run-&lt;ts&gt;/</code>；审计同构</td></tr>
             <tr><td>工具 / Ledger</td><td>一套</td><td>每片独立 toolkit + ledger；Skill 会话各自分叉</td></tr>
             <tr><td>run 级审计值</td><td>本遍审计带 <code>config</code> / <code>mrFilter</code> / <code>boundary</code></td><td>片内不带；只在聚合审计写一次</td></tr>
             <tr><td>进度事件</td><td>无片标签</td><td>非 run 事件带 <code>shard:{index,total}</code></td></tr>
@@ -2617,20 +2617,22 @@ new file mode 100644
 ├── <em>repo-spike-result.json</em>           # 过渡期兼容旧脚本
 ├── <em>history-tips-verdicts.json</em>       # 失效判定缓存（可选）
 ├── <em>history-tips-invalidation.json</em>   # 失效 sidecar（可选）
-└── <b>runs/</b>
-    ├── <em>review-pi.log</em>                 # stderr 全量镜像
-    ├── <em>mcp.json</em>                      # 业务 tool 调用留痕（MCP 开启时）
-    ├── <em>reviews_submit.json</em>           # 任务级过滤后逐文件上报集（带 group）
-    ├── <em>reviews_eval.json</em>             # 任务级本地过滤口径（code 可空；无意见写 []）
-    ├── <em>reviews_tips_zh.json</em>          # 旧名别名（同 eval）
-    └── <b>g001-src-api/</b>                  # 组 slug = gNNN-key
-        ├── <b>runs/</b>
-        │   ├── <em>reviews_all.json</em>      # 组内真源（过渡；任务级收敛后移除）
-        │   ├── <em>run.json</em>
-        │   ├── <em>session-*.json</em>
-        │   └── <em>request-timeline.jsonl</em>
-        └── <b>audit/</b>
-            └── <em>&lt;runId&gt;.json</em></div>
+├── <b>runs/</b>
+│   ├── <em>review-pi.log</em>                 # stderr 全量镜像
+│   ├── <em>mcp.json</em>                      # 业务 tool 调用留痕（MCP 开启时）
+│   ├── <em>reviews_submit.json</em>           # 任务级过滤后逐文件上报集（带 group）
+│   ├── <em>reviews_eval.json</em>             # 任务级本地过滤口径（code 可空；无意见写 []）
+│   ├── <em>reviews_tips_zh.json</em>          # 旧名别名（同 eval）
+│   └── <b>groups/g001-src-api/</b>           # 组 slug = gNNN-key
+│       └── <b>attempt-01/</b>                # 每次尝试独立目录
+│           ├── <em>run.json</em>
+│           ├── <em>reviews_all.json</em>      # 组内真源（过渡；任务级收敛后移除）
+│           ├── <em>session-*.json</em>
+│           ├── <em>request-timeline.jsonl</em>
+│           └── <em>review-pi.log</em>
+└── <b>audit/</b>
+    └── <b>groups/g001-src-api/attempt-01/</b>
+        └── <em>&lt;runId&gt;.json</em></div>
       <p>组内产物只用于逐组复核，不是对外契约；对外认聚合的 <code>repo-review-result.json</code> 与任务级 <code>reviews_submit.json</code> / <code>reviews_eval.json</code>。运行日志覆盖枚举、分组、每组进度、MCP 上报与收尾，<code>--dry-run</code> 同样写。</p>
     </section>
 
@@ -2913,7 +2915,7 @@ new file mode 100644
 工作目录：
 ├── <em>.review-pi-session.json</em>          # session 寻址索引（绝对路径 + runId）
 └── <em>review-result.json</em>               # 执行目录副本（= reviews_eval.json）</div>
-      <p>分片时，各组片在 <code>runs/shards/attempt-&lt;ts&gt;/sNN/</code> 下有自己的转录与审计；<code>reviews_all.json</code> 在 run 根，任务级 <code>reviews_submit.json</code> / <code>reviews_eval.json</code> 带 <code>shard</code> 来源字段。</p>
+      <p>分片时，各组片在 <code>runs/shards/sNN/run-&lt;ts&gt;/</code> 下有自己的转录与审计；<code>reviews_all.json</code> 在 run 根，任务级 <code>reviews_submit.json</code> / <code>reviews_eval.json</code> 带 <code>shard</code> 来源字段。</p>
 
       <h3>13.5 stdout 与退出码</h3>
       <div class="grid-2">

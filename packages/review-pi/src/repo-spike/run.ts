@@ -49,6 +49,8 @@ import {
   usageTotal,
   validateJob,
   writeJob,
+  type RepoJobAttemptRun,
+  type RepoJobGroup,
 } from "./job.js";
 import {
   ensureDir,
@@ -56,6 +58,8 @@ import {
   formatPlanSummary,
   formatProgressLine,
   formatResultSummary,
+  groupAuditDir,
+  groupRunDir,
   groupSlug,
   writeJsonFile,
 } from "./output.js";
@@ -201,15 +205,29 @@ function groupStatsOf(
 /** 续跑时从组 `run.json` 补回工具 / 拒绝计数（done 组不会重新检视） */
 async function readGroupStats(
   outDir: string,
-  group: { readonly index: number; readonly key: string },
+  group: {
+    readonly index: number;
+    readonly key: string;
+    readonly attempts?: number;
+    readonly currentAttempt?: number;
+  },
 ): Promise<RepoGroupStats | undefined> {
-  const recordPath = path.join(outDir, "runs", groupSlug(group.index, group.key), "runs", "run.json");
-  try {
-    const record = JSON.parse(await readFile(recordPath, "utf8")) as GroupRecordStatsShape;
-    return groupStatsOf(record);
-  } catch {
-    return undefined;
+  const attempt = group.currentAttempt ?? group.attempts ?? 1;
+  const slug = groupSlug(group.index, group.key);
+  const candidates = [
+    path.join(groupRunDir(outDir, slug, attempt), "run.json"),
+    // 旧布局只读兼容一个 minor。
+    path.join(outDir, "runs", slug, "runs", "run.json"),
+  ];
+  for (const recordPath of candidates) {
+    try {
+      const record = JSON.parse(await readFile(recordPath, "utf8")) as GroupRecordStatsShape;
+      return groupStatsOf(record);
+    } catch {
+      // try next
+    }
   }
+  return undefined;
 }
 
 /**
@@ -382,6 +400,7 @@ export async function runRepoSpike(
       }
       // run.json 缺失或损坏：退回 pending，重新检视。
       group.attempts = 0;
+      delete group.currentAttempt;
       delete group.startedAt;
       delete group.finishedAt;
       delete group.runId;
@@ -470,11 +489,9 @@ export async function runRepoSpike(
 
     const slug = groupSlug(synthetic.group.index, synthetic.group.key);
     const caseId = `repo-review-${slug}`;
-    const runsRoot = path.join(outDir, "runs", slug);
     progress(
       `[repo-review] [${String(synthetic.group.index)}/${String(totalGroups)}] start ${synthetic.group.key} files=${String(synthetic.files.length)} chars=${String(synthetic.chars)} elapsed=${formatDuration(elapsedMs())} ${etaText()}`,
     );
-    await ensureDir(runsRoot);
     // 组级账本：同一组的所有重试 attempt 共用；失败 attempt 已产生的用量也
     // 留在账里（不能因为最后一次成功就把前几次的钱抹掉）。
     const groupLedger = createUsageLedger();
@@ -494,6 +511,12 @@ export async function runRepoSpike(
     for (let attempt = 0; attempt < groupAttempts; attempt += 1) {
       jobGroup.status = "running";
       jobGroup.attempts = (jobGroup.attempts ?? 0) + 1;
+      jobGroup.currentAttempt = jobGroup.attempts;
+      const attemptNo = jobGroup.attempts;
+      // ADR-0152：每次尝试独占目录，失败尝试不覆盖。
+      const runDir = groupRunDir(outDir, slug, attemptNo);
+      const auditDir = groupAuditDir(outDir, slug, attemptNo);
+      await ensureDir(runDir);
       jobGroup.startedAt = jobGroup.startedAt ?? now().toISOString();
       delete jobGroup.finishedAt;
       delete jobGroup.error;
@@ -528,14 +551,15 @@ export async function runRepoSpike(
             });
           }
         };
-        // 组级日志作用域（B-02）：本组检视过程写 `<group runsRoot>/review-pi.log`，
+        // 组级日志作用域（B-02）：本组检视过程写
+        // `<out>/runs/groups/<slug>/attempt-<NN>/review-pi.log`，
         // 顶层 `<out>/runs/review-pi.log` 只留调度、组结果与失败原因。
         const outcome = await withGroupTimeout(
           runWithRequestTimelineScope(() =>
             runWithLogScope(
               {
                 label: `group ${String(synthetic.group.index)}`,
-                file: path.join(runsRoot, SCOPE_LOG_FILENAME),
+                file: path.join(runDir, SCOPE_LOG_FILENAME),
               },
               () =>
                 runReviewOutcome({
@@ -551,7 +575,9 @@ export async function runRepoSpike(
                   runtime: groupRuntime,
                   fetch: fetchFn,
                   abortSignal: groupAbort.signal,
-                  runsRoot,
+                  runsRoot: outDir,
+                  runDir,
+                  auditDir,
                   rep: 1,
                   usageLedger: groupLedger,
                   onProgress: onGroupProgress,
@@ -575,6 +601,11 @@ export async function runRepoSpike(
             skippedOutcome(synthetic, outcome.skip.reason),
             groupLedger,
           );
+          appendAttemptRun(jobGroup, {
+            attempt: attemptNo,
+            status: "skipped",
+            skipReason: skipped.skipReason ?? outcome.skip.reason,
+          });
           jobGroup.status = "skipped";
           jobGroup.skipReason = skipped.skipReason;
           jobGroup.usage = skipped.usage;
@@ -619,6 +650,11 @@ export async function runRepoSpike(
         jobGroup.usage = reviewed.usage;
         jobGroup.usageLedger = reviewed.usageLedger;
         jobGroup.finishedAt = now().toISOString();
+        appendAttemptRun(jobGroup, {
+          attempt: attemptNo,
+          status: "done",
+          ...(reviewed.runId !== undefined ? { runId: reviewed.runId } : {}),
+        });
         return reviewed;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -627,6 +663,11 @@ export async function runRepoSpike(
         const withinBudget = groupTimeBudgetMs === 0 || elapsed < groupTimeBudgetMs;
         const canRetry =
           !timedOut && attempt + 1 < groupAttempts && withinBudget && isTransientError(error);
+        appendAttemptRun(jobGroup, {
+          attempt: attemptNo,
+          status: "failed",
+          error: message,
+        });
         if (canRetry) {
           progress(`[repo-review] group ${String(synthetic.group.index)} transient failure, retrying: ${message}`);
           await delay(500 * (attempt + 1));
@@ -882,6 +923,11 @@ export async function runRepoSpike(
     );
   }
   return exitCode;
+}
+
+/** 追加一次尝试留痕（失败尝试也保留，供 resume / 统计） */
+function appendAttemptRun(group: RepoJobGroup, entry: RepoJobAttemptRun): void {
+  group.attemptRuns = [...(group.attemptRuns ?? []), entry];
 }
 
 function skippedOutcome(

@@ -22,6 +22,16 @@ function write(root: string, rel: string, content: string): void {
   writeFileSync(full, content);
 }
 
+/** 组 slug 列表（`<out>/runs/groups/gNNN-*`） */
+function groupSlugs(out: string): string[] {
+  return readdirSync(path.join(out, "runs", "groups")).filter((name) => /^g\d{3}-/.test(name));
+}
+
+/** 组 attempt-01 的 run 产物目录 */
+function groupRunDirOf(out: string, slug: string): string {
+  return path.join(out, "runs", "groups", slug, "attempt-01");
+}
+
 function options(root: string, out: string, overrides: Partial<RepoSpikeOptions> = {}): RepoSpikeOptions {
   return {
     repoPath: root,
@@ -141,12 +151,11 @@ test("repo 模式：模型消息是中性文件快照 + scan 提示，run.json s
   // 六阶段消息也不能出现 MR 的变更语义。
   expect(bodies.join("\n")).not.toContain("本次合并请求的 unified diff");
 
-  const runEntries = readdirSync(path.join(out, "runs"), { withFileTypes: true });
-  const runDirs = runEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  expect(runDirs).toHaveLength(1);
-  expect(runEntries.some((entry) => entry.name === "review-stats.json")).toBe(true);
+  const slugs = groupSlugs(out);
+  expect(slugs).toHaveLength(1);
+  expect(existsSync(path.join(out, "runs", "review-stats.json"))).toBe(true);
   const record = JSON.parse(
-    readFileSync(path.join(out, "runs", runDirs[0] ?? "", "runs", "run.json"), "utf8"),
+    readFileSync(path.join(groupRunDirOf(out, slugs[0] ?? ""), "run.json"), "utf8"),
   ) as { source: string };
   expect(record.source).toBe("repo-scan");
 });
@@ -202,13 +211,13 @@ test("路径修复：候选 file 少数拼写错误 → 修正到真实送检文
     { path: "src/util/helper.ts", state: "candidate", findingIds: ["F001"] },
   ]);
 
-  const groupDir = readdirSync(path.join(out, "runs"))[0] ?? "";
+  const groupDir = groupRunDirOf(out, groupSlugs(out)[0] ?? "");
   const reviews = JSON.parse(
-    readFileSync(path.join(out, "runs", groupDir, "runs", "reviews_all.json"), "utf8"),
+    readFileSync(path.join(groupDir, "reviews_all.json"), "utf8"),
   ) as { findings: { file: string }[] };
   expect(reviews.findings[0]?.file).toBe("src/util/helper.ts");
   const record = JSON.parse(
-    readFileSync(path.join(out, "runs", groupDir, "runs", "run.json"), "utf8"),
+    readFileSync(path.join(groupDir, "run.json"), "utf8"),
   ) as { baseline?: { audit?: { pathRepairs?: { from: string; to: string }[] } } };
   expect(record.baseline?.audit?.pathRepairs).toEqual([
     { from: "src/utli/helper.ts", to: "src/util/helper.ts", distance: 2 },
@@ -261,9 +270,9 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
     groups: { auditPath?: string }[];
   };
   expect(result.findings).toHaveLength(1);
-  const groupDir = readdirSync(path.join(out, "runs"))[0] ?? "";
+  const groupDir = groupRunDirOf(out, groupSlugs(out)[0] ?? "");
   const reviews = JSON.parse(
-    readFileSync(path.join(out, "runs", groupDir, "runs", "reviews_all.json"), "utf8"),
+    readFileSync(path.join(groupDir, "reviews_all.json"), "utf8"),
   ) as { findings: { id: string }[] };
   expect(reviews.findings.map((finding) => finding.id)).toEqual(["F001"]);
   // MCP 上报走呈现层：被抑制的建议不上报。
@@ -542,10 +551,22 @@ test("永久错误：不按 groupAttempts 重试", async () => {
   });
   expect(code).toBe(1);
   const job = JSON.parse(readFileSync(path.join(out, "job.json"), "utf8")) as {
-    groups: { status: string; attempts: number }[];
+    groups: {
+      status: string;
+      attempts: number;
+      currentAttempt?: number;
+      attemptRuns?: { attempt: number; status: string; error?: string }[];
+    }[];
   };
   expect(job.groups[0]?.status).toBe("failed");
   expect(job.groups[0]?.attempts).toBe(1);
+  expect(job.groups[0]?.currentAttempt).toBe(1);
+  expect(job.groups[0]?.attemptRuns).toMatchObject([
+    { attempt: 1, status: "failed" },
+  ]);
+  // 失败尝试的目录保留，不覆盖。
+  const slug = groupSlugs(out)[0] ?? "";
+  expect(readdirSync(path.join(out, "runs", "groups", slug))).toEqual(["attempt-01"]);
 });
 
 test("上报缝：每个 reviewed 组完成后回调一次，携带组文件与 findings", async () => {
@@ -728,11 +749,11 @@ test("并发组：request-timeline 按组隔离，各自写满本组请求", asy
   );
   expect(code).toBe(0);
 
-  const runsRoot = path.join(out, "runs");
-  const groupDirs = readdirSync(runsRoot).filter((name) => name.startsWith("g"));
+  const groupsRoot = path.join(out, "runs", "groups");
+  const groupDirs = groupSlugs(out);
   expect(groupDirs).toHaveLength(2);
   for (const slug of groupDirs) {
-    const timelinePath = path.join(runsRoot, slug, "runs", "request-timeline.jsonl");
+    const timelinePath = path.join(groupsRoot, slug, "attempt-01", "request-timeline.jsonl");
     const entries = readFileSync(timelinePath, "utf8")
       .split("\n")
       .filter((line) => line.length > 0)

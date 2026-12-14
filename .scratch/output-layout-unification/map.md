@@ -27,7 +27,7 @@
 
 | ID | 任务 | 优先级 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|
-| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径） | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
+| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径）；Phase 2：MR `shards/sNN/run-<ts>`、Repo `groups/<slug>/attempt-NN`、审计镜像、`attemptRuns` | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
 
 ## 关键结论（2026-12-14）
 

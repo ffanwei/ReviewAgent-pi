@@ -1,6 +1,6 @@
 # 最终方案总览：MR / Repo 产物统一
 
-> 状态：Phase 1 已完成（`exp/output-layout`）；Phase 2 待开始
+> 状态：Phase 2 已完成（`exp/output-layout`）；Phase 3 待开始
 > 目标版本：0.7.5+ / 独立分支（0.7.4 不做）
 > 完整细节：[spec.md](spec.md)
 > 票据：[O-01](issues/O-01-mr-repo-layout/ticket.md) · 讨论：[discussion.md](issues/O-01-mr-repo-layout/discussion.md) · 总表：[map.md](map.md)
@@ -179,7 +179,7 @@ MR 与 Repo 必须共用；当前 Repo 缺置信度 / 严重级过滤，需要�
 |---|---|
 | 0 | ADR-0152 + golden tree 测试骨架（已完成） |
 | 1 | 共享意见管线：统一过滤、submit 落盘、eval 投影、tips 别名；Repo 补置信度 / 严重级（已完成） |
-| 2 | 显式单元布局：PR `shards/sNN/run-<ts>`；Repo `groups/<slug>/attempt-NN`；审计镜像 |
+| 2 | 显式单元布局：PR `shards/sNN/run-<ts>`；Repo `groups/<slug>/attempt-NN`；审计镜像（已完成） |
 | 3 | 任务级记录：Repo `run.json.groups[]`、聚合审计、`export`、`opencode-trace` |
 | 4 | 重试尝试目录：`attempt-<NN>`、`job.json.attemptRuns`、resume |
 | 5 | 统计口径：`review-stats.json` 路径统一相对 `<task>` |

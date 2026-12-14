@@ -26,6 +26,26 @@ export function groupSlug(index: number, key: string): string {
   return `g${String(index).padStart(3, "0")}-${slugify(key)}`;
 }
 
+/** 一次组尝试的目录名：`attempt-01` / `attempt-02`（两位零填充） */
+export function attemptDirName(attempt: number): string {
+  return `attempt-${String(Math.max(1, Math.floor(attempt))).padStart(2, "0")}`;
+}
+
+/** 组根：`<out>/runs/groups/<slug>/`（不区分 attempt） */
+export function groupRootDir(outDir: string, slug: string): string {
+  return path.join(outDir, "runs", "groups", slug);
+}
+
+/** 组尝试的 run 产物目录：`<out>/runs/groups/<slug>/attempt-<NN>/` */
+export function groupRunDir(outDir: string, slug: string, attempt: number): string {
+  return path.join(groupRootDir(outDir, slug), attemptDirName(attempt));
+}
+
+/** 组尝试的审计目录：`<out>/audit/groups/<slug>/attempt-<NN>/` */
+export function groupAuditDir(outDir: string, slug: string, attempt: number): string {
+  return path.join(outDir, "audit", "groups", slug, attemptDirName(attempt));
+}
+
 export function formatPlanSummary(plan: RepoSpikePlan): string {
   return [
     `[repo-review] dry-run: discovered=${String(plan.files.discovered)} selected=${String(

@@ -458,7 +458,7 @@ reviews_eval.json =
 - 测试：过滤链单测 + `reviews_submit` 形状 golden + MCP 关闭时仍产出。
 - 文档：`skills/review-pi/references/output-contract.md`、设计文档 6.2。
 
-### Phase 2 · 显式单元布局（核心）
+### Phase 2 · 显式单元布局（核心，已完成）
 
 - `packages/review-pi/src/run/pass-runner.ts`
   - MR 分片目录改为 `<task>/runs/shards/sNN/run-<entryTs>/`，审计同步为 `<task>/audit/shards/sNN/run-<entryTs>/<runId>.json`。
@@ -515,7 +515,7 @@ reviews_eval.json =
 - **意见文件**：`reviews_all.json` 的 findings 数 = 过滤前全量，且每条带 `shard` / `group` / `attempt` 来源；`reviews_submit.json` 的 tips 数 = 过滤后逐文件上报集，`excluded[]` 能解释差集；空 tips 文件保留；MCP 关闭时仍产出（`transport: none`）。
 - **无中间副本**：片 / 组目录不存在 `reviews_all.json` / `reviews_submit.json`；两处意见只能从任务级两份文件取。
 - **过滤一致性**：同一 fixture / 同一阈值下，MR 与 Repo 对同一条 finding 的置信度、严重级、genericReview 判定一致（含 Repo 补齐阈值后的回归）。
-- **测评视图**：`reviews_eval.json` 与旧名 `reviews_tips_zh.json` 内容一致，且等于 `reviews_submit.json` 的投影；无上报时写 `[]`。
+- **测评视图**：`reviews_eval.json` 与旧名 `reviews_tips_zh.json` 内容一致；eval = 本地过滤口径（不要求 `code` 可读），与 submit 的差异由 `excluded[]` 解释；无意见时写 `[]`。
 - **export**：`review-pi export --taskId <repo-task> --tasks-dir <root>` 返回各组主转录；旧布局任务仍可导出。
 - **真实运行**：MR 2 片（`split.maxFilesPerShard=1`, `concurrency=2`）；Repo 2 组（`bench` 或 `multilang`，含一次注入的重试）。
 - **门禁**：`pnpm test`、`pnpm typecheck`、`pnpm build:dist`；涉及提示词 / 工具 schema 时另跑 `pnpm test:replay`。

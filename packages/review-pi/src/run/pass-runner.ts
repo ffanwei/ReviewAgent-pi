@@ -41,7 +41,7 @@ import { composeShardInput, type Shard } from "./shard-planner.js";
  * - run 级审计值（`config` / `modelFallback` / `mrFilter` / 真实 `boundary`）
  *   只在单遍或聚合审计出现；分片片内审计不带，`boundary` 传
  *   `{ degraded: false }` 占位。
- * - 单遍 = 目录落在 run 根、无片标签；分片 = `runs/shards/attempt-…/sNN`、
+ * - 单遍 = 目录落在 run 根、无片标签；分片 = `runs/shards/sNN/run-…`、
  *   进度事件带片标签。
  */
 
@@ -147,8 +147,9 @@ export async function buildRunContext(
     runtime: resolved.runtime,
     modelId: resolved.modelId,
     runsRoot: input.runsRoot,
-    runsDir: runDirPath(input.runsRoot),
-    auditRoot: auditDirPath(input.runsRoot),
+    // 显式目录（ADR-0152）：MR 分片 / Repo 组传入；否则保持任务级 runs/audit。
+    runsDir: input.runDir !== undefined ? path.resolve(input.runDir) : runDirPath(input.runsRoot),
+    auditRoot: input.auditDir !== undefined ? path.resolve(input.auditDir) : auditDirPath(input.runsRoot),
     persistRecord: input.persistRecord !== false,
     boundary: resolved.boundary,
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),
@@ -212,7 +213,7 @@ export interface BuiltPass {
   readonly input: ReviewPassInput;
   readonly label: ShardLabel;
   readonly files: readonly string[];
-  /** 本遍产物目录（单遍 = run 根；分片 = `runs/shards/attempt-…/sNN`） */
+  /** 本遍产物目录（单遍 = run 根；分片 = `runs/shards/sNN/run-…`） */
   readonly runDir: string;
 }
 
@@ -757,12 +758,9 @@ export function buildPass(
     total: descriptor.total,
   };
   const dirName = shardDirName(descriptor.shard.index);
-  const runDir = path.join(
-    context.runsDir,
-    "shards",
-    attemptName(context.startedAt),
-    dirName,
-  );
+  // ADR-0152：单元在前、执行实例在后——`shards/sNN/run-<entryTs>/`。
+  const entry = runEntryName(context.startedAt);
+  const runDir = path.join(context.runsDir, "shards", dirName, entry);
   return {
     input: {
       ...common,
@@ -772,12 +770,7 @@ export function buildPass(
         ? { shardTruncation: descriptor.shard.truncated }
         : {}),
       runDir,
-      auditDir: path.join(
-        context.auditRoot,
-        "shards",
-        attemptName(context.startedAt),
-        dirName,
-      ),
+      auditDir: path.join(context.auditRoot, "shards", dirName, entry),
       // 全局边界 / 预过滤 / 配置只在聚合审计记一次：片内审计不带这三项
       boundary: { degraded: false },
       shard: label,
@@ -789,9 +782,9 @@ export function buildPass(
   };
 }
 
-/** attempt 目录名 = run 入口 `startedAt`（仅目录名，不是 runId） */
-export function attemptName(startedAt: Date): string {
-  return `attempt-${buildRunId(startedAt)}`;
+/** 一次 CLI 调用的执行实例目录名（所有片共享；不是片重试序号） */
+export function runEntryName(startedAt: Date): string {
+  return `run-${buildRunId(startedAt)}`;
 }
 
 /** 片号两位化（与分片目录名 sNN 同形） */

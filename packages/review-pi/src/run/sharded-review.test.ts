@@ -481,11 +481,13 @@ test("第二片失败：退出抛错、不写聚合产物，已完成的片产�
   // 聚合产物一律不写
   expect(existsSync(path.join(runsRoot, "runs", "run.json"))).toBe(false);
   expect(existsSync(path.join(runsRoot, "runs", "reviews_all.json"))).toBe(false);
-  // 第 1 片的产物保留（s01 目录里应有转录与 reviews_all.json）
+  // 第 1 片的产物保留（shards/s01/run-…/ 里应有转录与 reviews_all.json）
   const shardsDir = path.join(runsRoot, "runs", "shards");
-  const attempts = existsSync(shardsDir) ? readdirSync(shardsDir) : [];
-  expect(attempts).toHaveLength(1);
-  const shardOneDir = path.join(shardsDir, attempts[0] as string, "s01");
+  const shardNames = existsSync(shardsDir) ? readdirSync(shardsDir) : [];
+  expect(shardNames.sort()).toEqual(["s01", "s02"]);
+  const s01Entries = readdirSync(path.join(shardsDir, "s01"));
+  expect(s01Entries).toHaveLength(1);
+  const shardOneDir = path.join(shardsDir, "s01", s01Entries[0] as string);
   expect(existsSync(shardOneDir)).toBe(true);
   const files = readdirSync(shardOneDir);
   expect(files.some((file) => file.startsWith("session-"))).toBe(true);

@@ -243,9 +243,22 @@ export function runRecordPath(runsRoot: string): string {
   return path.join(runDirPath(runsRoot), "run.json");
 }
 
+/** 显式 run 目录下的记录文件：`<runDir>/run.json`（Phase 2 显式目录） */
+export function runRecordPathAt(runDir: string): string {
+  return path.join(path.resolve(runDir), "run.json");
+}
+
 /** 落盘记录（mkdir 递归 + 2 空格缩进 + 尾随换行）；失败显式抛错 */
 export async function writeRunRecord(runsRoot: string, record: RunRecord): Promise<string> {
-  const filePath = runRecordPath(runsRoot);
+  return writeRunRecordAt(runDirPath(runsRoot), record);
+}
+
+/**
+ * 落盘到**显式 run 目录**（`<runDir>/run.json`）。MR 分片 / Repo 组用显式
+ * `runDir` 时走这里，不再从 `runsRoot` 反推（ADR-0152）。
+ */
+export async function writeRunRecordAt(runDir: string, record: RunRecord): Promise<string> {
+  const filePath = runRecordPathAt(runDir);
   try {
     await mkdir(path.dirname(filePath), { recursive: true });
     await writeFile(filePath, `${JSON.stringify(record, null, 2)}\n`, "utf8");

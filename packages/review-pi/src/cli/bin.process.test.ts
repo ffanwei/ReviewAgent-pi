@@ -4772,12 +4772,12 @@ test(
       expect(repoLog).toContain("fullRepoReportReviewResult");
       // B-02：组检视过程写组自己的日志（即使 --no-progress 没有事件行，也留下
       // 带作用域标签的日志头），顶层日志只留调度、组结果与上报行。
-      const groupDirs = readdirSync(path.join(outDir, "runs"), { withFileTypes: true })
+      const groupDirs = readdirSync(path.join(outDir, "runs", "groups"), { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && /^g\d{3}-/.test(entry.name))
         .map((entry) => entry.name);
       expect(groupDirs).toHaveLength(1);
       const groupLog = readFileSync(
-        path.join(outDir, "runs", groupDirs[0] as string, "review-pi.log"),
+        path.join(outDir, "runs", "groups", groupDirs[0] as string, "attempt-01", "review-pi.log"),
         "utf8",
       );
       expect(groupLog).toContain("# scope: group 1");

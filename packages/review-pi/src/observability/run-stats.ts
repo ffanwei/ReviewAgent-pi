@@ -710,8 +710,13 @@ function shardRunEntry(
 }
 
 function attemptOf(file: string): string | undefined {
-  const match = /(?:^|\/)shards\/(attempt-[^/]+)\//.exec(file);
-  return match?.[1];
+  // ADR-0152：MR 执行实例目录为 `shards/sNN/run-<entryTs>/`。
+  const current = /(?:^|\/)shards\/s\d+\/(run-[^/]+)\//.exec(file);
+  if (current !== null) {
+    return current[1];
+  }
+  // 旧布局只读兼容一个 minor：`shards/attempt-<ts>/sNN/`。
+  return /(?:^|\/)shards\/(attempt-[^/]+)\/s\d+\//.exec(file)?.[1];
 }
 
 function tokenStats(usage: LlmUsage): RunStats["tokens"] {
