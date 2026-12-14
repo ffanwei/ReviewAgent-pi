@@ -38,7 +38,7 @@
 │   ├── run.json
 │   ├── reviews_all.json
 │   ├── reviews_submit.json         # 过滤后、逐文件上报集
-│   ├── reviews_eval.json          # 测评视图（submit 投影）
+│   ├── reviews_eval.json          # 测评视图（本地过滤口径）
 │   ├── reviews_tips_zh.json       # [临时] 旧名别名，同内容；一个 minor 后删除
 │   ├── session-<runId>.json
 │   ├── opencode/session-<runId>.json
@@ -60,7 +60,7 @@ cwd：review-result.json、.review-pi-session.json（仅 MR）
 │   ├── run.json                  # shards[] 索引
 │   ├── reviews_all.json          # 合并后
 │   ├── reviews_submit.json       # 合并后、逐文件上报集（带 shard 字段）
-│   ├── reviews_eval.json         # 测评视图（submit 投影）
+│   ├── reviews_eval.json         # 测评视图（本地过滤口径）
 │   ├── reviews_tips_zh.json      # [临时] 旧名别名，同内容；一个 minor 后删除
 │   ├── review-pi.log
 │   ├── review-stats.json
@@ -98,7 +98,7 @@ cwd：review-result.json、.review-pi-session.json（仅 MR）
 │   ├── run.json                  # 任务级记录，groups[] 索引
 │   ├── reviews_all.json          # 任务级合并 findings（过滤前）
 │   ├── reviews_submit.json       # 任务级逐文件上报集（过滤后，带 group 字段）
-│   ├── reviews_eval.json         # 测评视图（submit 投影）
+│   ├── reviews_eval.json         # 测评视图（本地过滤口径）
 │   ├── reviews_tips_zh.json      # [临时] 旧名别名，同内容；一个 minor 后删除
 │   ├── history-tips-invalidation.json  # 失效检查结果（功能启用时）
 │   ├── review-pi.log
@@ -262,7 +262,7 @@ MR 与 Repo 统一为两份「意见」文件，其他文件只承担元数据 /
 | `reviews_submit.json` | **过滤后、逐文件上报集**（带 `shard` / `group`） | 共享过滤管线 | 任务级 |
 | `repo-review-result.json` | 运行元数据 + 覆盖 + 组状态 | — | 任务级（不承担 findings 真源） |
 | `mcp.json` | 原始 tool 调用日志 | — | 任务级（排障，不稳定契约） |
-| `reviews_eval.json` | **submit 投影**（测评视图）：`files` 中非空 `reviewTips` 的数组；旧名 `reviews_tips_zh.json` 兼容一个 minor | 与 submit 同 | 任务级；PR / Repo 都产 |
+| `reviews_eval.json` | **本地过滤口径的测评视图**（genericReview + 置信度 + 严重级；`code` 不可读仍保留）；旧名 `reviews_tips_zh.json` 兼容一个 minor | 本地过滤链 | 任务级；PR / Repo 都产 |
 
 > 单元目录（MR 片 / Repo 组）不再放意见副本；`run.json` 与审计是运行记录，不作为意见真源。按 D10，`run.json.baseline.findings` 与审计 `findings` **暂时保留全量**；去重 / 审计瘦身留作后续。
 
@@ -399,30 +399,32 @@ eval 视图保留 12 个必选键，并可选带上 `skillName` / `ruleSkillName
 - 文件条目是 `filePath` + `reviewTips` 的**超集**：额外带 `shard` / `group` / `attempt` / `ok` / `reason`；忽略未知键的读者仍可读。
 - 顶层信封不同：测评文件是数组，submit 是带 `files` 的对象。
 
-投影：
+生成方式（本地过滤口径）：
 
 ```text
 reviews_eval.json =
-  reviews_submit.files
-    .filter(file => file.reviewTips.length > 0)
-    .map(file => ({
-      filePath: file.filePath,
-      reviewTips: file.reviewTips.map(tip => pick(tip, TIP_EVAL_KEYS)),
-    }))
+  findings
+    .filter(genericReview not suppressed)
+    .filter(confidence >= limits.confidence.min)
+    .filter(severity >= limits.severity.min)
+    → 12-key tip (code may be "" when the source line is unreadable)
 ```
 
 `TIP_EVAL_KEYS` = 12 个必选键 + `skillName` + `ruleSkillName`；严格测评端可改为 12 键。
 
-口径：**A 已定**（测评口径 = 实际提交）。
+口径：**本地过滤口径**（与旧 `reviews_tips_zh.json` 一致，只多了可选 skill 归属）。
 
-- `reviews_eval.json` = submit 投影，**PR / Repo 都产**，路径统一为 `<task>/runs/reviews_eval.json`；
-- 不论有没有意见都写：无上报时写 `[]`，测评系统不会遇到“文件时有时无”；
+- `reviews_eval.json` 不是 `reviews_submit.json` 的投影；`code` 不可读的意见仍保留在
+  eval（`code: ""`），但不进入实际投递；差异由 submit 的 `excluded[]` 解释；
+- `reviews_eval.json` **PR / Repo 都产**，路径统一为 `<task>/runs/reviews_eval.json`；
+- 不论有没有意见都写：无意见时写 `[]`，测评系统不会遇到“文件时有时无”；
 - PR 的 cwd `review-result.json` 写同内容副本；Repo 不写 cwd；
-- 旧口径（本地全量合格）不再产出；测评基线会从“本地全量”变为“实际提交”，需要同步。
+- 实际提交集用于交付审计，不作为测评基线——避免快照缺文件 / 行号越界等环境问题
+  被误读成“模型少报了意见”。
 
 ### 兼容与退场
 
-- `reviews_eval.json`：新的测评契约，按 submit 投影产出，PR / Repo 都写。
+- `reviews_eval.json`：测评契约，按本地过滤口径产出，PR / Repo 都写。
 - `reviews_tips_zh.json`：旧名，一个 minor 内双写同内容，供未迁移的脚本读取；随后删除。
 - `repo-review-result.json`：保留名字与位置；过渡期允许继续内嵌 `findings`，下个大版本移除并改为 `reviewsPath` / `reviewsSubmitPath` 引用。
 
@@ -446,13 +448,13 @@ reviews_eval.json =
 
 ### Phase 1 · 共享意见管线（`reviews_all` / `reviews_submit`）
 
-- 抽出共享过滤谓词（genericReview → 置信度 → 严重级 → 片/组归属 → filePath → 源码行）与共享 submit 投影器，MR `shard-report.ts` 与 Repo `full-repo-report.ts` 共用。
+- 抽出共享过滤谓词（genericReview → 置信度 → 严重级 → 片/组归属 → filePath → 源码行）与共享 submit 采集器 / eval 投影，MR `shard-report.ts` 与 Repo `full-repo-report.ts` 共用。
 - 补齐 Repo 的置信度 / 严重级过滤（D9）。
 - MR / Repo 只在**任务级**写：
   - `reviews_all.json`（复用现有信封，过滤前全量，每条带 `shard` / `group` / `attempt` 来源）；
   - `reviews_submit.json`（过滤后逐文件上报集，带 `shard` / `group`、空 tips 文件、`ok` / `reason` 与 `excluded[]`）。
 - 删除片 / 组级 `reviews_all.json` 副本；如确有消费方，保留一个 minor 的只读兼容。
-- `reviews_eval.json` 新增（submit 投影）；旧名 `reviews_tips_zh.json` 一个 minor 内双写同内容。
+- `reviews_eval.json` 新增（本地过滤口径，code 可空）；旧名 `reviews_tips_zh.json` 一个 minor 内双写同内容。
 - 测试：过滤链单测 + `reviews_submit` 形状 golden + MCP 关闭时仍产出。
 - 文档：`skills/review-pi/references/output-contract.md`、设计文档 6.2。
 
@@ -522,7 +524,7 @@ reviews_eval.json =
 
 | ID | 决策 | 建议 |
 |---|---|---|
-| D1 | Repo 是否产测评视图 | **产** `reviews_eval.json`（submit 投影），与 PR 同路径同格式；旧名 `reviews_tips_zh.json` 一个 minor 后移除。同步修正设计文档里「组内有 tips」的旧描述 |
+| D1 | Repo 是否产测评视图 | **产** `reviews_eval.json`（本地过滤口径），与 PR 同路径同格式；旧名 `reviews_tips_zh.json` 一个 minor 后移除。同步修正设计文档里「组内有 tips」的旧描述 |
 | D2 | Repo 聚合结果位置与命名 | **不改名**为 `reviews_all.json`（与 findings 封装 schema 不同）；保留 `<task>/repo-review-result.json` 作为元数据/覆盖/组状态的对外契约，未来移除其中内嵌的 `findings`，改为引用 `reviews_all.json` / `reviews_submit.json` |
 | D3 | `--out` | 一个 minor 内保留；随后与 `--tasks-dir` / `--taskId` 对齐并弃用 |
 | D4 | MR 执行实例命名 | 统一为 `run-<entryTs>`（一次 CLI 调用，所有片共享），不再叫 `attempt`；Repo 保留 `attempt-<NN>` 表示单组重试 |
@@ -536,7 +538,7 @@ reviews_eval.json =
 | D12 | `repo-review-result.json` / `repo-spike-result.json` 退场 | `repo-spike-result.json` **立即停写**（无独特内容，旧脚本兼容一个 minor）；`repo-review-result.json` 一个 minor 内保留为兼容视图，`run.json` 吸收 `files` / `skippedFiles` / `coverage` / `errors` 后移除 |
 | D13 | `history-tips-*` 位置 | `history-tips-verdicts.json` 是缓存 → `<task>/state/`；`history-tips-invalidation.json` 是结果 → `<task>/runs/`。二者都不进 PR |
 | D14 | 文件命名分隔符 | **建议保留语义分族**：`reviews_*` 下划线（意见文档），其余 kebab-case，短记录无分隔。`review-stats.json` 不改 `review_stats.json`；若要去前缀，改 `stats.json`。全量统一只在 major 做，优先 kebab-case |
-| D15 | 测评系统兼容 | **已定 A（实际提交）**：`reviews_submit.json.reviewTips` 固定 12 键 + 可选 `skillName` / `ruleSkillName`；测评文件新名 `reviews_eval.json` = submit 投影，PR / Repo 都产在 `<task>/runs/`，无意见写 `[]`；严格 schema 的测评端只取 12 键；旧名 `reviews_tips_zh.json` 双写一个 minor；基线切换为“实际提交” |
+| D15 | 测评系统兼容 | **本地过滤口径**：`reviews_submit.json.reviewTips` 固定 12 键 + 可选 `skillName` / `ruleSkillName`；`reviews_eval.json` = genericReview + 置信度 + 严重级过滤后的 12 键视图（`code` 不可读仍保留），**不等于** submit 投影；PR / Repo 都产在 `<task>/runs/`，无意见写 `[]`；严格 schema 的测评端只取 12 键；旧名 `reviews_tips_zh.json` 双写一个 minor；实际提交集只用于交付审计 |
 
 ## 9. 明确不做
 

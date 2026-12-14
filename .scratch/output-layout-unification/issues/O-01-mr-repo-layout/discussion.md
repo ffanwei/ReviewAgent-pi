@@ -642,3 +642,28 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 - `reviews_all.json` 每条 finding 的 `shard` / `group` / `attempt` 来源字段随
   任务级收敛一起做（Phase 2/3）：MR 可从 `shard.files` 投影，Repo 需要先有
   任务级 `run.json.groups[]` 才能稳定归属。
+
+## 2026-12-14 · 修订：eval 改回本地过滤口径
+
+问题：Phase 1 把 `reviews_eval.json` 定义为 `reviews_submit.json` 的投影，导致
+源码行不可读（文件不在快照 / 行号越界）的候选从 eval 消失。旧
+`reviews_tips_zh.json` 并不会因为 `code` 读不到而丢条目——它允许 `code: ""`。
+
+判断：submit 与 eval 回答的是两个问题。
+
+- submit：平台实际收到了什么（交付审计，含失败原因）；
+- eval：模型产出了哪些合格意见（测评视图）。
+
+快照缺文件是环境问题，不应让测评看到的意见数取决于快照完整度。决定：
+
+- `reviews_eval.json` = genericReview + 置信度 + 严重级过滤后的本地视图；
+  `code` 不可读仍保留（`code: ""`），12 键 + 可选 skill 归属不变；
+- `reviews_submit.json` 保持实际投递语义；未进入投递的条目不放进
+  `reviewTips`，由 `excluded[]` 解释（`code-unreadable` / `below-confidence` /
+  `below-severity` / `out-of-shard`）；
+- 两者不再强绑定；测评基线保持“本地过滤后的合格意见”，实际提交集只用于
+  交付审计。
+
+实现：MR 交付直接用 `assembleUnifiedTips` 的 tips（旧口径）；Repo 在命令收尾
+从 `repo-review-result.json.findings` 过滤 genericReview 抑制键后，
+用 `assembleUnifiedTips` 生成任务级 eval。`projectEvalDocument` 删除。

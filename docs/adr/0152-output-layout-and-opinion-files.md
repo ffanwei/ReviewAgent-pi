@@ -51,16 +51,20 @@ MR 与 Repo 共享 `<runsRoot>/{runs,audit}` 内核（ADR-0032），但分片 / 
 | 文件 | 语义 |
 |---|---|
 | `runs/reviews_all.json` | 过滤前全量真源；每条 finding 带 `shard` / `group` / `attempt` 来源；skill 归属沿用 ADR-0145 |
-| `runs/reviews_submit.json` | 过滤后逐文件上报集；对象信封 + `files[]` + `ok` / `reason` / `excluded[]` |
-| `runs/reviews_eval.json` | 测评输入视图 = `reviews_submit.json` 投影；顶层数组 + 12 键 tip |
+| `runs/reviews_submit.json` | **实际逐文件投递结果**；对象信封 + `files[]` + `ok` / `reason` / `excluded[]` |
+| `runs/reviews_eval.json` | **本地过滤口径的测评视图**（genericReview + 置信度 + 严重级）；顶层数组 + 12 键 tip |
 
 - `reviews_submit.json` 的 `reviewTips` 复用 `ReviewTipLike` 12 键，**不是** MCP 报文的 8 字段；MCP 报文是它的投影；
 - `reviews_eval.json` 只取 12 个必选键 + 可选 `skillName` / `ruleSkillName`，与旧 `reviews_tips_zh.json` 同形；
+- `reviews_eval.json` **不是** submit 的投影：源码行读不到（`code: ""`）的意见仍保留在 eval，
+  但不进入实际投递；差异由 `reviews_submit.json.excluded[]`（`code-unreadable` 等）解释；
+- 这样 eval 反映模型产出的合格意见，不受快照完整度 / MCP 传输影响；submit 保持交付审计语义；
 - `reviews_tips_zh.json` 作为旧名别名双写一个 minor，随后删除；
-- 无上报时 `reviews_eval.json` 写 `[]`；
+- 无意见时 `reviews_eval.json` 写 `[]`；
 - PR 与 Repo 都产三份文件，路径一致。
 
-测评口径从「本地全量合格」切换为「实际提交」（A 口径）；基线需要同步。
+测评口径保持「本地过滤后的合格意见」（相对旧 `reviews_tips_zh.json` 只多了可选 skill 归属）；
+实际提交集用于交付审计，不直接作为测评基线。
 
 ### 4. 共享过滤管线
 
@@ -118,7 +122,9 @@ Repo 新增任务级 `runs/run.json`（`groups[]` 索引）与 `audit/<aggRunId>
 ## Consequences
 
 - **破坏性路径变更**：Repo 组目录与 MR 分片路径都变；调用方需按兼容窗口迁移。
-- **测评口径变化**：`reviews_eval.json` 从本地全量变为实际提交；需要同步基线。
+- **测评口径**：`reviews_eval.json` 保持“本地过滤后的合格意见”，`code` 不可读仍保留；
+  与旧 `reviews_tips_zh.json` 的差异只在可选 skill 归属。（实际投递集另由
+  `reviews_submit.json` 承担，不作为测评基线。）
 - **Repo 上报变少**：置信度 / 严重级过滤补齐后，低分意见不再上报。
 - **收益**：一套寻址规则；任务级记录 / 审计齐全；`export` 对 Repo 可用；意见副本收敛为两份权威文件。
 

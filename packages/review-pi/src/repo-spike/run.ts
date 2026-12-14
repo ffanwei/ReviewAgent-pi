@@ -31,7 +31,7 @@ import {
   summarizeUsage,
   type UsageLedgerSummary,
 } from "../observability/usage-ledger.js";
-import { mergeShardFindings } from "../run/findings-merge.js";
+import { findingMergeKey, mergeShardFindings } from "../run/findings-merge.js";
 import { runReviewOutcome, type ReviewRunResult } from "../run/review-run.js";
 import { buildRepoCoverage, coverageIsConsistent } from "./coverage.js";
 import { enumerateRepoFiles } from "./enumerate.js";
@@ -713,12 +713,21 @@ export async function runRepoSpike(
       // 上面跳过，不会重报。失败只留一行，不改变组状态与退出码。
       if (outcome.status === "reviewed" && deps.onGroupReviewed !== undefined) {
         try {
+          const presentationFindings =
+            outcome.presentationFindings ?? outcome.findings ?? [];
+          const presentationKeys = new Set(
+            presentationFindings.map((finding) => findingMergeKey(finding)),
+          );
+          const suppressedMergeKeys = (outcome.findings ?? [])
+            .map((finding) => findingMergeKey(finding))
+            .filter((key) => !presentationKeys.has(key));
           await deps.onGroupReviewed({
             index: outcome.index,
             key: outcome.key,
             files: outcome.files,
-            findings: outcome.presentationFindings ?? outcome.findings ?? [],
+            findings: presentationFindings,
             ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
+            ...(suppressedMergeKeys.length > 0 ? { suppressedMergeKeys } : {}),
             ...(outcome.skillByMergeKey !== undefined && outcome.skillByMergeKey.size > 0
               ? { skillByMergeKey: outcome.skillByMergeKey }
               : {}),

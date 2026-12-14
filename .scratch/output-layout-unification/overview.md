@@ -48,7 +48,7 @@ cwd：review-result.json（= reviews_eval 副本）、.review-pi-session.json
 │   ├── run.json                    # shards[] 索引
 │   ├── reviews_all.json            # 合并后，每条带 shard
 │   ├── reviews_submit.json         # 合并后，每条带 shard
-│   ├── reviews_eval.json           # submit 投影
+│   ├── reviews_eval.json           # 本地过滤口径
 │   ├── reviews_tips_zh.json        # 临时别名
 │   ├── review-pi.log
 │   ├── review-stats.json
@@ -81,7 +81,7 @@ cwd：review-result.json、.review-pi-session.json
 │   ├── run.json                    # groups[] 索引
 │   ├── reviews_all.json            # 任务级合并，带 group/attempt
 │   ├── reviews_submit.json         # 任务级逐文件上报，带 group
-│   ├── reviews_eval.json           # submit 投影
+│   ├── reviews_eval.json           # 本地过滤口径
 │   ├── reviews_tips_zh.json        # 临时别名
 │   ├── history-tips-invalidation.json
 │   ├── review-pi.log
@@ -110,7 +110,7 @@ Repo 没有 cwd 副产物；`repo-spike-result.json` 不再产出。
 |---|---|---|
 | `reviews_all.json` | `<task>/runs/` | **过滤前全量真源**；每条带 `shard` / `group` / `attempt`；skill 归属 `skillName` / `ruleSkillName` / `ruleId` |
 | `reviews_submit.json` | `<task>/runs/` | **过滤后逐文件上报集**；对象信封 + `files[]` + `ok` / `reason` / `excluded[]` |
-| `reviews_eval.json` | `<task>/runs/` | **测评输入视图** = submit 投影；顶层数组 + 12 必选键（+ 可选 skill 字段） |
+| `reviews_eval.json` | `<task>/runs/` | **测评输入视图** = 本地过滤口径（genericReview + 置信度 + 严重级；`code` 可空）；顶层数组 + 12 必选键（+ 可选 skill 字段） |
 | `reviews_tips_zh.json` | `<task>/runs/` | 旧名别名，与 eval 同内容；一个 minor 后删除 |
 
 ### `reviews_submit.json` 字段

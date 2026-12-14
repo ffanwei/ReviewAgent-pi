@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { InvalidatedTip } from "../mcp/task-tools.js";
 import type { Finding } from "../contracts/finding.js";
+import type { SkillAttribution } from "../contracts/run.js";
 import {
   createFullRepoLifecycle,
   createMcpReporter,
@@ -36,10 +37,12 @@ import { describeReportFailure } from "./report-failure.js";
 import { resolveRepoScanSettings } from "./repo-scan-settings.js";
 import {
   SubmitCollector,
-  projectEvalDocument,
   remapSubmitFindingIds,
   writeOpinionFiles,
 } from "./submit-document.js";
+import { readCodeLines } from "./code-lines.js";
+import { assembleUnifiedTips } from "./unified-tips.js";
+import { findingMergeKey } from "../run/findings-merge.js";
 
 /**
  * `repo-spike` 命令执行缝。
@@ -182,6 +185,10 @@ export async function runRepoSpikeCommand(
     },
   });
   let repoRunId: string | undefined;
+  /** 本次进程检视过的组的 genericReview 抑制键（任务级 eval 与 PR 同口径） */
+  const suppressedMergeKeys = new Set<string>();
+  /** Skill 归属：submit / eval 的 tip 可选键（ADR-0144） */
+  const evalSkillByMergeKey = new Map<string, SkillAttribution>();
   let lifecycle: FullRepoLifecycle | undefined;
   /** 按批次串行上报 currentTips（组可能并发完成；MCP 调用保持单链） */
   let batchReportChain: Promise<void> = Promise.resolve();
@@ -218,6 +225,14 @@ export async function runRepoSpikeCommand(
   const runner = invalidation;
   const onGroupReviewed = async (batch: RepoReviewedBatch): Promise<void> => {
     repoRunId ??= batch.runId;
+    for (const key of batch.suppressedMergeKeys ?? []) {
+      suppressedMergeKeys.add(key);
+    }
+    for (const [key, attribution] of batch.skillByMergeKey ?? []) {
+      if (!evalSkillByMergeKey.has(key)) {
+        evalSkillByMergeKey.set(key, attribution);
+      }
+    }
     // 先上报（平台可见优先），再随组入队判定：矩阵同步定案、LLM 候选进
     // 队列异步跑（不阻塞该 worker 取下一组）。
     await reportFullRepoBatch({
@@ -275,8 +290,10 @@ export async function runRepoSpikeCommand(
       repoScanRetrievalMaxReadChars: settings.retrievalMaxReadChars,
       onGroupReviewed,
     });
-    // 任务级意见文件（ADR-0152）：submit + eval（+ 旧名别名）。写失败只留一行，
-    // 不改变组结果与退出码。
+    // 任务级意见文件（ADR-0152）：
+    // - submit = 本次实际逐文件投递结果；
+    // - eval = 本地过滤口径（genericReview + 置信度 + 严重级），code 不可读
+    //   仍保留（`code: ""`）。写失败只留一行，不改变组结果与退出码。
     try {
       const result = await readRepoReviewResult(outDir);
       const submitDoc = remapSubmitFindingIds(
@@ -286,11 +303,21 @@ export async function runRepoSpikeCommand(
         }),
         result.findings,
       );
-      await writeOpinionFiles(
-        runDirPath(outDir),
-        submitDoc,
-        projectEvalDocument(submitDoc),
+      // 任务级 findings 用 `repo-review-result.json` 的合并 id；只排除本次
+      // 已知的 genericReview 抑制项（续跑组没有抑制键，保持原样）。
+      const evalFindings = result.findings.filter(
+        (finding) => !suppressedMergeKeys.has(findingMergeKey(finding)),
       );
+      const codeByFinding = await readCodeLines(common.repoPath, evalFindings);
+      const evalDoc = assembleUnifiedTips({
+        mergedFindings: evalFindings,
+        semanticByMergeKey: new Map(),
+        codeByFinding,
+        minConfidence: config.limits.confidence.min,
+        minSeverity: config.limits.severity.min,
+        skillByMergeKey: evalSkillByMergeKey,
+      }).tips;
+      await writeOpinionFiles(runDirPath(outDir), submitDoc, evalDoc);
     } catch (error) {
       log(
         `review-pi: 意见文件写入失败（${describeReportFailure(error)}），不影响检视结果`,

@@ -12,15 +12,17 @@ import type {
 /**
  * 任务级意见文件（ADR-0152）：
  *
- * - `reviews_submit.json`：过滤后、逐文件上报集（= 平台本应收到的集合）。
+ * - `reviews_submit.json`：实际逐文件上报集（= 平台真正收到的集合）。
  *   从实际逐文件上报循环采集，MCP 关闭时仍写（`transport: none`，
- *   `ok=false` / `reason="mcp-disabled"`）。
- * - `reviews_eval.json`：测评视图，`reviews_submit.json` 的**纯投影**（只保留
- *   有 tips 的文件，每条 tip 只取 12 键 + 可选 skill 归属）。
+ *   `ok=false` / `reason="mcp-disabled"`）；`excluded[]` 解释未进入该集合的
+ *   意见（置信度 / 严重级 / 片外 / 源码行不可读）。
+ * - `reviews_eval.json`：测评视图 = **本地过滤口径**（genericReview +
+ *   置信度 + 严重级），`code` 不可读仍保留（`code: ""`）；由调用方的
+ *   `assembleUnifiedTips` 产出，**不是** submit 的投影。
  * - `reviews_tips_zh.json`：旧名，一个 minor 内与 eval 同内容双写。
  *
- * 纪律：submit 的 `reviewTips` 与 eval 的 tip 逐字段同形（同一个
- * `tip-projection.ts` 产出），不允许两条投影各写一遍。
+ * 纪律：submit 与 eval 的 tip 都用 `tip-projection.ts` 的 12 键投影，
+ * 不允许各自再写一遍字段映射。
  */
 
 export const REVIEWS_SUBMIT_FILENAME = "reviews_submit.json";
@@ -138,29 +140,12 @@ export class SubmitCollector {
 }
 
 /**
- * submit → eval 投影（ADR-0152 口径 A：测评 = 实际提交集）：
- * 只保留有 tips 的文件；每条 tip 只取 12 键 + 可选 skill 归属，
- * submit-only 字段（`shard` / `group` / `attempt` / `ok` / `reason` /
- * `mergeKey`）不进入测评视图。
- */
-export function projectEvalDocument(
-  submit: SubmitDocument,
-): ReviewTipsDocumentLike {
-  return submit.files
-    .filter((file) => file.reviewTips.length > 0)
-    .map((file) => ({
-      filePath: file.filePath,
-      reviewTips: file.reviewTips.map(projectEvalTip),
-    }));
-}
-
-/**
  * 把 submit tips 的片 / 组内 id 重映射成任务级合并后的 id。
  *
  * 上报循环发生在合并之前（MR 片、Repo 组），tip 上的 `id` 是片 / 组内编号；
  * 任务级 `reviews_all.json` 用的是合并重编号后的 `F001…`。用 tip 自带的
- * `mergeKey`（内容键）与合并 findings join，让 submit / eval 能与
- * `reviews_all` 对齐。`mergeKey` 不进入 eval 投影。
+ * `mergeKey`（内容键）与合并 findings join，让 submit 能与 `reviews_all`
+ * 对齐。`mergeKey` 只留 submit，不进 eval。
  */
 export function remapSubmitFindingIds(
   submit: SubmitDocument,
@@ -190,28 +175,10 @@ export function remapSubmitFindingIds(
   };
 }
 
-function projectEvalTip(tip: ReviewTipLike): ReviewTipLike {
-  return {
-    ...(tip.id !== undefined ? { id: tip.id } : {}),
-    code: tip.code,
-    review: tip.review,
-    suggestion: tip.suggestion,
-    category: tip.category,
-    subcategory: tip.subcategory,
-    severity: tip.severity,
-    ...(tip.level !== undefined ? { level: tip.level } : {}),
-    ruleId: tip.ruleId,
-    lineNum: tip.lineNum,
-    source: tip.source,
-    confidence: tip.confidence,
-    ...(tip.skillName !== undefined ? { skillName: tip.skillName } : {}),
-    ...(tip.ruleSkillName !== undefined ? { ruleSkillName: tip.ruleSkillName } : {}),
-  };
-}
-
 /**
- * 落盘任务级三份意见文件：`reviews_submit.json` + `reviews_eval.json` +
- * `reviews_tips_zh.json`（旧名，同 eval 内容）。**失败抛错**——产物即契约。
+ * 落盘任务级三份意见文件：`reviews_submit.json`（实际投递）+
+ * `reviews_eval.json`（本地过滤口径）+ `reviews_tips_zh.json`（旧名，同 eval）。
+ * **失败抛错**——产物即契约。
  */
 export async function writeOpinionFiles(
   dir: string,

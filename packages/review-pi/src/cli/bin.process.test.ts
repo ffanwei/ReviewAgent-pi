@@ -1426,7 +1426,7 @@ function writeMr(diff: string): string {
 }
 
 test(
-  "中文产物：业务关闭也产任务级意见文件（ADR-0152）→ 不可读代码不进提交集，eval 为 []",
+  "中文产物：业务关闭也产任务级意见文件（ADR-0152）→ 不可读代码不进提交集，仍保留在 eval",
   async () => {
     const stub = await startLoopbackStub(oneFindingCorpus());
     try {
@@ -1456,16 +1456,33 @@ test(
       // 六回合检视（ADR-0090：tips 随候选产出，业务关闭零额外调用）
       expect(stub.requests()).toHaveLength(6);
       expect(countOneShotGatewayCalls(stub)).toBe(0);
-      // 任务级意见文件（ADR-0152 A 口径）：本 fixture 的 sample.txt 不在仓快照，
-      // 源码行不可读 ⇒ 该条不进入提交集；eval 稳定为 []。
+      // 任务级意见文件（ADR-0152）：submit 只记实际投递（code 不可读 → excluded）；
+      // eval 走本地过滤口径，code 不可读仍保留（code 空串）。
       const tipsPath = path.join(runsDir, "reviews_tips_zh.json");
       expect(existsSync(tipsPath)).toBe(true);
-      const tips = JSON.parse(readFileSync(tipsPath, "utf8")) as unknown[];
-      expect(tips).toEqual([]);
+      const tips = JSON.parse(readFileSync(tipsPath, "utf8")) as {
+        filePath: string;
+        reviewTips: Record<string, unknown>[];
+      }[];
+      expect(tips).toHaveLength(1);
+      expect(tips[0]?.reviewTips[0]).toMatchObject({
+        id: "F100",
+        code: "",
+        review: "#### [问题描述]\n\n哨兵意见。\n\n#### [影响评估]\n\n仅测试。",
+        suggestion: "#### [重构思路]\n\n无。\n\n#### [修改示例]\n\n```\n无\n```",
+        category: "可靠性",
+        subcategory: "哨兵",
+        severity: "Minor",
+        level: "Minor",
+        ruleId: "",
+        lineNum: 1,
+        source: "common-reviewer",
+        confidence: "Medium",
+      });
       const evalDoc = JSON.parse(
         readFileSync(path.join(runsDir, "reviews_eval.json"), "utf8"),
       ) as unknown[];
-      expect(evalDoc).toEqual([]);
+      expect(evalDoc).toEqual(tips);
       const submit = JSON.parse(
         readFileSync(path.join(runsDir, "reviews_submit.json"), "utf8"),
       ) as {

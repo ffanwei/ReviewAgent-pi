@@ -7,7 +7,6 @@ import {
   REVIEWS_EVAL_FILENAME,
   REVIEWS_SUBMIT_FILENAME,
   SubmitCollector,
-  projectEvalDocument,
   writeOpinionFiles,
 } from "./submit-document.js";
 import type { ReviewTipLike } from "./presentation-projection.js";
@@ -92,59 +91,34 @@ test("submit 文档：来源字段 / 空 tips 文件 / 汇总 / excluded 全部�
   ]);
 });
 
-test("eval 投影：只保留有 tips 的文件，剥掉 submit-only 字段，保留 skill 归属", () => {
-  const submit = collector();
-  submit.recordFile({
-    filePath: "src/a.ts",
-    group: "g001-src",
-    reviewTips: [tip({ skillName: "flow-x", ruleSkillName: "rule-y" })],
-    ok: true,
-    reason: null,
-  });
-  submit.recordFile({
-    filePath: "src/b.ts",
-    group: "g001-src",
-    reviewTips: [],
-    ok: true,
-    reason: null,
-  });
-
-  const evalDoc = projectEvalDocument(
-    submit.build({ runId: "run-1", generatedAt: new Date() }),
-  );
-
-  expect(evalDoc).toHaveLength(1);
-  expect(evalDoc[0]?.filePath).toBe("src/a.ts");
-  const evalTip = evalDoc[0]?.reviewTips[0];
-  expect(evalTip).toMatchObject({
-    id: "F001",
-    code: "export const a = 1;",
-    lineNum: 3,
-    skillName: "flow-x",
-    ruleSkillName: "rule-y",
-  });
-  for (const key of ["mergeKey", "shard", "group", "attempt", "ok", "reason"]) {
-    expect(evalTip).not.toHaveProperty(key);
-  }
-});
-
-test("writeOpinionFiles：submit / eval / 旧名别名同内容落盘", async () => {
+test("writeOpinionFiles：eval 独立于 submit（无 code 的条目仍可落 eval）", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "opinion-files-"));
   dirs.push(dir);
   const submit = collector();
   submit.recordFile({
     filePath: "src/a.ts",
     shard: 1,
-    reviewTips: [tip()],
+    reviewTips: [],
     ok: true,
     reason: null,
   });
+  submit.recordExcluded({
+    findingId: "F001",
+    filePath: "src/a.ts",
+    lineNum: 3,
+    reason: "code-unreadable",
+  });
   const doc = submit.build({ runId: "run-1", generatedAt: new Date("2026-12-14T00:00:00Z") });
-  const evalDoc = projectEvalDocument(doc);
+  // eval 是本地过滤视图：源码行读不到也保留（code 空串）。
+  const evalDoc = [{ filePath: "src/a.ts", reviewTips: [tip({ code: "" })] }];
 
   const written = await writeOpinionFiles(dir, doc, evalDoc);
 
   expect(JSON.parse(readFileSync(written.submitPath, "utf8"))).toEqual(doc);
+  expect(doc.files[0]?.reviewTips).toEqual([]);
+  expect(doc.excluded).toEqual([
+    { findingId: "F001", filePath: "src/a.ts", lineNum: 3, reason: "code-unreadable" },
+  ]);
   const evalText = readFileSync(path.join(dir, REVIEWS_EVAL_FILENAME), "utf8");
   expect(JSON.parse(evalText)).toEqual(evalDoc);
   const aliasText = readFileSync(path.join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8");

@@ -585,35 +585,26 @@ test("deliverSkip：无可检视文件用四节结构，不谎报未发现缺陷
   expect(markdown).not.toContain("### 高优先级意见速览");
 });
 
-test("意见文件（ADR-0152）：submit / eval / 旧名别名落盘，cwd 副本 = eval", async () => {
+test("意见文件（ADR-0152）：submit 记实际投递，eval 保留无 code 条目", async () => {
   const collector = new SubmitCollector({
     mode: "mr",
     taskId: "task-1",
     transport: { kind: "mcp", enabled: true },
     filters: { confidenceMin: 0.5, severityMin: "P3", genericReview: true },
   });
+  // 模拟“源码行不可读”：平台收到该文件的空 tips，条目不进 submit。
   collector.recordFile({
     filePath: "src/a.ts",
     shard: 1,
-    reviewTips: [
-      {
-        id: "F001",
-        code: "handle(input);",
-        review: "review",
-        suggestion: "suggestion",
-        category: "安全",
-        subcategory: "输入校验",
-        severity: "Major",
-        level: "Major",
-        ruleId: "",
-        lineNum: 1,
-        source: "common-reviewer",
-        confidence: "High",
-        mergeKey: "src/a.ts\u00001\u0000未校验的输入",
-      },
-    ],
+    reviewTips: [],
     ok: true,
     reason: null,
+  });
+  collector.recordExcluded({
+    findingId: "F001",
+    filePath: "src/a.ts",
+    lineNum: 1,
+    reason: "code-unreadable",
   });
   const item = finding();
   const { input, dir } = await makeInput({
@@ -628,14 +619,27 @@ test("意见文件（ADR-0152）：submit / eval / 旧名别名落盘，cwd 副�
   expect(outcome.deferredFailure).toBeUndefined();
   const submit = JSON.parse(
     await readFile(join(dir, REVIEWS_SUBMIT_FILENAME), "utf8"),
-  ) as { files: { filePath: string; shard: number; ok: boolean }[]; summary: unknown };
-  expect(submit.files).toMatchObject([{ filePath: "src/a.ts", shard: 1, ok: true }]);
-  expect(submit.summary).toEqual({ files: 1, tips: 1, filesFailed: 0 });
+  ) as {
+    files: { filePath: string; shard: number; reviewTips: unknown[]; ok: boolean }[];
+    summary: unknown;
+    excluded: unknown[];
+  };
+  expect(submit.files).toMatchObject([
+    { filePath: "src/a.ts", shard: 1, reviewTips: [], ok: true },
+  ]);
+  expect(submit.summary).toEqual({ files: 1, tips: 0, filesFailed: 0 });
+  expect(submit.excluded).toEqual([
+    { findingId: "F001", filePath: "src/a.ts", lineNum: 1, reason: "code-unreadable" },
+  ]);
 
   const evalText = await readFile(join(dir, REVIEWS_EVAL_FILENAME), "utf8");
-  const evalDoc = JSON.parse(evalText) as { filePath: string; reviewTips: unknown[] }[];
+  const evalDoc = JSON.parse(evalText) as {
+    filePath: string;
+    reviewTips: { code: string }[];
+  }[];
   expect(evalDoc).toHaveLength(1);
   expect(evalDoc[0]?.filePath).toBe("src/a.ts");
+  expect(evalDoc[0]?.reviewTips[0]).toMatchObject({ code: "" });
   expect(evalDoc[0]?.reviewTips[0]).not.toHaveProperty("mergeKey");
 
   expect(await readFile(join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8")).toBe(evalText);

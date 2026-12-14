@@ -82,8 +82,8 @@ submitted (ADR-0152):
 
 | File | Meaning |
 |---|---|
-| `reviews_submit.json` | Post-filter, per-file submission set (object envelope). Empty-tip files are kept as coverage records. Each file entry carries `shard` (MR), `group` / `attempt` (repo), `ok` / `reason`. `excluded[]` explains findings dropped by the shared filter chain (`below-confidence`, `below-severity`, `out-of-shard`, `code-unreadable`). |
-| `reviews_eval.json` | Evaluation view: a projection of `reviews_submit.json` (only files with tips, tips keep 12 keys + optional `skillName` / `ruleSkillName`). Always written; `[]` when nothing was submitted. |
+| `reviews_submit.json` | **Actual per-file delivery result** (object envelope). Empty-tip files are kept as coverage records. Each file entry carries `shard` (MR), `group` / `attempt` (repo), `ok` / `reason`. `excluded[]` explains findings not delivered (`below-confidence`, `below-severity`, `out-of-shard`, `code-unreadable`). |
+| `reviews_eval.json` | Evaluation view = **local filter** (genericReview + confidence + severity). Tips keep 12 keys + optional `skillName` / `ruleSkillName`; `code` may be `""` when the source line is unreadable. Not a projection of `reviews_submit.json`. Always written; `[]` when empty. |
 | `reviews_tips_zh.json` | Temporary alias of `reviews_eval.json`, removed after one minor. |
 
 `reviews_submit.json` shape:
@@ -151,10 +151,16 @@ Top-level shape is a plain array of file groups:
   (`GEN-SQL-001`), skill names and free-form labels yield an empty `ruleId`
   here and `null` in MCP.
 - Optional `skillName` / `ruleSkillName` carry skill attribution (ADR-0144).
+- `code` is the source line at `file:line`. When it cannot be read (file absent
+  from the snapshot, line out of range), eval keeps the tip with `code: ""`;
+  the same finding is not delivered over MCP and appears in
+  `reviews_submit.json.excluded[]` as `code-unreadable`.
 - Filters (`limits.confidence.min`, `limits.severity.min`) affect the submit
   set and eval view **only**; stdout / `reviews_all.json` stay complete.
-- Evaluation baseline is the **actually submitted set** (ADR-0152 option A),
-  not every locally eligible finding.
+- Evaluation baseline is the **local filtered view** (genericReview +
+  confidence + severity), not the MCP delivery set. This keeps environment
+  gaps (missing snapshot files, out-of-range lines) from looking like missing
+  findings.
 
 ## Artifacts
 
@@ -165,8 +171,8 @@ Given `--tasks-dir <root>` and `--taskId <id>`:
 ├── runs/
 │   ├── run.json                 # RunRecord (usage, timing)
 │   ├── reviews_all.json         # { generatedAt, runId, caseId, model, findings, ... }
-│   ├── reviews_submit.json      # post-filter per-file submission set
-│   ├── reviews_eval.json        # evaluation projection of submit (always written)
+│   ├── reviews_submit.json      # actual per-file delivery result
+│   ├── reviews_eval.json        # local-filtered evaluation view (always written)
 │   ├── reviews_tips_zh.json     # temporary alias of reviews_eval.json
 │   ├── session-*.json           # transcripts (main + rule-skill sessions)
 │   ├── request-timeline.jsonl   # per-request timing (diagnostics)
