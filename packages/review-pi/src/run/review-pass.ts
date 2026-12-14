@@ -46,6 +46,7 @@ import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import type { ToolBudgetLimits } from "../shared/config-limits.js";
+import { reviewPriorityFor } from "../shared/config-limits.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
@@ -60,7 +61,7 @@ import {
   closeCoverage,
   truncatedRangesFromShardRecords,
 } from "./coverage-ledger.js";
-import { SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT } from "../loop/system-prompt.js";
+import { systemPromptFor } from "../loop/system-prompt.js";
 import { repairFilePaths } from "../finding/path-repair.js";
 import { repairCoverageGaps } from "./coverage-repair.js";
 import { createDetachedUsageScope, summarizeUsage, type UsageScope } from "../observability/usage-ledger.js";
@@ -457,10 +458,11 @@ async function executeReviewPass(
   coverage: CoverageLedger,
   usageScope: UsageScope,
 ): Promise<ReviewPassResult> {
-  // Zone A 按输入语义二选一：MR 缺省仍是 SYSTEM_PROMPT（逐字节不变）；
-  // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
-  // lite 只在 MR 路径启用：追加一段模式说明，不改六阶段正文（full 字节不变）。
-  const baseSystemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  // Zone A 按 (reviewMode × priority) 选档：precision 恒回 base（逐字节不变）；
+  // repo / MR 的 balanced/recall 用各自变体。
+  // lite 只在 MR 路径启用：追加一段模式说明，不改选档后的正文（full 字节不变）。
+  const priority = reviewPriorityFor(input.reviewMode, input.runtime.limits.reviewPriority);
+  const baseSystemPrompt = systemPromptFor(input.reviewMode ?? "diff", priority);
   const systemPrompt =
     input.lite === true && input.reviewMode !== "repo"
       ? `${baseSystemPrompt}\n\n${LITE_SYSTEM_PROMPT_NOTE}`

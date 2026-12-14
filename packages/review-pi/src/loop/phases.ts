@@ -7,6 +7,7 @@
 // 阶段语义（六阶段骨架，每个单元恰好各执行一次）：
 // 1. Change Understanding → 2. Risk Classification → 3. Context Decision
 // → 4. Context Retrieval → 5. Deep Reasoning → 6. Evidence Verification
+import type { ReviewPriorityMode } from "../shared/config-limits.js";
 import { PLAIN_TIPS_CLAUSE } from "./tips-style.js";
 import { TIPS_SECTION_CONTRACT } from "./tips-sections.js";
 
@@ -117,6 +118,51 @@ export const SCAN_PHASE_INSTRUCTIONS: readonly string[] = [
 "complete" 为 true 表示评审完成、无需下一轮；false 表示需要再评审一轮。`,
 ] as const;
 
+// ---- 检视优先级（ADR-0153）：Phase 5/6 范围句 ----
+//
+// `PHASE_INSTRUCTIONS` / `SCAN_PHASE_INSTRUCTIONS` 本体逐字节冻结；变体只做
+// replace 派生。precision 返回原文；balanced / recall 只换对应范围句。
+
+/** MR precision Phase 5 范围句（A4，base 原文） */
+export const MR_PRECISION_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、由本次变更引入或加重、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
+
+/** MR balanced Phase 5 范围句（A5，S-09 实测文案） */
+export const MR_BALANCED_PHASE5_SCOPE =
+  "报告本次 diff 新增/修改行直接支撑、由本次变更引入或加重的潜在问题与可疑设计后果，并说明行为影响（这段代码做了什么 → 会导致什么）；无法确定是否为作者有意为之的行为，以「事实+后果」陈述报出、交由作者确认，不要因存疑而不报，也不要把「可能是设计意图」当作不报的理由。已确认的缺陷照常给出具体失败场景。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
+
+/** MR recall Phase 5 范围句（B2，C-13 实测文案） */
+export const MR_RECALL_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；search_code 的命中只能作为上下文，不能单独发起候选。";
+
+/** MR precision Phase 6 判句（base 原文） */
+export const MR_PRECISION_PHASE6_VERDICT =
+  "若候选不是本次变更引入或加重、位置不在本遍 diff 的变更 hunk 内、或只有 search_code 上下文而没有 diff 证据，判 pass=false。";
+
+/** MR recall Phase 6 判句（B3，去掉「引入或加重」来源判定） */
+export const MR_RECALL_PHASE6_VERDICT =
+  "若候选位置不在本遍 diff 的变更 hunk 内、或只有 search_code 上下文而没有 diff 证据，判 pass=false。";
+
+/** SCAN precision Phase 5 范围句（base 原文） */
+export const SCAN_PRECISION_PHASE5_SCOPE =
+  "只报仓库中已存在代码里、有具体失败场景、且修复能避免真实缺陷的问题；finding 位置必须指向真实文件行。search_code 的命中只能作为上下文，不能单独发起候选。不要报测试缺失、文档/注释/命名/格式类建议。";
+
+/** SCAN balanced Phase 5 范围句（新写草案，零实测） */
+export const SCAN_BALANCED_PHASE5_SCOPE =
+  "报告仓库中已存在代码里的潜在问题与可疑设计，并说明行为影响（这段代码做了什么 → 会导致什么）；无法确定是否为有意设计的，以「事实+后果」陈述报出、交由维护者确认，不要因存疑而不报；已确认的缺陷照常给出具体失败场景。finding 位置必须指向真实文件行。search_code 的命中只能作为上下文，不能单独发起候选。仍不要报测试缺失、文档/注释/命名/格式类建议。";
+
+/** SCAN recall Phase 5 范围句（新写草案，零实测） */
+export const SCAN_RECALL_PHASE5_SCOPE =
+  "报告仓库中已存在代码里的问题，包括潜在问题、可疑设计与维护性隐患；无法确定是否为有意设计的，以「事实+后果」陈述报出、交由维护者确认。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议。finding 位置必须指向真实文件行。search_code 的命中只能作为上下文，不能单独发起候选。";
+
+/** SCAN precision Phase 6 判句（base 原文） */
+export const SCAN_PRECISION_PHASE6_VERDICT =
+  "若候选没有具体失败场景、位置不在真实文件内、或只有 search_code 上下文而没有代码证据，判 pass=false。";
+
+/** SCAN balanced/recall Phase 6 判句（只去定性判据，保留位置/证据） */
+export const SCAN_RELAXED_PHASE6_VERDICT =
+  "若候选位置不在真实文件内、或只有 search_code 上下文而没有代码证据，判 pass=false。";
+
 export const PHASE_COUNT = PHASE_INSTRUCTIONS.length;
 
 /**
@@ -145,13 +191,14 @@ export function buildStageInstruction(
   skipTestFiles: boolean,
   compression: "off" | "compact",
   reviewMode: "diff" | "repo" = "diff",
+  priority: ReviewPriorityMode = "precision",
 ): string {
   if (reviewMode === "repo") {
     const instruction = SCAN_PHASE_INSTRUCTIONS[index];
     if (instruction === undefined) {
       throw new Error(`missing scan phase instruction at index ${String(index)}`);
     }
-    return instruction;
+    return applyScanPriority(instruction, index, priority);
   }
   if (compression === "compact") {
     if (index === 0) {
@@ -161,11 +208,55 @@ export function buildStageInstruction(
       return COMPACT_CONTEXT_DECISION;
     }
   }
-  return buildPhaseInstruction(index, skipTestFiles);
+  return buildPhaseInstruction(index, skipTestFiles, priority);
 }
 
 /** 候选生成阶段（Phase 5 / 0-based 4）：测试文件提示的挂载点 */
 export const CANDIDATES_PHASE_INDEX = 4;
+/** 证据核验阶段（Phase 6 / 0-based 5） */
+const VERIFICATION_PHASE_INDEX = 5;
+
+/** MR 档位替换：precision 原样；balanced 只换 Phase 5；recall 换 Phase 5/6。 */
+function applyMrPriority(
+  instruction: string,
+  index: number,
+  priority: ReviewPriorityMode,
+): string {
+  if (priority === "balanced" && index === CANDIDATES_PHASE_INDEX) {
+    return instruction.replace(MR_PRECISION_PHASE5_SCOPE, MR_BALANCED_PHASE5_SCOPE);
+  }
+  if (priority === "recall") {
+    if (index === CANDIDATES_PHASE_INDEX) {
+      return instruction.replace(MR_PRECISION_PHASE5_SCOPE, MR_RECALL_PHASE5_SCOPE);
+    }
+    if (index === VERIFICATION_PHASE_INDEX) {
+      return instruction.replace(MR_PRECISION_PHASE6_VERDICT, MR_RECALL_PHASE6_VERDICT);
+    }
+  }
+  return instruction;
+}
+
+/** Repo 档位替换：precision 原样；balanced/recall 换 Phase 5 + Phase 6 定性判据。 */
+function applyScanPriority(
+  instruction: string,
+  index: number,
+  priority: ReviewPriorityMode,
+): string {
+  if (priority === "precision") {
+    return instruction;
+  }
+  let result = instruction;
+  if (index === CANDIDATES_PHASE_INDEX) {
+    result = result.replace(
+      SCAN_PRECISION_PHASE5_SCOPE,
+      priority === "balanced" ? SCAN_BALANCED_PHASE5_SCOPE : SCAN_RECALL_PHASE5_SCOPE,
+    );
+  }
+  if (index === VERIFICATION_PHASE_INDEX) {
+    result = result.replace(SCAN_PRECISION_PHASE6_VERDICT, SCAN_RELAXED_PHASE6_VERDICT);
+  }
+  return result;
+}
 
 /**
  * 测试文件提示（`limits.testFiles.skip`）：只作阶段消息的**可选附加段**，
@@ -184,11 +275,16 @@ export function buildTestFilePhaseNote(skipTestFiles: boolean): string {
  * 单个阶段的完整指令（`PHASE_INSTRUCTIONS[index]` + 配置驱动的附加段）。
  * Phase 5 按 `skipTestFiles` 附加测试文件提示；其余阶段逐字节等于原指令。
  */
-export function buildPhaseInstruction(index: number, skipTestFiles: boolean): string {
-  const instruction = PHASE_INSTRUCTIONS[index];
-  if (instruction === undefined) {
+export function buildPhaseInstruction(
+  index: number,
+  skipTestFiles: boolean,
+  priority: ReviewPriorityMode = "precision",
+): string {
+  const base = PHASE_INSTRUCTIONS[index];
+  if (base === undefined) {
     throw new Error(`missing phase instruction at index ${index}`);
   }
+  const instruction = applyMrPriority(base, index, priority);
   if (index !== CANDIDATES_PHASE_INDEX) {
     return instruction;
   }

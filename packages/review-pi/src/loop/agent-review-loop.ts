@@ -40,6 +40,7 @@ import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { createDetachedUsageScope, type UsageScope } from "../observability/usage-ledger.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import type { GenericReviewLimits } from "../shared/config-limits.js";
+import { reviewPriorityFor } from "../shared/config-limits.js";
 import {
   filterGenericSuggestions,
   mergeGenericReviewSuppressions,
@@ -372,6 +373,8 @@ export async function runAgentReviewLoop(
   const emitProgress = inputs.onProgress ?? NO_OP_PROGRESS_SINK;
   const requestProgress = createRequestProgress(emitProgress);
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
+  // 检视优先级（ADR-0153）：按路径取档；precision 恒回原阶段指令。
+  const reviewPriority = reviewPriorityFor(inputs.reviewMode, runtime.limits.reviewPriority);
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
   // lite 固定 1 轮（大 diff 方案 §6），不因 complete=false 续轮。
   const maxRounds = inputs.lite === true ? 1 : runtime.limits.loop.maxRounds;
@@ -1637,6 +1640,7 @@ ${raw}`,
       runtime.limits.testFiles.skip,
       runtime.limits.loop.stageCompression,
       inputs.reviewMode,
+      reviewPriority,
     );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]

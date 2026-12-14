@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, test } from "vitest";
 
+import { reviewPriorityFor } from "./config-limits.js";
+
 import {
   CONFIG_VERSION,
   ConfigError,
@@ -364,6 +366,41 @@ describe("loadConfig：失败策略", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"languageRules":{"mr":"yes"}}`)),
       }),
     ).toThrow(/languageRules.mr/);
+  });
+
+  test("limits.reviewPriority：mr / repo 独立枚举，缺省 mr=precision / repo=balanced", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.reviewPriority).toEqual({ mr: "precision", repo: "balanced" });
+
+    const mrOnly = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"reviewPriority":{"mr":"recall"}}`),
+      ),
+    }).config;
+    expect(mrOnly.limits.reviewPriority).toEqual({ mr: "recall", repo: "balanced" });
+    expect(mrOnly.overridden).toContain("limits.reviewPriority.mr");
+
+    const repoOnly = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"reviewPriority":{"repo":"recall"}}`),
+      ),
+    }).config;
+    expect(repoOnly.limits.reviewPriority).toEqual({ mr: "precision", repo: "recall" });
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"reviewPriority":{"repo":"aggressive"}}`),
+        ),
+      }),
+    ).toThrow(/reviewPriority\.repo/);
+  });
+
+  test("reviewPriorityFor：repo 走 repo 键，diff / 缺省走 mr 键", () => {
+    const limits = { mr: "recall", repo: "balanced" } as const;
+    expect(reviewPriorityFor("diff", limits)).toBe("recall");
+    expect(reviewPriorityFor(undefined, limits)).toBe("recall");
+    expect(reviewPriorityFor("repo", limits)).toBe("balanced");
   });
 
   test("limits.loop.stageCompression：off/compact（缺省 off；非法值 fail fast）", () => {

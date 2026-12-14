@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0152）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0153）。
 
 ## 记录纪律
 
@@ -164,6 +164,7 @@
 | [ADR-0150](0150-single-pass-deadline-race-and-skill-settle-grace.md) | 单遍 deadline 外层 race（宽限 5s）；Skill abort 后有界等待 5s；底层不响应 abort 也能收敛 |
 | [ADR-0151](0151-mcp-legacy-single-skill-name-switch.md) | 临时兼容：`mcp.report.legacySkillNameOnly` 缺省 true，MCP 只发 `skillName`（规则名回填）；server 支持 `ruleSkillName` 后删除 |
 | [ADR-0152](0152-output-layout-and-opinion-files.md) | 输出布局统一：任务级 `runs/` + `audit/` 双树；MR / Repo 单元布局 `runs/<kind>/<unit>/<execution>/`；`reviews_all` / `reviews_submit` / `reviews_eval` 三份意见文件；命名与兼容窗口 |
+| [ADR-0153](0153-review-priority-switch.md) | 检视优先级开关：`limits.reviewPriority.{mr,repo}` 三档 `precision / balanced / recall`；MR 缺省 precision、Repo 缺省 balanced；MR recall 保持 C-13 实测臂（不加 A3）；Repo balanced/recall 的 scan Phase 6 只去定性判据 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

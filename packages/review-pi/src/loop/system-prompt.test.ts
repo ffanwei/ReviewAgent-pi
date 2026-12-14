@@ -1,6 +1,22 @@
 import { expect, test } from "vitest";
-import { PHASE_ORDER } from "../loop/phases.js";
-import { SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT } from "./system-prompt.js";
+import { PHASE_ORDER, SCAN_PHASE_ORDER } from "../loop/phases.js";
+import {
+  BALANCED_SYSTEM_PROMPT,
+  BASE_P3_TAIL,
+  MR_BALANCED_SCOPE,
+  MR_PRECISION_SCOPE,
+  MR_RECALL_SCOPE,
+  PRIORITY_SEVERITY_TAIL,
+  RECALL_SYSTEM_PROMPT,
+  SCAN_BALANCED_SCOPE,
+  SCAN_BALANCED_SYSTEM_PROMPT,
+  SCAN_PRECISION_SCOPE,
+  SCAN_RECALL_SCOPE,
+  SCAN_RECALL_SYSTEM_PROMPT,
+  SCAN_SYSTEM_PROMPT,
+  SYSTEM_PROMPT,
+  systemPromptFor,
+} from "./system-prompt.js";
 
 // Zone A 系统提示：不再对 DSH 审计真源逐字节对照（ADR-0038）。
 //
@@ -53,3 +69,73 @@ test("SCAN_SYSTEM_PROMPT：既有仓库语义，不复用 MR 的变更措辞", (
     expect(SCAN_SYSTEM_PROMPT).toContain(field);
   }
 });
+
+// ---- 检视优先级（ADR-0153）----
+
+test("priority：六个变体两两互异，precision 双冻结", () => {
+  expect(systemPromptFor("diff", "precision")).toBe(SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "precision")).toBe(SCAN_SYSTEM_PROMPT);
+  const all = [
+    SYSTEM_PROMPT,
+    BALANCED_SYSTEM_PROMPT,
+    RECALL_SYSTEM_PROMPT,
+    SCAN_SYSTEM_PROMPT,
+    SCAN_BALANCED_SYSTEM_PROMPT,
+    SCAN_RECALL_SYSTEM_PROMPT,
+  ];
+  expect(new Set(all).size).toBe(6);
+  expect(systemPromptFor("diff", "balanced")).toBe(BALANCED_SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "recall")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "balanced")).toBe(SCAN_BALANCED_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "recall")).toBe(SCAN_RECALL_SYSTEM_PROMPT);
+});
+
+test("priority：MR balanced/recall 往返回 base；recall 不加 A3", () => {
+  expect(
+    BALANCED_SYSTEM_PROMPT.replace(MR_BALANCED_SCOPE, MR_PRECISION_SCOPE).replace(
+      PRIORITY_SEVERITY_TAIL,
+      BASE_P3_TAIL,
+    ),
+  ).toBe(SYSTEM_PROMPT);
+  expect(RECALL_SYSTEM_PROMPT.replace(MR_RECALL_SCOPE, MR_PRECISION_SCOPE)).toBe(
+    SYSTEM_PROMPT,
+  );
+  expect(BALANCED_SYSTEM_PROMPT).toContain(PRIORITY_SEVERITY_TAIL);
+  expect(RECALL_SYSTEM_PROMPT).not.toContain("存疑设计后果类候选");
+});
+
+test("priority：repo balanced/recall 往返回 scan base", () => {
+  const variants = [
+    [SCAN_BALANCED_SYSTEM_PROMPT, SCAN_BALANCED_SCOPE],
+    [SCAN_RECALL_SYSTEM_PROMPT, SCAN_RECALL_SCOPE],
+  ] as const;
+  for (const [variant, scope] of variants) {
+    expect(
+      variant.replace(scope, SCAN_PRECISION_SCOPE).replace(
+        PRIORITY_SEVERITY_TAIL,
+        BASE_P3_TAIL,
+      ),
+    ).toBe(SCAN_SYSTEM_PROMPT);
+    expect(variant).toContain(PRIORITY_SEVERITY_TAIL);
+  }
+});
+
+test("priority：六变体都可安全装配（非空、无首尾空白、点名阶段）", () => {
+  const cases = [
+    [SYSTEM_PROMPT, PHASE_ORDER],
+    [BALANCED_SYSTEM_PROMPT, PHASE_ORDER],
+    [RECALL_SYSTEM_PROMPT, PHASE_ORDER],
+    [SCAN_SYSTEM_PROMPT, SCAN_PHASE_ORDER],
+    [SCAN_BALANCED_SYSTEM_PROMPT, SCAN_PHASE_ORDER],
+    [SCAN_RECALL_SYSTEM_PROMPT, SCAN_PHASE_ORDER],
+  ] as const;
+  for (const [prompt, order] of cases) {
+    expect(prompt.trim().length).toBeGreaterThan(0);
+    expect(prompt).toBe(prompt.trim());
+    for (const name of order) {
+      expect(prompt).toContain(name);
+    }
+  }
+});
+
+
