@@ -47,7 +47,6 @@ import {
   removeExecDirTipsCopies,
   removeStaleReviewsTipsZh,
   writeExecDirTipsCopies,
-  writeReviewsTipsZh,
   type ExecDirTipsOutcome,
 } from "./reviews-tips-zh.js";
 import { removeStaleReviewsZh } from "./reviews-zh.js";
@@ -57,6 +56,7 @@ import { assembleUnifiedTips, countTips, filterFindingsForTips } from "./unified
 import {
   remapSubmitFindingIds,
   writeOpinionFiles,
+  writeReviewsEval,
   type SubmitCollector,
 } from "./submit-document.js";
 
@@ -120,7 +120,7 @@ export interface DeliveryInput {
   readonly identity: {
     readonly caseId: string;
     readonly taskId: string;
-    /** 进程 cwd（`reviews_tips_zh.json` 执行目录副本与 session 索引的落点） */
+    /** 进程 cwd（`review-result.json` 执行目录副本与 session 索引的落点） */
     readonly cwd: string;
   };
   readonly paths: {
@@ -584,8 +584,10 @@ function logFilterDrops(input: DeliveryInput, assembly: TipsAssembly): void {
 }
 
 /**
- * 中文产物落盘：`reviews_tips_zh.json` + cwd 副本；失败只记下（deferred），
- * 不阻断后续总结与 finalize。
+ * 中文产物落盘（Phase 6）：run 目录只留 `reviews_eval.json`（有 opinions 时由
+ * `writeOpinionFiles` 写，这里只在无 opinions 的嵌入形态补写）；cwd 只写
+ * `review-result.json`。旧名 `reviews_tips_zh.json` 停写并清理历史副本。
+ * 失败只记下（deferred），不阻断后续总结与 finalize。
  */
 async function persistTips(
   input: DeliveryInput,
@@ -596,24 +598,25 @@ async function persistTips(
   try {
     const reviewsPath = input.run.reviewsPath;
     if (reviewsPath !== undefined) {
-      const removed = await removeStaleReviewsZh(dirname(reviewsPath));
-      if (removed !== undefined) {
+      const tipsDir = dirname(reviewsPath);
+      const removedZh = await removeStaleReviewsZh(tipsDir);
+      if (removedZh !== undefined) {
         log(
-          `review-pi: 本次不产 reviews_zh.json（中文产物 = reviews_tips_zh.json），` +
-            `已清除陈旧 ${removed}\n`,
+          `review-pi: 本次不产 reviews_zh.json（中文产物 = reviews_eval.json），` +
+            `已清除陈旧 ${removedZh}\n`,
         );
       }
-    }
-    if (reviewsPath !== undefined) {
-      const tipsDir = dirname(reviewsPath);
+      // Phase 6：旧名停写；上一轮留下的 alias 从本次产物目录清掉。
+      const removedAlias = await removeStaleReviewsTipsZh(tipsDir);
+      if (removedAlias !== undefined) {
+        log(`review-pi: 已清除旧名 ${removedAlias}（改用 reviews_eval.json）\n`);
+      }
       if (tipsDoc !== undefined) {
-        await writeReviewsTipsZh(tipsDir, tipsDoc);
+        if (input.opinions === undefined) {
+          await writeReviewsEval(tipsDir, tipsDoc);
+        }
         reportExecDirTips(await writeExecDirTipsCopies(tipsDoc, input.identity.cwd), "写入", log);
       } else {
-        const removed = await removeStaleReviewsTipsZh(tipsDir);
-        if (removed !== undefined) {
-          log(`review-pi: 已清除陈旧 ${removed}\n`);
-        }
         reportExecDirTips(await removeExecDirTipsCopies(input.identity.cwd), "清除", log);
       }
     }

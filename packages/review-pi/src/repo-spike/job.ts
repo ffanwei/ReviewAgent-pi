@@ -287,18 +287,8 @@ export async function readDoneGroup(
 ): Promise<RepoSpikeGroupOutcome | undefined> {
   const slug = groupSlug(group.index, group.key);
   const attempt = group.currentAttempt ?? group.attempts ?? 1;
-  // 新布局优先；旧任务目录（`runs/<slug>/runs/`）只读兼容一个 minor。
-  const candidates = [
-    groupRunDir(outDir, slug, attempt),
-    path.join(outDir, "runs", slug, "runs"),
-  ];
-  for (const runDir of candidates) {
-    const outcome = await readDoneGroupAt(runDir, group);
-    if (outcome !== undefined) {
-      return outcome;
-    }
-  }
-  return undefined;
+  // Phase 6：只认 ADR-0152 布局；旧 `runs/<slug>/runs/` 不再读取。
+  return readDoneGroupAt(groupRunDir(outDir, slug, attempt), group);
 }
 
 async function readDoneGroupAt(

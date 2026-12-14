@@ -947,7 +947,7 @@ test.skipIf(preferredTasksRootUsable)(
       expect(run.stderr).toContain("home-task");
       expect(run.stderr).not.toContain("--out");
       // 业务关闭也会产统一 tips（ADR-0065）——不再依赖呈现引擎
-      expect(existsSync(path.join(taskDir, "runs", "reviews_tips_zh.json"))).toBe(true);
+      expect(existsSync(path.join(taskDir, "runs", "reviews_eval.json"))).toBe(true);
       expect(existsSync(path.join(run.cwd, "review-result.json"))).toBe(true);
     } finally {
       await stub.close();
@@ -1265,7 +1265,7 @@ test(
       expect(requests).toHaveLength(6);
       // 本用例的配置未关 findingScope：哨兵候选落在 diff 之外被剔除 ⇒ 零意见，
       // 统一 tips 走 `[]` 兜底（不触发语义生成模型调用，故仍恰好六回合）。
-      expect(existsSync(path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json"))).toBe(true);
+      expect(existsSync(path.join(outDir, CLI_TASK_ID, "runs", "reviews_eval.json"))).toBe(true);
       for (const request of requests) {
         expect(request.authorization).toBe(`Bearer ${SENTINEL_KEY}`);
       }
@@ -1388,7 +1388,7 @@ test(
       expect(stub.requests()).toHaveLength(6);
       expect(countOneShotGatewayCalls(stub)).toBe(0);
       // 中文 tips 仍照产（统一生成唯一真源）
-      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(true);
+      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_eval.json"))).toBe(true);
       expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
     } finally {
       await stub.close();
@@ -1401,7 +1401,7 @@ test(
 // 中文 tips 由片级统一生成产出（业务开 / 关同一条路径），与 en 同目录。
 // 路径基线：<out>/runs/（ADR-0032：无 mr/<caseId>/rep-N 层）
 
-/** 本次 run 的产物目录（reviews_all.json / reviews_tips_zh.json 同层，ADR-0032 / ADR-0033） */
+/** 本次 run 的产物目录（reviews_all.json / reviews_eval.json 同层，ADR-0032 / ADR-0033） */
 function cliRunsDir(outDir: string): string {
   return path.join(outDir, CLI_TASK_ID, "runs");
 }
@@ -1458,7 +1458,7 @@ test(
       expect(countOneShotGatewayCalls(stub)).toBe(0);
       // 任务级意见文件（ADR-0152）：submit 只记实际投递（code 不可读 → excluded）；
       // eval 走本地过滤口径，code 不可读仍保留（code 空串）。
-      const tipsPath = path.join(runsDir, "reviews_tips_zh.json");
+      const tipsPath = path.join(runsDir, "reviews_eval.json");
       expect(existsSync(tipsPath)).toBe(true);
       const tips = JSON.parse(readFileSync(tipsPath, "utf8")) as {
         filePath: string;
@@ -1509,7 +1509,7 @@ test(
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },
         { label: "stderr", text: run.stderr },
-        { label: "reviews_tips_zh.json", text: repTipsText },
+        { label: "reviews_eval.json", text: repTipsText },
         { label: "cwd review-result.json", text: readFileSync(cwdResultPath, "utf8") },
       ]);
     } finally {
@@ -1529,7 +1529,9 @@ test("中文产物：未配置引擎也产 tips（ADR-0065 业务关闭统一生
     const runsDir = cliRunsDir(outDir);
     expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
     expect(existsSync(path.join(runsDir, "reviews_zh.json"))).toBe(false);
-    expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(true);
+    expect(existsSync(path.join(runsDir, "reviews_eval.json"))).toBe(true);
+    // Phase 6：旧名别名停写。
+    expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(false);
     // 本次 run 无陈旧 zh / tips ⇒ 无「已清除陈旧」噪声
     expect(run.stderr).not.toContain("已清除陈旧");
   } finally {
@@ -1537,11 +1539,11 @@ test("中文产物：未配置引擎也产 tips（ADR-0065 业务关闭统一生
   }
 }, 180_000);
 
-test("中文产物：陈旧 zh + tips → zh 被清除、tips 被本次统一生成覆盖 + stderr 留痕", async () => {
+test("中文产物：陈旧 zh + 旧名 alias → 两者被清除、eval 本次生成 + stderr 留痕", async () => {
   const stub = await startLoopbackStub(oneFindingCorpus());
   try {
     const outDir = makeTempDir("review-pi-cli-out-");
-    // 预置陈旧 zh 与分组意见（上一 run 遗留；本次会被清除 / 覆盖）
+    // 预置陈旧 zh 与旧名 alias（上一 run 遗留；本次会被清除）
     const runsDir = cliRunsDir(outDir);
     mkdirSync(runsDir, { recursive: true });
     const stalePath = path.join(runsDir, "reviews_zh.json");
@@ -1555,10 +1557,12 @@ test("中文产物：陈旧 zh + tips → zh 被清除、tips 被本次统一生
 
     expect(run.status).toBe(0);
     expect(existsSync(stalePath)).toBe(false);
-    expect(existsSync(staleTipsPath)).toBe(true);
-    expect(readFileSync(staleTipsPath, "utf8")).not.toContain("stale");
+    // Phase 6：旧名不再产出，上一轮副本被清掉；评测视图改由 eval 承担。
+    expect(existsSync(staleTipsPath)).toBe(false);
+    expect(existsSync(path.join(runsDir, "reviews_eval.json"))).toBe(true);
     expect(existsSync(path.join(runsDir, "reviews_all.json"))).toBe(true);
-    // cwd 里上次留下的副本被本次结果覆盖（「有就是本次的」）
+    // cwd 里的旧名副本退场；review-result.json 被本次结果覆盖（「有就是本次的」）
+    expect(existsSync(path.join(run.cwd, "reviews_tips_zh.json"))).toBe(false);
     expect(existsSync(path.join(run.cwd, "review-result.json"))).toBe(true);
     expect(readFileSync(path.join(run.cwd, "review-result.json"), "utf8")).not.toContain("stale");
     expect(run.stderr).toContain("已清除陈旧");
@@ -1580,7 +1584,7 @@ test(
       const runsDir = cliRunsDir(outDir);
       expect(existsSync(path.join(runsDir, "reviews_zh.json"))).toBe(false);
       // tips 照产（弱耦合：不再依赖任何收尾模型调用）
-      expect(existsSync(path.join(runsDir, "reviews_tips_zh.json"))).toBe(true);
+      expect(existsSync(path.join(runsDir, "reviews_eval.json"))).toBe(true);
       const outcome = JSON.parse(run.stdout) as { findings: { title: string }[] };
       expect(outcome.findings[0]?.title).toBe("哨兵意见标题");
     } finally {
@@ -1609,7 +1613,7 @@ test(
       expect(run.stderr).toContain("执行目录副本写入失败");
       expect(run.stderr).toContain("review-result.json");
       // run 产物目录那份不受牵连
-      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(true);
+      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_eval.json"))).toBe(true);
       // stdout 仍是完整 JSON 文档（未被 stderr 污染）
       expect(() => JSON.parse(run.stdout)).not.toThrow();
     } finally {
@@ -1619,20 +1623,20 @@ test(
   180_000,
 );
 
-test("中文产物：写盘失败（tips 路径预占为目录）→ exit 1 + 错误人话 + stdout 干净", async () => {
+test("中文产物：写盘失败（eval 路径预占为目录）→ exit 1 + 错误人话 + stdout 干净", async () => {
   const stub = await startLoopbackStub(oneFindingCorpus());
   try {
     const outDir = makeTempDir("review-pi-cli-out-");
-    // 预占 tips 路径为目录 ⇒ writeFile 失败（EISDIR）⇒ 显式抛错 ⇒ exit 1
+    // 预占 eval 路径为目录 ⇒ writeFile 失败（EISDIR）⇒ 显式抛错 ⇒ exit 1
     const runsDir = cliRunsDir(outDir);
-    mkdirSync(path.join(runsDir, "reviews_tips_zh.json"), { recursive: true });
+    mkdirSync(path.join(runsDir, "reviews_eval.json"), { recursive: true });
 
     const run = await runCliReview(outDir, writeMr(goldenFixture("vul4j-1.diff")), stubEnv(stub.baseUrl));
 
     expect(run.status).toBe(1);
     expect(run.stdout).toBe("");
-    expect(run.stderr).toContain("failed to persist grouped review export");
-    expect(run.stderr).toContain("reviews_tips_zh.json");
+    expect(run.stderr).toContain("failed to persist opinion files");
+    expect(run.stderr).toContain("reviews_eval.json");
   } finally {
     await stub.close();
   }
@@ -2938,9 +2942,9 @@ test(
       // 一次性模型调用走同一网关（非流式）：仅收尾总结一条（ADR-0090 报文零调用）
       expect(countOneShotGatewayCalls(stub)).toBe(1);
 
-      // 统一 tips（ADR-0045）：无 engine 也产出 reviews_tips_zh.json（12 键，
+      // 统一 tips（ADR-0045）：无 engine 也产出 reviews_eval.json（12 键，
       // 与 mrReviewResult 同一份生成）；cwd 副本 review-result.json 逐字节相同
-      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json");
+      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_eval.json");
       expect(existsSync(tipsPath)).toBe(true);
       const tipsDoc = JSON.parse(readFileSync(tipsPath, "utf8")) as {
         filePath: string;
@@ -3368,7 +3372,7 @@ test(
       expect(run.stderr).toContain("exclude=1");
       expect(run.stderr).toContain("已补报 1 个变更文件 / 0 条意见");
 
-      const tipsPath = path.join(cliRunsDir(outDir), "reviews_tips_zh.json");
+      const tipsPath = path.join(cliRunsDir(outDir), "reviews_eval.json");
       expect(JSON.parse(readFileSync(tipsPath, "utf8"))).toEqual([]);
       const outcome = JSON.parse(run.stdout) as { findings: unknown[] };
       expect(outcome.findings).toEqual([]);
@@ -3515,7 +3519,7 @@ test(
       expect((business[2]?.args.reviewTips as unknown[]).length).toBe(1);
 
       // 中文 tips 同源：两个文件组都落盘（直接取自候选 tips）
-      const tipsPath = path.join(cliRunsDir(outDir), "reviews_tips_zh.json");
+      const tipsPath = path.join(cliRunsDir(outDir), "reviews_eval.json");
       const tipsDoc = JSON.parse(readFileSync(tipsPath, "utf8")) as {
         filePath: string;
         reviewTips: { id: string; lineNum: number }[];
@@ -3559,7 +3563,7 @@ test(
       // 事件通道照常；业务 tool 全关，tips 直接取自候选（ADR-0090 零额外调用）
       expect(mcp.toolCalls().some((call) => call.name === "report_events")).toBe(true);
       expect(countOneShotGatewayCalls(stub)).toBe(0);
-      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_tips_zh.json"))).toBe(true);
+      expect(existsSync(path.join(cliRunsDir(outDir), "reviews_eval.json"))).toBe(true);
       expect(run.stderr).not.toContain("mrReviewResult");
       expect(run.stderr).not.toContain("saveReviewSummary");
     } finally {
@@ -3639,7 +3643,7 @@ test(
   60_000,
 );
 
-// ---- 统一 tips（ADR-0045 Q21-Q26）：mrReviewResult 与 reviews_tips_zh.json 同源复用 ----
+// ---- 统一 tips（ADR-0045 Q21-Q26）：mrReviewResult 与 reviews_eval.json 同源复用 ----
 
 /** 单片六相位语料：Phase 5 出一条指向真实文件的候选（code 有真源行） */
 function shardCorpusWithFinding(id: string, file: string): FakeReply[] {
@@ -3730,7 +3734,7 @@ test(
       expect((reportedCalls[1]?.args.reviewTips as unknown[]).length).toBe(1);
 
       // tips：两组都产（直接取自候选 tips，聚合重编号后 id = F001）
-      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json");
+      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_eval.json");
       expect(existsSync(tipsPath)).toBe(true);
       const tipsDoc = JSON.parse(readFileSync(tipsPath, "utf8")) as {
         filePath: string;
@@ -4083,7 +4087,7 @@ test(
       expect(run.stderr).toContain("未发现检视意见，发送结构化模板");
 
       // 空 tips 文档照样落盘（本次 run 的中文产物只有一个空数组）
-      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json");
+      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_eval.json");
       expect(existsSync(tipsPath)).toBe(true);
       expect(JSON.parse(readFileSync(tipsPath, "utf8"))).toEqual([]);
       expectNoKeyLeak([
@@ -4274,7 +4278,7 @@ test(
 );
 
 test(
-  "中文产物落盘失败：仍发 saveReviewSummary 与 endTask，随后 exit 1（上报不被产物 IO 吞掉）",
+  "意见文件落盘失败：仍发 saveReviewSummary 与 endTask，随后 exit 1（上报不被产物 IO 吞掉）",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
     const mcp = await startMcpStub();
@@ -4282,8 +4286,8 @@ test(
       const outDir = makeTempDir("review-pi-cli-out-");
       const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
       writeFileSync(mrFile, goldenFixture("vul4j-1.diff"), "utf8");
-      // 让 writeReviewsTipsZh 必失败：把目标路径预先建成**目录**（写文件即报错）
-      mkdirSync(path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json"), {
+      // 让意见文件写盘必失败：把 eval 路径预先建成**目录**（写文件即报错）
+      mkdirSync(path.join(outDir, CLI_TASK_ID, "runs", "reviews_eval.json"), {
         recursive: true,
       });
 
@@ -4294,8 +4298,8 @@ test(
 
       // 产物即契约：落盘失败仍是运行失败
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain("中文产物落盘失败");
-      expect(run.stderr).toContain("failed to persist grouped review export");
+      expect(run.stderr).toContain("意见文件落盘失败");
+      expect(run.stderr).toContain("failed to persist opinion files");
       // 但检视已经跑完：总结与 endTask 必须照发，不能留一条「有始无终」的任务
       const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
       expect(business.map((call) => call.name)).toEqual([
@@ -4352,7 +4356,7 @@ test(
       // 事件通道关闭：不打印事件统计行
       expect(run.stderr).not.toContain("MCP 上报 sent");
       // 统一 tips 照常产出（与业务调用无关的事件面缺席不影响）
-      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_tips_zh.json");
+      const tipsPath = path.join(outDir, CLI_TASK_ID, "runs", "reviews_eval.json");
       expect(existsSync(tipsPath)).toBe(true);
       expectNoKeyLeak([
         { label: "stdout", text: run.stdout },

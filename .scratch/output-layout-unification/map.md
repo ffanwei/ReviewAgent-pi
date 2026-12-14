@@ -1,6 +1,6 @@
 # output-layout-unification · MR / Repo 产物目录统一
 
-> 状态：DOING（`exp/output-layout`）
+> 状态：DONE（`exp/output-layout`；Phase 0–6 完成）
 > 总览：[overview.md](overview.md) · 完整方案：[spec.md](spec.md)
 > 建立：2026-12-14
 > 来源：`fix/0.7.4` 分支上的现状分析（2026-12-14）
@@ -27,7 +27,7 @@
 
 | ID | 任务 | 优先级 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|---|
-| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DOING | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径）；Phase 2：MR `shards/sNN/run-<ts>`、Repo `groups/<slug>/attempt-NN`、审计镜像、`attemptRuns`；Phase 3：Repo 任务级 `run.json.groups[]` / 聚合审计 / 带来源的 `reviews_all`、片 / 组意见副本停写、export `groups[]` + `job.json` 回落、Repo trace；Phase 4：`run-stats.runs[].attempt`（Repo 为重试序号）+ 首败次成 / resume 用例；Phase 5：`review-stats.runs[]` 路径统一相对 `<task>` + 可解析断言 | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
+| O-01 | MR / Repo 产物目录结构统一（尤其分片 / 分组） | P2 | DONE | Phase 0：ADR-0152 + golden tree；Phase 1：共享 12 键投影 + Repo 过滤补齐 + `reviews_submit` / `reviews_eval`（含 MCP 关闭路径）；Phase 2：MR `shards/sNN/run-<ts>`、Repo `groups/<slug>/attempt-NN`、审计镜像、`attemptRuns`；Phase 3：Repo 任务级 `run.json.groups[]` / 聚合审计 / 带来源的 `reviews_all`、片 / 组意见副本停写、export `groups[]`、Repo trace；Phase 4：`run-stats.runs[].attempt` + 首败次成 / resume 用例；Phase 5：`review-stats.runs[]` 路径统一相对 `<task>` + 可解析断言；Phase 6：旧布局读取 / `repo-spike-result.json` / `reviews_tips_zh.json` 退场 | [讨论](issues/O-01-mr-repo-layout/discussion.md) |
 
 ## 关键结论（2026-12-14）
 

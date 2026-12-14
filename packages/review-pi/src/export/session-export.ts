@@ -2,7 +2,6 @@ import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/pro
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { OPENCODE_DIR } from "./opencode-compat.js";
-import { groupRunDir, groupSlug } from "../repo-spike/output.js";
 import { runDirPath } from "../run/run-record.js";
 import { resolveTasksRoot, taskDirPath } from "../shared/tasks-dir.js";
 import { readSessionIndex, tryReadSessionIndex, type SessionIndex } from "./session-index.js";
@@ -191,12 +190,7 @@ async function sessionsFromRunRecord(runsRoot: string): Promise<SessionPaths> {
     raw = await readFile(recordPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      // 旧 Repo 任务没有任务级 run.json：回落到 job.json + 组内 run.json
-      // （ADR-0152 兼容窗口；组目录优先新布局，再试旧 `runs/<slug>/runs`）。
-      const fromJob = await sessionsFromRepoJob(runsRoot);
-      if (fromJob !== undefined) {
-        return fromJob;
-      }
+      // Phase 6：旧 Repo 任务（无任务级 run.json）不再兼容；报人话。
       throw new Error(
         `任务目录里没有 run.json：${recordPath}（确认 --taskId 与 tasks 根是否正确）`,
         { cause: error },
@@ -412,73 +406,6 @@ async function sessionsFromGroups(
   return { mains, skills, order };
 }
 
-/**
- * 旧 Repo 任务兼容（ADR-0152）：没有任务级 `run.json` 时，按 `job.json` 的组
- * 清单读组内 `run.json`；组目录先新布局 `runs/groups/<slug>/attempt-<NN>`，
- * 再旧布局 `runs/<slug>/runs`。
- */
-async function sessionsFromRepoJob(runsRoot: string): Promise<SessionPaths | undefined> {
-  const job = await tryReadJson(join(runsRoot, "job.json"));
-  if (typeof job !== "object" || job === null) {
-    return undefined;
-  }
-  const rawGroups = (job as Record<string, unknown>).groups;
-  if (!Array.isArray(rawGroups)) {
-    return undefined;
-  }
-  const groups = rawGroups
-    .filter(
-      (group): group is Record<string, unknown> =>
-        typeof group === "object" && group !== null,
-    )
-    .sort((left, right) => numberOf(left["index"]) - numberOf(right["index"]));
-  const mains: string[] = [];
-  const skills: string[] = [];
-  const order: string[] = [];
-  for (const group of groups) {
-    if (group["status"] !== "done") {
-      continue;
-    }
-    const index = numberOf(group["index"]);
-    const key = stringOf(group["key"]) ?? "";
-    const slug = groupSlug(index, key);
-    const attempt =
-      numberValueOf(group["currentAttempt"]) ?? numberValueOf(group["attempts"]) ?? 1;
-    const candidates = [
-      groupRunDir(runsRoot, slug, attempt),
-      join(runsRoot, "runs", slug, "runs"),
-    ];
-    for (const dir of candidates) {
-      const record = await tryReadJson(join(dir, "run.json"));
-      if (record === undefined) {
-        continue;
-      }
-      const recorded = baselineTranscriptPath(record);
-      const runId = runIdOfRecord(record);
-      const main =
-        recorded !== undefined
-          ? resolve(recorded)
-          : runId !== undefined
-            ? join(dir, `session-${runId}.json`)
-            : undefined;
-      if (main === undefined || !(await isFile(main))) {
-        continue;
-      }
-      mains.push(main);
-      order.push(main);
-      for (const file of skillTranscriptFiles(record)) {
-        const skill = resolve(dir, file);
-        if (await isFile(skill)) {
-          skills.push(skill);
-          order.push(skill);
-        }
-      }
-      break;
-    }
-  }
-  return mains.length > 0 ? { mains, skills, order } : undefined;
-}
-
 async function tryReadJson(file: string): Promise<unknown | undefined> {
   try {
     return JSON.parse(await readFile(file, "utf8")) as unknown;
@@ -497,14 +424,6 @@ async function isFile(file: string): Promise<boolean> {
 
 function stringOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
-
-function numberValueOf(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function numberOf(value: unknown): number {
-  return numberValueOf(value) ?? 0;
 }
 
 function auditEntries(record: unknown): Record<string, unknown> {

@@ -1,6 +1,6 @@
 # 最终方案总览：MR / Repo 产物统一
 
-> 状态：Phase 5 已完成（`exp/output-layout`）；Phase 6（兼容清理）待开始
+> 状态：Phase 6 已完成（`exp/output-layout`）；O-01 全部阶段完成，待整体验收 / 合入
 > 目标版本：0.7.5+ / 独立分支（0.7.4 不做）
 > 完整细节：[spec.md](spec.md)
 > 票据：[O-01](issues/O-01-mr-repo-layout/ticket.md) · 讨论：[discussion.md](issues/O-01-mr-repo-layout/discussion.md) · 总表：[map.md](map.md)
@@ -27,7 +27,6 @@
 │   ├── reviews_all.json
 │   ├── reviews_submit.json
 │   ├── reviews_eval.json
-│   ├── reviews_tips_zh.json        # 临时别名，同 reviews_eval
 │   ├── session-<runId>.json
 │   ├── opencode/session-<runId>.json
 │   ├── request-timeline.jsonl
@@ -49,7 +48,6 @@ cwd：review-result.json（= reviews_eval 副本）、.review-pi-session.json
 │   ├── reviews_all.json            # 合并后，每条带 shard
 │   ├── reviews_submit.json         # 合并后，每条带 shard
 │   ├── reviews_eval.json           # 本地过滤口径
-│   ├── reviews_tips_zh.json        # 临时别名
 │   ├── review-pi.log
 │   ├── review-stats.json
 │   ├── mcp.json
@@ -82,7 +80,6 @@ cwd：review-result.json、.review-pi-session.json
 │   ├── reviews_all.json            # 任务级合并，带 group/attempt
 │   ├── reviews_submit.json         # 任务级逐文件上报，带 group
 │   ├── reviews_eval.json           # 本地过滤口径
-│   ├── reviews_tips_zh.json        # 临时别名
 │   ├── history-tips-invalidation.json
 │   ├── review-pi.log
 │   ├── review-stats.json
@@ -111,7 +108,7 @@ Repo 没有 cwd 副产物；`repo-spike-result.json` 不再产出。
 | `reviews_all.json` | `<task>/runs/` | **过滤前全量真源**；每条带 `shard` / `group` / `attempt`；skill 归属 `skillName` / `ruleSkillName` / `ruleId` |
 | `reviews_submit.json` | `<task>/runs/` | **过滤后逐文件上报集**；对象信封 + `files[]` + `ok` / `reason` / `excluded[]` |
 | `reviews_eval.json` | `<task>/runs/` | **测评输入视图** = 本地过滤口径（genericReview + 置信度 + 严重级；`code` 可空）；顶层数组 + 12 必选键（+ 可选 skill 字段） |
-| `reviews_tips_zh.json` | `<task>/runs/` | 旧名别名，与 eval 同内容；一个 minor 后删除 |
+| `reviews_tips_zh.json` | — | Phase 6 已停写；旧任务残留副本在写意见文件时清理 |
 
 ### `reviews_submit.json` 字段
 
@@ -163,11 +160,12 @@ MR 与 Repo 共用同一条管线（Phase 1 已补齐 Repo 的置信度 / 严重
 ## 6. 兼容与退场
 
 - 新运行写新布局；`job.json` / 任务级 `run.json` 带 `layoutVersion: 2`。
-- 旧路径只读兼容一个 minor：
-  - PR：`runs/shards/attempt-<ts>/sNN/...`
-  - Repo：`runs/<slug>/runs/...`、`runs/<slug>/audit/...`
-- 旧任务目录不自动迁移。
-- `reviews_tips_zh.json` 一个 minor 后删除。
+- Phase 6 后**不再读取旧布局**：
+  - PR：`runs/shards/attempt-<ts>/sNN/...` 不再识别；
+  - Repo：`runs/<slug>/runs/...` 不再识别；`export` 不再回落 `job.json`。
+- 旧任务目录不自动迁移；需要时用旧版本读取或重跑。
+- `repo-spike-result.json` 已停写。
+- `reviews_tips_zh.json` 已停写；旧任务目录里的残留由写意见文件时清理。
 - `reviews_eval.json` 在测评直接读 `reviews_submit.json` 后删除。
 - `repo-review-result.json` 在 `run.json` 吸收 `files` / `skippedFiles` / `coverage` / `errors` 后删除。
 - `run.json.baseline.findings` 与审计 `findings` **暂时保留全量**（D10）。
@@ -178,12 +176,12 @@ MR 与 Repo 共用同一条管线（Phase 1 已补齐 Repo 的置信度 / 严重
 | Phase | 内容 |
 |---|---|
 | 0 | ADR-0152 + golden tree 测试骨架（已完成） |
-| 1 | 共享意见管线：统一过滤、submit 落盘、eval 投影、tips 别名；Repo 补置信度 / 严重级（已完成） |
+| 1 | 共享意见管线：统一过滤、submit 落盘、eval 投影；Repo 补置信度 / 严重级（已完成） |
 | 2 | 显式单元布局：PR `shards/sNN/run-<ts>`；Repo `groups/<slug>/attempt-NN`；审计镜像（已完成） |
-| 3 | 任务级记录：Repo `run.json.groups[]`、聚合审计、`export`、`opencode-trace` |
-| 4 | 重试尝试目录：`attempt-<NN>`、`job.json.attemptRuns`、resume |
-| 5 | 统计口径：`review-stats.json` 路径统一相对 `<task>` |
-| 6 | 兼容清理：移除旧路径读取、旧文件名 |
+| 3 | 任务级记录：Repo `run.json.groups[]`、聚合审计、`export`、`opencode-trace`（已完成） |
+| 4 | 重试尝试目录：`attempt-<NN>`、`job.json.attemptRuns`、resume、stats `attempt`（已完成） |
+| 5 | 统计口径：`review-stats.json` 路径统一相对 `<task>`（已完成） |
+| 6 | 兼容清理：旧路径读取、`repo-spike-result.json`、`reviews_tips_zh.json`（已完成） |
 
 ## 8. 验收
 

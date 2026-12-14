@@ -5,7 +5,7 @@ import type { ReviewsFinding } from "./reviews-attribution.js";
 
 // 检视意见导出（ADR-0013 / ADR-0090）：把 Finding 清单落成明确给下游读的
 // 产物——`reviews_all.json` 是全部意见的真源口径（中文自然语言 + 结构化
-// 英文字段），恒产。中文交付物另有分组意见 `reviews_tips_zh.json`。
+// 英文字段），恒产。中文交付物另有分组意见 `reviews_eval.json`。
 //
 // 纪律：
 // - 信封（非裸数组）：`{ generatedAt, runId, source, caseId, rep, model,

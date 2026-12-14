@@ -249,7 +249,7 @@ test("正常路径：覆盖补报 → 进度收尾 → 总结，返回 stdout �
   expect(outcome.deferredFailure).toBeUndefined();
   expect(JSON.parse(outcome.stdoutDocument)).toMatchObject({ ok: true, caseId: "case-1" });
 
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as unknown[];
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as unknown[];
   expect(tips).toHaveLength(1);
   const copy = JSON.parse(await readFile(join(dir, "review-result.json"), "utf8")) as unknown[];
   expect(copy).toEqual(tips);
@@ -276,7 +276,7 @@ test("平台未收到：tips 仍保留全量意见，并逐条打 stderr 标记�
 
   await deliverReviewRun(input);
 
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as {
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as {
     readonly reviewTips: readonly { readonly id?: string }[];
   }[];
   expect(tips.flatMap((file) => file.reviewTips.map((tip) => tip.id))).toEqual([
@@ -349,7 +349,7 @@ test("业务关闭：零 MCP 调用，仍产 tips（直接取自 Finding.tips）
   await deliverReviewRun(input);
 
   expect(calls).toEqual([]);
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as unknown[];
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as unknown[];
   expect(tips).toHaveLength(1);
 });
 
@@ -361,7 +361,7 @@ test("全部被置信度过滤：tips 产 []", async () => {
 
   await deliverReviewRun(input);
 
-  const tips = JSON.parse(await readFile(join(dir, "reviews_tips_zh.json"), "utf8")) as unknown[];
+  const tips = JSON.parse(await readFile(join(dir, "reviews_eval.json"), "utf8")) as unknown[];
   expect(tips).toEqual([]);
   expect(logs.some((line) => line.includes("置信度过滤丢弃 1 条"))).toBe(true);
 });
@@ -642,6 +642,7 @@ test("意见文件（ADR-0152）：submit 记实际投递，eval 保留无 code 
   expect(evalDoc[0]?.reviewTips[0]).toMatchObject({ code: "" });
   expect(evalDoc[0]?.reviewTips[0]).not.toHaveProperty("mergeKey");
 
-  expect(await readFile(join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8")).toBe(evalText);
+  // Phase 6：旧名别名停写。
+  await expect(readFile(join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8")).rejects.toThrow(/ENOENT/);
   expect(await readFile(join(dir, "review-result.json"), "utf8")).toBe(evalText);
 });

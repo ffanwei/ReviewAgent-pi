@@ -152,7 +152,7 @@ export function filterFindingsForTips(
  * engine 回落路径的 12 键对齐：引擎 tips（10 键）按 `(file, line)` join 回
  * merged findings，注入 `id` / `level` 并把 `severity` 归一到同一套四档映射
  * （ADR-0052：第三方引擎若仍按三档产 P3→Minor，回落路径也不会与 `level`
- * 分叉）——让 `reviews_tips_zh.json` 在统一路径与回落路径下**形状一致**
+ * 分叉）——让 `reviews_eval.json` 在统一路径与回落路径下**形状一致**
  * （12 键且 `severity === level`）。join 不上的 tip 保持 10 键（只增不删，
  * 绝不因对齐失败丢字段）。
  */

@@ -35,5 +35,5 @@ export interface ReviewTipsFileLike {
   readonly reviewTips: readonly ReviewTipLike[];
 }
 
-/** `reviews_tips_zh.json` 的文档形状（顶层数组） */
+/** `reviews_eval.json`（原 `reviews_tips_zh.json`）的文档形状（顶层数组） */
 export type ReviewTipsDocumentLike = readonly ReviewTipsFileLike[];

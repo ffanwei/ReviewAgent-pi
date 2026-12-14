@@ -84,7 +84,7 @@ submitted (ADR-0152):
 |---|---|
 | `reviews_submit.json` | **Actual per-file delivery result** (object envelope). Empty-tip files are kept as coverage records. Each file entry carries `shard` (MR), `group` / `attempt` (repo), `ok` / `reason`. `excluded[]` explains findings not delivered (`below-confidence`, `below-severity`, `out-of-shard`, `code-unreadable`). |
 | `reviews_eval.json` | Evaluation view = **local filter** (genericReview + confidence + severity). Tips keep 12 keys + optional `skillName` / `ruleSkillName`; `code` may be `""` when the source line is unreadable. Not a projection of `reviews_submit.json`. Always written; `[]` when empty. |
-| `reviews_tips_zh.json` | Temporary alias of `reviews_eval.json`, removed after one minor. |
+| `reviews_tips_zh.json` | Removed (ADR-0152 Phase 6). No longer written; a stale copy is cleaned up when opinion files are written. |
 
 `reviews_submit.json` shape:
 
@@ -173,7 +173,6 @@ Given `--tasks-dir <root>` and `--taskId <id>`:
 │   ├── reviews_all.json         # { generatedAt, runId, caseId, model, findings, ... }
 │   ├── reviews_submit.json      # actual per-file delivery result
 │   ├── reviews_eval.json        # local-filtered evaluation view (always written)
-│   ├── reviews_tips_zh.json     # temporary alias of reviews_eval.json
 │   ├── session-*.json           # transcripts (main + rule-skill sessions)
 │   ├── request-timeline.jsonl   # per-request timing (diagnostics)
 │   └── review-pi.log
@@ -210,8 +209,8 @@ Repo reviews use the same two-tree shape with `groups/` as the unit kind:
 ```
 
 Group directories never hold `reviews_all.json`. `review-pi export --taskId`
-reads `run.json.groups[]`; older repo tasks without a task-level `run.json`
-fall back to `job.json` plus the group `run.json`.
+reads `run.json.groups[]`; tasks created before ADR-0152 (no task-level
+`run.json`) are no longer supported.
 
 ## Exit codes
 

@@ -237,20 +237,15 @@ async function readGroupStats(
 ): Promise<RepoGroupStats | undefined> {
   const attempt = group.currentAttempt ?? group.attempts ?? 1;
   const slug = groupSlug(group.index, group.key);
-  const candidates = [
-    path.join(groupRunDir(outDir, slug, attempt), "run.json"),
-    // 旧布局只读兼容一个 minor。
-    path.join(outDir, "runs", slug, "runs", "run.json"),
-  ];
-  for (const recordPath of candidates) {
-    try {
-      const record = JSON.parse(await readFile(recordPath, "utf8")) as GroupRecordStatsShape;
-      return groupStatsOf(record);
-    } catch {
-      // try next
-    }
+  // Phase 6：只认 ADR-0152 布局；旧 `runs/<slug>/runs/` 不再读取。
+  try {
+    const record = JSON.parse(
+      await readFile(path.join(groupRunDir(outDir, slug, attempt), "run.json"), "utf8"),
+    ) as GroupRecordStatsShape;
+    return groupStatsOf(record);
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 /**
@@ -917,8 +912,6 @@ export async function runRepoSpike(
   };
   const resultPath = path.join(outDir, "repo-review-result.json");
   await writeJsonFile(resultPath, result);
-  // 兼容旧脚本：过渡期保留 repo-spike 文件名，内容与新产品名一致。
-  await writeJsonFile(path.join(outDir, "repo-spike-result.json"), result);
 
   // 任务级记录（ADR-0152）：`runs/run.json`（groups[] 索引）+
   // `audit/<aggRunId>.json`（聚合索引；正文在各组审计）。MR 已有同名对应物。

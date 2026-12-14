@@ -39,7 +39,6 @@
 │   ├── reviews_all.json
 │   ├── reviews_submit.json         # 过滤后、逐文件上报集
 │   ├── reviews_eval.json          # 测评视图（本地过滤口径）
-│   ├── reviews_tips_zh.json       # [临时] 旧名别名，同内容；一个 minor 后删除
 │   ├── session-<runId>.json
 │   ├── opencode/session-<runId>.json
 │   ├── request-timeline.jsonl
@@ -61,7 +60,6 @@ cwd：review-result.json、.review-pi-session.json（仅 MR）
 │   ├── reviews_all.json          # 合并后
 │   ├── reviews_submit.json       # 合并后、逐文件上报集（带 shard 字段）
 │   ├── reviews_eval.json         # 测评视图（本地过滤口径）
-│   ├── reviews_tips_zh.json      # [临时] 旧名别名，同内容；一个 minor 后删除
 │   ├── review-pi.log
 │   ├── review-stats.json
 │   ├── mcp.json
@@ -99,7 +97,6 @@ cwd：review-result.json、.review-pi-session.json（仅 MR）
 │   ├── reviews_all.json          # 任务级合并 findings（过滤前）
 │   ├── reviews_submit.json       # 任务级逐文件上报集（过滤后，带 group 字段）
 │   ├── reviews_eval.json         # 测评视图（本地过滤口径）
-│   ├── reviews_tips_zh.json      # [临时] 旧名别名，同内容；一个 minor 后删除
 │   ├── history-tips-invalidation.json  # 失效检查结果（功能启用时）
 │   ├── review-pi.log
 │   ├── review-stats.json
@@ -118,7 +115,7 @@ cwd：review-result.json、.review-pi-session.json（仅 MR）
     └── groups/gNNN-<slug>/attempt-<NN>/<runId>.json
 ```
 
-> `repo-spike-result.json` 停写（无独特内容）；旧任务目录里可能仍有它，读取端兼容一个 minor。
+> `repo-spike-result.json` 已停写（Phase 6）；旧任务目录里可能仍有它，读取端不再依赖。
 > `job.json` 与 `history-tips-verdicts.json` 是可重建的状态/缓存，归 `state/`；`history-tips-invalidation.json` 是结果，归 `runs/`。
 
 > 组级不再写 `reviews_all.json` / `reviews_submit.json`：任务级两份文件带 `group` 来源字段；组内 findings 仍在组 `run.json` / 审计里作为运行记录核对。
@@ -222,7 +219,7 @@ Repo 新增两个索引文件（MR 已有对应物）：
 
 | 族 | 命名 | 现有文件 |
 |---|---|---|
-| 意见文档（findings / 测评视图） | `reviews_` 前缀 + 下划线 | `reviews_all.json`、`reviews_submit.json`、`reviews_eval.json`（旧名 `reviews_tips_zh.json` 兼容一个 minor） |
+| 意见文档（findings / 测评视图） | `reviews_` 前缀 + 下划线 | `reviews_all.json`、`reviews_submit.json`、`reviews_eval.json` |
 | 运行 / 过程文件 | kebab-case（连字符） | `review-pi.log`、`review-stats.json`、`review-result.json`、`request-timeline.jsonl`、`repo-review-result.json`、`history-tips-*.json`、`session-<runId>.json`、`opencode-trace/` |
 | 短记录 | 无分隔 | `run.json`、`job.json`、`mcp.json` |
 
@@ -262,7 +259,7 @@ MR 与 Repo 统一为两份「意见」文件，其他文件只承担元数据 /
 | `reviews_submit.json` | **过滤后、逐文件上报集**（带 `shard` / `group`） | 共享过滤管线 | 任务级 |
 | `repo-review-result.json` | 运行元数据 + 覆盖 + 组状态 | — | 任务级（不承担 findings 真源） |
 | `mcp.json` | 原始 tool 调用日志 | — | 任务级（排障，不稳定契约） |
-| `reviews_eval.json` | **本地过滤口径的测评视图**（genericReview + 置信度 + 严重级；`code` 不可读仍保留）；旧名 `reviews_tips_zh.json` 兼容一个 minor | 本地过滤链 | 任务级；PR / Repo 都产 |
+| `reviews_eval.json` | **本地过滤口径的测评视图**（genericReview + 置信度 + 严重级；`code` 不可读仍保留） | 本地过滤链 | 任务级；PR / Repo 都产 |
 
 > 单元目录（MR 片 / Repo 组）不再放意见副本；`run.json` 与审计是运行记录，不作为意见真源。按 D10，`run.json.baseline.findings` 与审计 `findings` **暂时保留全量**；去重 / 审计瘦身留作后续。
 
@@ -425,19 +422,22 @@ reviews_eval.json =
 ### 兼容与退场
 
 - `reviews_eval.json`：测评契约，按本地过滤口径产出，PR / Repo 都写。
-- `reviews_tips_zh.json`：旧名，一个 minor 内双写同内容，供未迁移的脚本读取；随后删除。
-- `repo-review-result.json`：保留名字与位置；过渡期允许继续内嵌 `findings`，下个大版本移除并改为 `reviewsPath` / `reviewsSubmitPath` 引用。
+- `reviews_tips_zh.json`：**已停写**（Phase 6）；写入时 best-effort 清理旧任务残留。
+- `repo-review-result.json`：保留名字与位置；过渡期允许继续内嵌 `findings`，后续版本移除并改为 `reviewsPath` / `reviewsSubmitPath` 引用。
 
 ## 5. 兼容与迁移
 
 - **写**：新运行一律写新布局；`job.json` 与任务级 `run.json` 带 `layoutVersion: 2`。
-- **读**：`repo-spike/job.ts`、`export`、`run-stats`、`clean` 在一个 minor 内同时识别新旧路径：
-  - 新：`runs/groups/<slug>/attempt-*/...`、`runs/shards/sNN/run-*/...`
-  - 旧：`runs/<slug>/runs/run.json`、`runs/<slug>/audit/<runId>.json`、`runs/shards/attempt-*/sNN/...`
-- **export**：新增 Repo 分支——优先读任务级 `runs/run.json.groups[]`；旧任务回落到 `job.json` 的组清单 + 组内 `run.json`。
-- **不迁移**：不对旧任务目录做原地搬迁；旧任务继续按旧路径只读。
+- **读**（Phase 6 后）：只认新布局 `runs/groups/<slug>/attempt-*/...`、
+  `runs/shards/sNN/run-*/...`；旧 `runs/<slug>/runs`、`runs/shards/attempt-*/sNN`
+  不再读取。
+- **export**：Repo 只读任务级 `runs/run.json.groups[]`；无任务级 `run.json` 的旧任务
+  报人话错误。
+- **不迁移**：不对旧任务目录做原地搬迁；旧任务需要时用旧版本读取或重跑。
 - **清理**：`clean` 已按 `runs/` 递归扫描 session，无需改删除逻辑；`--only-logs` 保留 `run.json` / `reviews_*` / `audit` 的语义不变。
-- **移除计划**：下个大版本删除旧路径读取与 `repo-spike-result.json`；`repo-review-result.json` 在 `run.json` 承载 `files` / `skippedFiles` / `coverage` / `errors` 后移除。
+- **移除计划**：已完成旧路径读取与 `repo-spike-result.json` 的移除（Phase 6）；
+  `repo-review-result.json` 在 `run.json` 承载 `files` / `skippedFiles` / `coverage` /
+  `errors` 后移除；`reviews_eval.json` 待测评端直接读 `reviews_submit.json` 后退场。
 
 ## 6. 实施阶段（文件级）
 
@@ -505,9 +505,20 @@ reviews_eval.json =
 - 测试断言每个相对路径都能从 `<task>` 解析到真实文件（单测三场景 + CLI 分片
   / Repo golden）。
 
-### Phase 6 · 兼容清理
+### Phase 6 · 兼容清理（已完成，2026-12-14）
 
-- 下个大版本移除旧布局读取、`repo-spike-result.json`、`reviews_tips_zh.json`；`reviews_eval.json` 在测评直接读 `reviews_submit.json` 后移除；评估 `--out` 与 MR `attempt` 改名（D3 / D4）。
+- 移除旧布局读取：`readDoneGroup` / `readGroupStats` 不再回落
+  `runs/<slug>/runs`；`run-stats.attemptOf` 不再识别 `shards/attempt-…/sNN`；
+  `export --taskId` 不再用 `job.json` 兼容无任务级 `run.json` 的旧 Repo 任务。
+- 停写 `repo-spike-result.json`（`repo-spike-plan.json` 保留为 dry-run 计划别名）。
+- 停写 `reviews_tips_zh.json`：任务级只产 `reviews_eval.json`；写入时 best-effort
+  清除旧名残留（runs 目录与 cwd）。
+- **保留** `reviews_eval.json`：测评端尚未确认直接读 `reviews_submit.json`，
+  移除条件未满足；待测评迁移后单独退场。
+- **保留** `--out` 与 MR `attempt` 命名：`--out` 仍是显式任务目录覆盖入口；
+  MR 执行实例目录已是 `run-<entryTs>`，`review-stats.runs[].attempt` 只作为
+  既有统计字段保留，不做破坏性改名。
+- 测试：旧布局 / 旧名 / 兼容副本断言改为「不存在」或人话报错。
 
 ## 7. 测试与验收
 
@@ -520,7 +531,7 @@ reviews_eval.json =
 - **意见文件**：`reviews_all.json` 的 findings 数 = 过滤前全量，且每条带 `shard` / `group` / `attempt` 来源；`reviews_submit.json` 的 tips 数 = 过滤后逐文件上报集，`excluded[]` 能解释差集；空 tips 文件保留；MCP 关闭时仍产出（`transport: none`）。
 - **无中间副本**：片 / 组目录不存在 `reviews_all.json` / `reviews_submit.json`；两处意见只能从任务级两份文件取。
 - **过滤一致性**：同一 fixture / 同一阈值下，MR 与 Repo 对同一条 finding 的置信度、严重级、genericReview 判定一致（含 Repo 补齐阈值后的回归）。
-- **测评视图**：`reviews_eval.json` 与旧名 `reviews_tips_zh.json` 内容一致；eval = 本地过滤口径（不要求 `code` 可读），与 submit 的差异由 `excluded[]` 解释；无意见时写 `[]`。
+- **测评视图**：`reviews_eval.json` = 本地过滤口径（不要求 `code` 可读），与 submit 的差异由 `excluded[]` 解释；无意见时写 `[]`；旧名 `reviews_tips_zh.json` 不再产出。
 - **export**：`review-pi export --taskId <repo-task> --tasks-dir <root>` 返回各组主转录；旧布局任务仍可导出。
 - **真实运行**：MR 2 片（`split.maxFilesPerShard=1`, `concurrency=2`）；Repo 2 组（`bench` 或 `multilang`，含一次注入的重试）。
 - **门禁**：`pnpm test`、`pnpm typecheck`、`pnpm build:dist`；涉及提示词 / 工具 schema 时另跑 `pnpm test:replay`。
@@ -529,21 +540,21 @@ reviews_eval.json =
 
 | ID | 决策 | 建议 |
 |---|---|---|
-| D1 | Repo 是否产测评视图 | **产** `reviews_eval.json`（本地过滤口径），与 PR 同路径同格式；旧名 `reviews_tips_zh.json` 一个 minor 后移除。同步修正设计文档里「组内有 tips」的旧描述 |
+| D1 | Repo 是否产测评视图 | **产** `reviews_eval.json`（本地过滤口径），与 PR 同路径同格式；旧名 `reviews_tips_zh.json` 已在 Phase 6 停写。同步修正设计文档里「组内有 tips」的旧描述 |
 | D2 | Repo 聚合结果位置与命名 | **不改名**为 `reviews_all.json`（与 findings 封装 schema 不同）；保留 `<task>/repo-review-result.json` 作为元数据/覆盖/组状态的对外契约，未来移除其中内嵌的 `findings`，改为引用 `reviews_all.json` / `reviews_submit.json` |
 | D3 | `--out` | 一个 minor 内保留；随后与 `--tasks-dir` / `--taskId` 对齐并弃用 |
 | D4 | MR 执行实例命名 | 统一为 `run-<entryTs>`（一次 CLI 调用，所有片共享），不再叫 `attempt`；Repo 保留 `attempt-<NN>` 表示单组重试 |
 | D5 | MR 片是否也写片内 `run.json` | 不写；片记录继续只存在于任务级 `run.json.shards[]`，避免双写漂移 |
 | D6 | 旧布局兼容窗口 | 一个 minor；下个大版本移除 |
 | D7 | `reviews_all` / `reviews_submit` 双文件模型 | **已定方向**：`reviews_all` = 过滤前全量（带 `shard` / `group` / `attempt` 来源）；`reviews_submit` = 过滤后逐文件上报集（带 `shard` / `group`、`ok` / `reason`、`excluded[]`）；两种模式都只在**任务级**各一份；MCP 关闭时仍写（`transport: none`） |
-| D8 | `reviews_eval.json` / 旧名退场 | 新名 `reviews_eval.json` 为测评契约；旧名 `reviews_tips_zh.json` 双写一个 minor 后删除；最终测评直接读 `reviews_submit.json`，cwd `review-result.json` 改为 submit 副本 |
+| D8 | `reviews_eval.json` / 旧名退场 | 新名 `reviews_eval.json` 为测评契约；旧名 `reviews_tips_zh.json` 已在 Phase 6 停写；最终测评直接读 `reviews_submit.json` 后退场 eval，cwd `review-result.json` 改为 submit 副本 |
 | D9 | Repo 置信度/严重级过滤缺失 | 纳入本项目的「共享过滤管线」阶段；若只想修缺陷不改布局，可拆成独立缺陷票（会影响 Repo MCP 上报内容） |
 | D10 | `run.json` / 审计里的 findings 快照 | **暂时保留全量**（`run.json.baseline.findings` 与审计 `findings`）；去重 / 审计瘦身留作后续版本，不影响两份意见文件的权威性 |
 | D11 | 单元目录形状 | **已定**：统一为 `runs/<kind>/<unit>/<execution>/`——MR `shards/sNN/run-<entryTs>`，Repo `groups/gNNN-<slug>/attempt-<NN>`；审计树镜像。MR 分片路径随 layout v2 一起改，旧路径读兼容一个 minor |
 | D12 | `repo-review-result.json` / `repo-spike-result.json` 退场 | `repo-spike-result.json` **立即停写**（无独特内容，旧脚本兼容一个 minor）；`repo-review-result.json` 一个 minor 内保留为兼容视图，`run.json` 吸收 `files` / `skippedFiles` / `coverage` / `errors` 后移除 |
 | D13 | `history-tips-*` 位置 | `history-tips-verdicts.json` 是缓存 → `<task>/state/`；`history-tips-invalidation.json` 是结果 → `<task>/runs/`。二者都不进 PR |
 | D14 | 文件命名分隔符 | **建议保留语义分族**：`reviews_*` 下划线（意见文档），其余 kebab-case，短记录无分隔。`review-stats.json` 不改 `review_stats.json`；若要去前缀，改 `stats.json`。全量统一只在 major 做，优先 kebab-case |
-| D15 | 测评系统兼容 | **本地过滤口径**：`reviews_submit.json.reviewTips` 固定 12 键 + 可选 `skillName` / `ruleSkillName`；`reviews_eval.json` = genericReview + 置信度 + 严重级过滤后的 12 键视图（`code` 不可读仍保留），**不等于** submit 投影；PR / Repo 都产在 `<task>/runs/`，无意见写 `[]`；严格 schema 的测评端只取 12 键；旧名 `reviews_tips_zh.json` 双写一个 minor；实际提交集只用于交付审计 |
+| D15 | 测评系统兼容 | **本地过滤口径**：`reviews_submit.json.reviewTips` 固定 12 键 + 可选 `skillName` / `ruleSkillName`；`reviews_eval.json` = genericReview + 置信度 + 严重级过滤后的 12 键视图（`code` 不可读仍保留），**不等于** submit 投影；PR / Repo 都产在 `<task>/runs/`，无意见写 `[]`；严格 schema 的测评端只取 12 键；旧名 `reviews_tips_zh.json` 已停写；实际提交集只用于交付审计 |
 
 ## 9. 明确不做
 

@@ -328,10 +328,8 @@ test("真跑：每组一次 runReviewOutcome，findings 合并后写独立结果
     notReached: 0,
   });
   expect(result.coverage.files.map((item) => item.state)).toEqual(["no-issue", "no-issue"]);
-  // 过渡期旧文件名仍写一份，内容一致。
-  expect(existsSync(path.join(out, "repo-spike-result.json"))).toBe(true);
-  const legacy = readFileSync(path.join(out, "repo-spike-result.json"), "utf8");
-  expect(legacy).toBe(readFileSync(path.join(out, "repo-review-result.json"), "utf8"));
+  // Phase 6：旧命令名兼容副本停写。
+  expect(existsSync(path.join(out, "repo-spike-result.json"))).toBe(false);
 });
 
 function sixPhaseWithUsage(usage: FakeReply["usage"]): FakeReply[] {

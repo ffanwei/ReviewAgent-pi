@@ -386,7 +386,7 @@ test("分片任务：按 s01 主 → s01 skill → s02 主 → s02 skill 列出�
     skillFiles[1],
   ]);
 });
-// ---- Repo：任务级 groups[] 与旧 job.json 回落（ADR-0152） ----
+// ---- Repo：任务级 groups[]（ADR-0152；Phase 6 停读旧 job.json 布局） ----
 
 test("Repo 导出：run.json.groups[] 按组顺序返回主转录 + 组内 skill 转录", async () => {
   const tasksRoot = makeTempDir("review-pi-export-groups-");
@@ -445,7 +445,7 @@ test("Repo 导出：run.json.groups[] 按组顺序返回主转录 + 组内 skill
   ]);
 });
 
-test("Repo 导出兼容：无任务级 run.json 时按 job.json + 组内 run.json（旧 runs/<slug>/runs）", async () => {
+test("Repo 导出：无任务级 run.json 的旧任务不再兼容，人话报错", async () => {
   const tasksRoot = makeTempDir("review-pi-export-job-");
   const taskId = "old-repo-task";
   const cwd = makeTempDir("review-pi-export-job-cwd-");
@@ -455,18 +455,9 @@ test("Repo 导出兼容：无任务级 run.json 时按 job.json + 组内 run.jso
   mkdirSync(oldDir, { recursive: true });
   const main = path.join(oldDir, `session-${runId}.json`);
   writeFileSync(main, "{}\n", "utf8");
-  const skill = path.join(oldDir, `session-${runId}-skill-review-r1.json`);
-  writeFileSync(skill, "{}\n", "utf8");
   writeFileSync(
     path.join(oldDir, "run.json"),
-    JSON.stringify({
-      baseline: {
-        findings: [],
-        auditPath: path.join(taskRoot, "runs", "g001-group", "audit", `${runId}.json`),
-        transcriptPath: main,
-        audit: { skillPassLog: [{ skill: "review", transcriptFile: path.basename(skill) }] },
-      },
-    }),
+    JSON.stringify({ baseline: { findings: [], transcriptPath: main } }),
     "utf8",
   );
   writeFileSync(
@@ -478,6 +469,7 @@ test("Repo 导出兼容：无任务级 run.json 时按 job.json + 组内 run.jso
     "utf8",
   );
 
-  const result = await exportSessions({ cwd, taskId, tasksDir: tasksRoot, native: true });
-  expect(result.returned).toEqual([main, skill]);
+  await expect(
+    exportSessions({ cwd, taskId, tasksDir: tasksRoot, native: true }),
+  ).rejects.toThrow(/没有 run\.json/);
 });

@@ -778,3 +778,35 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
   `shards[]` 里，没有片内 run.json）；Repo 组指向组内 `run.json`。
 - Repo 组 `runDir` 由 `currentAttempt`（胜出尝试）推导，未执行组省键；这与
   Phase 4 的 `attempt` 语义一致。
+
+## 2026-12-14 · Phase 6 实施记录（兼容清理）
+
+落地内容：
+
+- 旧布局读取移除：
+  - `repo-spike/job.ts` 的 `readDoneGroup` 只读
+    `runs/groups/<slug>/attempt-<NN>/run.json`；
+  - `repo-spike/run.ts` 的 `readGroupStats` 同步去掉 `runs/<slug>/runs`；
+  - `run-stats.attemptOf` 只识别 `shards/sNN/run-<entryTs>`；
+  - `export --taskId` 只读任务级 `run.json.groups[]`；无任务级 `run.json` 的
+    旧 Repo 任务直接报「任务目录里没有 run.json」。
+- `repo-spike-result.json` 停写（`repo-review-result.json` 仍是聚合结果 /
+  兼容视图；`repo-spike-plan.json` 保留为 dry-run 计划别名）。
+- `reviews_tips_zh.json` 停写：
+  - `writeOpinionFiles` 只写 `reviews_submit.json` + `reviews_eval.json`；
+  - 写意见文件时 best-effort 清掉同目录旧名副本；
+  - cwd 副本只写 `review-result.json`，并顺带清掉旧名副本；
+  - 无 opinions 的嵌入形态由 `persistTips` 补写 `reviews_eval.json`。
+- 保留项（本轮不做）：
+  - `reviews_eval.json`：测评端尚未确认直接读 `reviews_submit.json`，移除条件未满足；
+  - `--out`：仍是显式任务目录覆盖入口，改名 / 弃用会破坏既有脚本；
+  - MR `review-stats.runs[].attempt`：执行实例目录已叫 `run-<entryTs>`，统计字段
+    改名属破坏性契约变化，保留到单独版本评估。
+- 测试：旧布局 / 旧名 / 兼容副本断言改为「不存在」「人话报错」或清理断言；
+  新增 cwd 旧名副本写入即清理用例。
+
+口径：
+
+- 兼容窗口到此关闭：新版本不读 ADR-0152 之前的任务目录；旧任务需要时用旧版本
+  读取或重跑。
+- `reviews_eval.json` 是当前测评契约；`reviews_tips_zh.json` 不再作为别名存在。

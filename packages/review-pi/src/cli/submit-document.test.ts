@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, expect, test } from "vitest";
@@ -111,6 +111,8 @@ test("writeOpinionFiles：eval 独立于 submit（无 code 的条目仍可落 ev
   const doc = submit.build({ runId: "run-1", generatedAt: new Date("2026-12-14T00:00:00Z") });
   // eval 是本地过滤视图：源码行读不到也保留（code 空串）。
   const evalDoc = [{ filePath: "src/a.ts", reviewTips: [tip({ code: "" })] }];
+  // 上一轮留下的旧名副本（Phase 6 应在写意见文件时清掉）。
+  writeFileSync(path.join(dir, REVIEWS_TIPS_ZH_FILENAME), "[]\n", "utf8");
 
   const written = await writeOpinionFiles(dir, doc, evalDoc);
 
@@ -121,8 +123,7 @@ test("writeOpinionFiles：eval 独立于 submit（无 code 的条目仍可落 ev
   ]);
   const evalText = readFileSync(path.join(dir, REVIEWS_EVAL_FILENAME), "utf8");
   expect(JSON.parse(evalText)).toEqual(evalDoc);
-  const aliasText = readFileSync(path.join(dir, REVIEWS_TIPS_ZH_FILENAME), "utf8");
-  expect(aliasText).toBe(evalText);
+  expect(existsSync(path.join(dir, REVIEWS_TIPS_ZH_FILENAME))).toBe(false);
   expect(written.submitPath.endsWith(REVIEWS_SUBMIT_FILENAME)).toBe(true);
   expect(written.evalPath.endsWith(REVIEWS_EVAL_FILENAME)).toBe(true);
 });

@@ -3,7 +3,7 @@ import path from "node:path";
 
 import type { Finding } from "../contracts/finding.js";
 import { findingMergeKey } from "../run/findings-merge.js";
-import { writeReviewsTipsZh } from "./reviews-tips-zh.js";
+import { removeStaleReviewsTipsZh } from "./reviews-tips-zh.js";
 import type {
   ReviewTipLike,
   ReviewTipsDocumentLike,
@@ -19,7 +19,9 @@ import type {
  * - `reviews_eval.json`：测评视图 = **本地过滤口径**（genericReview +
  *   置信度 + 严重级），`code` 不可读仍保留（`code: ""`）；由调用方的
  *   `assembleUnifiedTips` 产出，**不是** submit 的投影。
- * - `reviews_tips_zh.json`：旧名，一个 minor 内与 eval 同内容双写。
+ *
+ * Phase 6（ADR-0152）：旧名 `reviews_tips_zh.json` 停写；写新文件时顺手清掉
+ * 同目录的上一次旧名副本，避免读者误以为是本次产物。
  *
  * 纪律：submit 与 eval 的 tip 都用 `tip-projection.ts` 的 12 键投影，
  * 不允许各自再写一遍字段映射。
@@ -176,9 +178,9 @@ export function remapSubmitFindingIds(
 }
 
 /**
- * 落盘任务级三份意见文件：`reviews_submit.json`（实际投递）+
- * `reviews_eval.json`（本地过滤口径）+ `reviews_tips_zh.json`（旧名，同 eval）。
- * **失败抛错**——产物即契约。
+ * 落盘任务级两份意见文件：`reviews_submit.json`（实际投递）+
+ * `reviews_eval.json`（本地过滤口径）。旧名 `reviews_tips_zh.json` 停写，
+ * 并清掉同目录的历史副本。**失败抛错**——产物即契约。
  */
 export async function writeOpinionFiles(
   dir: string,
@@ -187,7 +189,6 @@ export async function writeOpinionFiles(
 ): Promise<{
   readonly submitPath: string;
   readonly evalPath: string;
-  readonly tipsAliasPath: string;
 }> {
   const resolved = path.resolve(dir);
   await mkdir(resolved, { recursive: true });
@@ -196,12 +197,32 @@ export async function writeOpinionFiles(
   try {
     await writeFile(submitPath, `${JSON.stringify(submit, null, 2)}\n`, "utf8");
     await writeFile(evalPath, `${JSON.stringify(evalDocument, null, 2)}\n`, "utf8");
+    // Phase 6：旧名副本退场；发现上一轮的 alias 就清掉（清理失败不阻断产物）。
+    await removeStaleReviewsTipsZh(resolved).catch(() => undefined);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`failed to persist opinion files in ${resolved}: ${message}`, {
       cause: error,
     });
   }
-  const tipsAliasPath = await writeReviewsTipsZh(resolved, evalDocument);
-  return { submitPath, evalPath, tipsAliasPath };
+  return { submitPath, evalPath };
+}
+
+/** 只写测评视图（`<dir>/reviews_eval.json`）；失败抛错——产物即契约。 */
+export async function writeReviewsEval(
+  dir: string,
+  evalDocument: ReviewTipsDocumentLike,
+): Promise<string> {
+  const resolved = path.resolve(dir);
+  const evalPath = path.join(resolved, REVIEWS_EVAL_FILENAME);
+  try {
+    await mkdir(resolved, { recursive: true });
+    await writeFile(evalPath, `${JSON.stringify(evalDocument, null, 2)}\n`, "utf8");
+    return evalPath;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`failed to persist evaluation view ${evalPath}: ${message}`, {
+      cause: error,
+    });
+  }
 }
