@@ -219,7 +219,11 @@ async function once(flags) {
   }
 
   const misses = server.misses();
-  const pass = group.failures.length === 0 && misses.length === 0;
+  const ignoredOneshotMisses =
+    scenario.allowOneshotMiss === true ? misses.filter((miss) => miss.kind === "oneshot") : [];
+  const fatalMisses =
+    scenario.allowOneshotMiss === true ? misses.filter((miss) => miss.kind !== "oneshot") : misses;
+  const pass = group.failures.length === 0 && fatalMisses.length === 0;
   const report = {
     scenario: scenario.id,
     trace: relative(tracePath),
@@ -234,6 +238,7 @@ async function once(flags) {
     })),
     mcp: summarizeMcp(server.mcpCalls()),
     misses,
+    ...(ignoredOneshotMisses.length > 0 ? { ignoredOneshotMisses } : {}),
     resource: group.resource,
     pass,
   };
@@ -255,6 +260,9 @@ async function once(flags) {
   lines.push(
     `  peak RSS: ${formatBytes(group.resource.peakRssBytes)}` +
       (group.resource.available ? "" : "（本环境不支持采样）"),
+    ...(ignoredOneshotMisses.length > 0
+      ? [`  忽略 oneshot 未命中 ${String(ignoredOneshotMisses.length)} 次（scenario allowOneshotMiss）`]
+      : []),
     `  产物: ${relative(join(runDir, "report.json"))}`,
     `  result: ${pass ? "PASS" : "FAIL"}`,
     "",
