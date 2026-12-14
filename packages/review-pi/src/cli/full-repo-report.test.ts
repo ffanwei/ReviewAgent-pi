@@ -267,9 +267,10 @@ test("Repo MCP 关闭：lifecycle=null 仍采集逐文件上报集（ok=false）
       key: "src",
       files: ["src/a.ts", "src/b.ts"],
       findings: [finding()],
+      attempt: 2,
     },
     lifecycle: null,
-    group: { slug: "g001-src" },
+    group: { slug: "g001-src", attempt: 2 },
     confidenceMin: 0.5,
     severityMin: "P3",
     submit,
@@ -279,6 +280,11 @@ test("Repo MCP 关闭：lifecycle=null 仍采集逐文件上报集（ok=false）
   const doc = submit.build({ runId: "run-1", generatedAt: new Date() });
   expect(doc.files.map((file) => file.filePath)).toEqual(["src/a.ts", "src/b.ts"]);
   expect(doc.files[0]?.reviewTips).toHaveLength(1);
-  expect(doc.files[0]).toMatchObject({ group: "g001-src", ok: false, reason: "mcp-disabled" });
+  expect(doc.files[0]).toMatchObject({
+    group: "g001-src",
+    attempt: 2,
+    ok: false,
+    reason: "mcp-disabled",
+  });
   expect(doc.summary).toEqual({ files: 2, tips: 1, filesFailed: 2 });
 });

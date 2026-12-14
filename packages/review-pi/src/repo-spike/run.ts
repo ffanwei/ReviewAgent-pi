@@ -634,7 +634,10 @@ export async function runRepoSpike(
           jobGroup.finishedAt = now().toISOString();
           return skipped;
         }
-        const reviewed = withGroupUsage(reviewedOutcome(synthetic, outcome.result), groupLedger);
+        const reviewed = {
+          ...withGroupUsage(reviewedOutcome(synthetic, outcome.result), groupLedger),
+          attempt: attemptNo,
+        };
         // B-01：从本组记录收集工具 / 拒绝 / 阶段 / Skill 明细（只在内存，不进结果文件）。
         // 键用 1-based 的组号（与 job group.index / stats runs[].group 对齐）。
         const timings = outcome.result.timings;
@@ -789,6 +792,7 @@ export async function runRepoSpike(
             files: outcome.files,
             findings: presentationFindings,
             ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
+            ...(outcome.attempt !== undefined ? { attempt: outcome.attempt } : {}),
             ...(suppressedMergeKeys.length > 0 ? { suppressedMergeKeys } : {}),
             ...(outcome.skillByMergeKey !== undefined && outcome.skillByMergeKey.size > 0
               ? { skillByMergeKey: outcome.skillByMergeKey }

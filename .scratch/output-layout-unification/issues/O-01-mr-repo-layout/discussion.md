@@ -810,3 +810,33 @@ MCP 报文 8 字段 = `code, review, suggestion, category, subcategory, level, r
 - 兼容窗口到此关闭：新版本不读 ADR-0152 之前的任务目录；旧任务需要时用旧版本
   读取或重跑。
 - `reviews_eval.json` 是当前测评契约；`reviews_tips_zh.json` 不再作为别名存在。
+
+## 2026-12-14 · 真实案例验收（Phase 6 后）
+
+用真实模型网关跑了两类任务（临时目录，不入库）：
+
+- MR：`sample` 仓库 + `golden/vul4j-1.diff`，1 条 P1 finding，9–11 次模型调用；
+- Repo：`multilang` 选 3 文件、1 组，1–2 条 finding。
+
+产物核对结果：
+
+- MR 单遍：`runs/{run.json,reviews_all,reviews_submit,reviews_eval,review-stats}`、
+  `audit/<runId>.json`、cwd `review-result.json` 均在；`reviews_tips_zh.json`
+  不在 runs / cwd；`review-result.json` 与 `reviews_eval.json` 逐字节相同；
+  `layoutVersion=2`；stats 三条相对路径均可从 `<task>` 解析。
+- Repo：任务级 `run.json.groups[]`、聚合审计 `groups[]`、任务级
+  `reviews_all.json`（每条带 `group` / `attempt`）均在；组目录无
+  `reviews_all.json`；`repo-spike-result.json` 不存在；`opencode-trace` 生成；
+  `export --taskId` 返回组主转录绝对路径。
+- 意见过滤符合预期：低置信度 finding 留在 eval、进 submit `excluded[]`
+  （`below-confidence`）；MCP 关闭时 submit 仍产（`transport: none`）。
+
+真实运行发现并修复两个问题：
+
+1. **MR 单遍 submit 带 `shard: 1`**：`shard-report` 无条件写 `input.shard`，
+   与 spec「单遍省略 shard」不符。改为 `label.total > 1` 才写，并加单测。
+2. **Repo submit 文件缺 `attempt`**：`RepoReviewedBatch` / kernel 回调未传
+   attempt，`repo-spike-command` 只传了 slug。补齐 `attempt` 透传与单测。
+
+修复后重跑两类任务：MR submit 文件组不再带 `shard`；Repo submit 文件组带
+`group` + `attempt: 1`。

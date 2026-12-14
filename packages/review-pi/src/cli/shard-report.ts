@@ -80,7 +80,7 @@ export async function reportShardFindings(input: {
       onFile: (event) => {
         input.submit?.recordFile({
           filePath: event.filePath,
-          shard: input.shard,
+          ...(input.label.total > 1 ? { shard: input.shard } : {}),
           reviewTips: [],
           ok: event.ok,
           reason: event.reason,
@@ -248,7 +248,7 @@ export async function reportShardFindings(input: {
       if (input.reporter === null) {
         input.submit?.recordFile({
           filePath: file.filePath,
-          shard: input.shard,
+          ...(input.label.total > 1 ? { shard: input.shard } : {}),
           reviewTips: file.fileTips,
           ok: false,
           reason: "mcp-disabled",
@@ -262,7 +262,7 @@ export async function reportShardFindings(input: {
       });
       input.submit?.recordFile({
         filePath: file.filePath,
-        shard: input.shard,
+        ...(input.label.total > 1 ? { shard: input.shard } : {}),
         reviewTips: file.fileTips,
         ok: result.ok,
         reason: result.ok ? null : result.reason,

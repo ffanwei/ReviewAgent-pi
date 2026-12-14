@@ -130,6 +130,8 @@ export interface RepoReviewedBatch {
   readonly findings: readonly Finding[];
   /** 本组检视的 runId（submit 的任务级 runId 取第一组；ADR-0152） */
   readonly runId?: string;
+  /** 本组胜出尝试序号（submit 的 `attempt`；ADR-0152） */
+  readonly attempt?: number;
   /**
    * genericReview 抑制命中项的内容键（presentation 层已去掉）：任务级 eval
    * 与 PR 同口径时据此排除（ADR-0152）。

@@ -241,7 +241,10 @@ export async function runRepoSpikeCommand(
       repoPath: common.repoPath,
       batch,
       lifecycle: repoLifecycle ?? null,
-      group: { slug: groupSlug(batch.index, batch.key) },
+      group: {
+        slug: groupSlug(batch.index, batch.key),
+        ...(batch.attempt !== undefined ? { attempt: batch.attempt } : {}),
+      },
       confidenceMin: config.limits.confidence.min,
       severityMin: config.limits.severity.min,
       submit: submitCollector,

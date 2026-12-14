@@ -79,7 +79,9 @@ test("MCP 关闭：仍采集逐文件上报集（有 tips / 空 tips 都在，ok
 
   const doc = submit.build({ runId: "run-1", generatedAt: new Date() });
   expect(doc.files.map((file) => file.filePath)).toEqual(["src/a.ts", "src/b.ts"]);
-  expect(doc.files[0]).toMatchObject({ shard: 1, ok: false, reason: "mcp-disabled" });
+  // 单遍：submit 文件组不带 shard 来源（ADR-0152）。
+  expect(doc.files[0]).toMatchObject({ ok: false, reason: "mcp-disabled" });
+  expect(doc.files[0]).not.toHaveProperty("shard");
   expect(doc.files[0]?.reviewTips).toHaveLength(1);
   expect(doc.files[0]?.reviewTips[0]).toMatchObject({
     id: "F001",
@@ -91,6 +93,29 @@ test("MCP 关闭：仍采集逐文件上报集（有 tips / 空 tips 都在，ok
   expect(doc.files[0]?.reviewTips[0]?.mergeKey).toBeDefined();
   expect(doc.files[1]).toMatchObject({ reviewTips: [], ok: false, reason: "mcp-disabled" });
   expect(doc.summary).toEqual({ files: 2, tips: 1, filesFailed: 2 });
+});
+
+test("分片：submit 文件组带片来源（shard = 1-based 片号）", async () => {
+  const submit = collector();
+  await reportShardFindings({
+    label: { index: 2, total: 3 },
+    findings: [],
+    files: ["src/a.ts"],
+    taskId: "task-1",
+    repoPath: tempRepo(),
+    reporter: null,
+    shard: 2,
+    submit,
+    reportedFiles: [],
+    submittedFindingKeys: new Set<string>(),
+    semanticByMergeKey: new Map<string, SemanticTipEntry>(),
+    uncoveredReasonByMergeKey: new Map<string, string>(),
+    confidenceMin: 0.5,
+    severityMin: "P3",
+  });
+
+  const doc = submit.build({ runId: "run-1", generatedAt: new Date() });
+  expect(doc.files[0]).toMatchObject({ filePath: "src/a.ts", shard: 2, ok: false });
 });
 
 test("置信度 / 严重级过滤：被丢弃的意见进 excluded，文件仍按空 tips 登记", async () => {
