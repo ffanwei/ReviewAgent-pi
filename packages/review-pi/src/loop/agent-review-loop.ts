@@ -1641,6 +1641,7 @@ ${raw}`,
       runtime.limits.loop.stageCompression,
       inputs.reviewMode,
       reviewPriority,
+      runtime.limits.priorityExperiment,
     );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]

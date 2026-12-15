@@ -3,7 +3,9 @@ import { PHASE_ORDER, SCAN_PHASE_ORDER } from "../loop/phases.js";
 import {
   BALANCED_SYSTEM_PROMPT,
   BASE_P3_TAIL,
+  COMBO_SYSTEM_PROMPT,
   MR_BALANCED_SCOPE,
+  MR_COMBO_SCOPE,
   MR_PRECISION_SCOPE,
   MR_RECALL_SCOPE,
   PRIORITY_SEVERITY_TAIL,
@@ -138,4 +140,18 @@ test("priority：六变体都可安全装配（非空、无首尾空白、点名
   }
 });
 
-
+test("RM-02 combo：仅 balanced + 实验键生效，类型闸放开、来源闸保留", () => {
+  expect(systemPromptFor("diff", "balanced", "combo-type-gate")).toBe(COMBO_SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "precision", "combo-type-gate")).toBe(SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "recall", "combo-type-gate")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "balanced", "combo-type-gate")).toBe(
+    SCAN_BALANCED_SYSTEM_PROMPT,
+  );
+  expect(COMBO_SYSTEM_PROMPT).toContain("允许报告测试缺失");
+  expect(COMBO_SYSTEM_PROMPT).not.toContain("也不要报测试缺失");
+  expect(COMBO_SYSTEM_PROMPT).toContain("由本次变更引入或加重");
+  expect(COMBO_SYSTEM_PROMPT).toContain(PRIORITY_SEVERITY_TAIL);
+  expect(COMBO_SYSTEM_PROMPT.replace(MR_COMBO_SCOPE, MR_BALANCED_SCOPE)).toBe(
+    BALANCED_SYSTEM_PROMPT,
+  );
+});

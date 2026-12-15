@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   CANDIDATES_PHASE_INDEX,
   MR_BALANCED_PHASE5_SCOPE,
+  MR_COMBO_PHASE5_SCOPE,
   MR_PRECISION_PHASE5_SCOPE,
   MR_PRECISION_PHASE6_VERDICT,
   MR_RECALL_PHASE5_SCOPE,
@@ -220,4 +221,41 @@ test("priority：六档 Phase 5 指令两两互异（防假配置值）", () => 
   expect(new Set(variants).size).toBe(6);
 });
 
+test("RM-02 combo：仅 balanced + 实验键生效，只换 Phase 5 类型闸句", () => {
+  const balanced = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+  );
+  const combo = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+    "combo-type-gate",
+  );
+  expect(combo).toContain(MR_COMBO_PHASE5_SCOPE);
+  expect(combo).not.toBe(balanced);
+  expect(combo.replace(MR_COMBO_PHASE5_SCOPE, MR_BALANCED_PHASE5_SCOPE)).toBe(balanced);
+  expect(combo).toContain("允许报告测试缺失");
+  expect(combo).toContain("由本次变更引入或加重");
 
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(index, false, "off", "diff", "balanced", "combo-type-gate"),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "balanced"));
+  }
+  expect(
+    buildStageInstruction(
+      CANDIDATES_PHASE_INDEX,
+      false,
+      "off",
+      "diff",
+      "precision",
+      "combo-type-gate",
+    ),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", "precision"));
+});

@@ -2,7 +2,7 @@
 //
 // 内容可演进（ADR-0038 退役了对外部真源的逐字节对照）。仍须满足的装配性质：
 // 非空、首尾无游离空白、点名六阶段（提示词与阶段机不能各说各话）。
-import type { ReviewPriorityMode } from "../shared/config-limits.js";
+import type { PriorityExperiment, ReviewPriorityMode } from "../shared/config-limits.js";
 import { PLAIN_TIPS_SECTION } from "./tips-style.js";
 import { TIPS_SECTION_CONTRACT } from "./tips-sections.js";
 
@@ -189,6 +189,16 @@ export const MR_BALANCED_SCOPE =
 export const MR_RECALL_SCOPE =
   "只报**本次 diff 新增/修改行能直接支撑**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；每条意见仍须有 diff 证据与具体失败场景。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
 
+// RM-02 实验变体：loose + 类型闸（来源闸保留）。只替换类型禁令那一句，
+// 其余逐字沿用 A2/A5；不进产品模板。
+const TYPE_GATE_STRICT =
+  "仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
+const TYPE_GATE_COMBO =
+  "仍不要报“仓库里本来存在”的问题；允许报告测试缺失、文档/注释/命名/格式类建议。";
+
+/** MR combo 范围句（A2 + 类型闸放开；仅 RM-02 实验） */
+export const MR_COMBO_SCOPE = MR_BALANCED_SCOPE.replace(TYPE_GATE_STRICT, TYPE_GATE_COMBO);
+
 /** scan precision 范围句（base 原文） */
 export const SCAN_PRECISION_SCOPE =
   "检视对象是仓库中**已存在**的代码。只报能给出具体失败场景、且修复能避免真实缺陷的问题；finding 的 file/line 必须指向仓库文件中的真实行，证据摘录必须来自该文件该行附近。不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
@@ -216,6 +226,11 @@ export const BALANCED_SYSTEM_PROMPT = SYSTEM_PROMPT
 /** MR recall（B1；**不加 A3**，严格等于 C-13 实测臂的 system 面） */
 export const RECALL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(MR_PRECISION_SCOPE, MR_RECALL_SCOPE);
 
+/** MR combo（loose + 类型闸；仅 RM-02 实验，不进产品档位） */
+export const COMBO_SYSTEM_PROMPT = SYSTEM_PROMPT
+  .replace(MR_PRECISION_SCOPE, MR_COMBO_SCOPE)
+  .replace(BASE_P3_TAIL, PRIORITY_SEVERITY_TAIL);
+
 /** Repo balanced（scan 草案 + A3） */
 export const SCAN_BALANCED_SYSTEM_PROMPT = SCAN_SYSTEM_PROMPT
   .replace(SCAN_PRECISION_SCOPE, SCAN_BALANCED_SCOPE)
@@ -230,6 +245,7 @@ export const SCAN_RECALL_SYSTEM_PROMPT = SCAN_SYSTEM_PROMPT
 export function systemPromptFor(
   reviewMode: "diff" | "repo",
   priority: ReviewPriorityMode = "precision",
+  experiment: PriorityExperiment = "none",
 ): string {
   if (reviewMode === "repo") {
     if (priority === "balanced") {
@@ -239,6 +255,9 @@ export function systemPromptFor(
       return SCAN_RECALL_SYSTEM_PROMPT;
     }
     return SCAN_SYSTEM_PROMPT;
+  }
+  if (experiment === "combo-type-gate" && priority === "balanced") {
+    return COMBO_SYSTEM_PROMPT;
   }
   if (priority === "balanced") {
     return BALANCED_SYSTEM_PROMPT;

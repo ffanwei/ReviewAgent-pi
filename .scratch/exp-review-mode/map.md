@@ -12,7 +12,7 @@ precision、REPO 路径缺省 balanced（第三轮定版；recall 为显式可�
 |---|---|---|---|---|
 | RM-00 | 基座 replay 修复：断言切 `reviews_eval.json` + rule-skill trace 重录 + large-mr summary oneshot 场景级豁免 | DONE | `pnpm test:replay` 6/6（2026-12-14）；`large-mr` 报告 `ignoredOneshotMisses=1` | — |
 | RM-01 | `limits.reviewPriority` 开关：六提示词变体（MR×3 + repo×3）+ 穿透 + 测试 + ADR | DONE | build 通过；1693 pass / 1 skipped；replay 6/6；六变体互异 + 实测臂字节核对；ADR-0153 | [discussion](issues/RM-01/discussion.md) |
-| RM-02 | （后续）**判别实验**：三臂拆 C-13 归因混淆——loose / C-13 recall 原句 / loose+类型闸组合，39×3 协议；**另加 1-5 桶对照**（balanced vs recall 的地盘之争——recall 中大型 B 净负、小 MR +13 R 均为间接）。判官协议见 evidence §6.1（deepseek-v4-pro 锚 / MiniMax-M3.1-Flash 宽松翼 / qwen3.8-flash 严翼候选） | TODO | 预注册判据待定 | — |
+| RM-02 | **判别实验**：precision / balanced / recall / combo 四臂 + 追加 precision-skip；主集 39×3、小集 69×1、21+ 4×1；三判官 2/3 多数 | DONE | 全部生成/判官完成；Q1/Q2 模糊、Q3 支持小 MR combo；skip 主集 P +5.3 / R −2.0 / 成本 −24%；报告 `rm02-summary.md`、`rm02-precision-vs-ocr.md`、`rm02-precision-vs-v06.md` | [discussion](issues/RM-02/discussion.md) |
 | RM-03 | （后续）**两步**：① 归因前置（零成本——现有 repo 运行审计的 not-reached / 组覆盖 / 每组意见密度 → repo 缺口是覆盖型还是发射型）；② VUL4J 口径（`c21f0be`/`0d24fb0` 历史仪器）三档对照。若归因为覆盖型，repo 档位优先级让位覆盖修复（C-14 思想），ADR 赌注回落；归因后评估 repo 缺省是否翻转。**2026-12-14 用户决策：repo 缺省维持 `balanced`；测评由用户自有测评集执行，本任务暂不启动。** | TODO | 用户自测 | — |
 
 ## 方案与证据入口（同步自 exp-stability / exp-context-impact）

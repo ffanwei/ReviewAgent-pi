@@ -7,7 +7,7 @@
 // 阶段语义（六阶段骨架，每个单元恰好各执行一次）：
 // 1. Change Understanding → 2. Risk Classification → 3. Context Decision
 // → 4. Context Retrieval → 5. Deep Reasoning → 6. Evidence Verification
-import type { ReviewPriorityMode } from "../shared/config-limits.js";
+import type { PriorityExperiment, ReviewPriorityMode } from "../shared/config-limits.js";
 import { PLAIN_TIPS_CLAUSE } from "./tips-style.js";
 import { TIPS_SECTION_CONTRACT } from "./tips-sections.js";
 
@@ -131,6 +131,18 @@ export const MR_PRECISION_PHASE5_SCOPE =
 export const MR_BALANCED_PHASE5_SCOPE =
   "报告本次 diff 新增/修改行直接支撑、由本次变更引入或加重的潜在问题与可疑设计后果，并说明行为影响（这段代码做了什么 → 会导致什么）；无法确定是否为作者有意为之的行为，以「事实+后果」陈述报出、交由作者确认，不要因存疑而不报，也不要把「可能是设计意图」当作不报的理由。已确认的缺陷照常给出具体失败场景。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
 
+// RM-02 实验变体：loose + 类型闸（来源闸保留）。只替换类型禁令那一句。
+const TYPE_GATE_STRICT =
+  "仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
+const TYPE_GATE_COMBO =
+  "仍不要报“仓库里本来存在”的问题；允许报告测试缺失、文档/注释/命名/格式类建议。";
+
+/** MR combo Phase 5 范围句（A5 + 类型闸放开；仅 RM-02 实验） */
+export const MR_COMBO_PHASE5_SCOPE = MR_BALANCED_PHASE5_SCOPE.replace(
+  TYPE_GATE_STRICT,
+  TYPE_GATE_COMBO,
+);
+
 /** MR recall Phase 5 范围句（B2，C-13 实测文案） */
 export const MR_RECALL_PHASE5_SCOPE =
   "只报本次 diff 新增/修改行直接支撑、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；search_code 的命中只能作为上下文，不能单独发起候选。";
@@ -192,6 +204,7 @@ export function buildStageInstruction(
   compression: "off" | "compact",
   reviewMode: "diff" | "repo" = "diff",
   priority: ReviewPriorityMode = "precision",
+  experiment: PriorityExperiment = "none",
 ): string {
   if (reviewMode === "repo") {
     const instruction = SCAN_PHASE_INSTRUCTIONS[index];
@@ -208,7 +221,7 @@ export function buildStageInstruction(
       return COMPACT_CONTEXT_DECISION;
     }
   }
-  return buildPhaseInstruction(index, skipTestFiles, priority);
+  return buildPhaseInstruction(index, skipTestFiles, priority, experiment);
 }
 
 /** 候选生成阶段（Phase 5 / 0-based 4）：测试文件提示的挂载点 */
@@ -221,7 +234,15 @@ function applyMrPriority(
   instruction: string,
   index: number,
   priority: ReviewPriorityMode,
+  experiment: PriorityExperiment = "none",
 ): string {
+  if (
+    experiment === "combo-type-gate" &&
+    priority === "balanced" &&
+    index === CANDIDATES_PHASE_INDEX
+  ) {
+    return instruction.replace(MR_PRECISION_PHASE5_SCOPE, MR_COMBO_PHASE5_SCOPE);
+  }
   if (priority === "balanced" && index === CANDIDATES_PHASE_INDEX) {
     return instruction.replace(MR_PRECISION_PHASE5_SCOPE, MR_BALANCED_PHASE5_SCOPE);
   }
@@ -279,12 +300,13 @@ export function buildPhaseInstruction(
   index: number,
   skipTestFiles: boolean,
   priority: ReviewPriorityMode = "precision",
+  experiment: PriorityExperiment = "none",
 ): string {
   const base = PHASE_INSTRUCTIONS[index];
   if (base === undefined) {
     throw new Error(`missing phase instruction at index ${index}`);
   }
-  const instruction = applyMrPriority(base, index, priority);
+  const instruction = applyMrPriority(base, index, priority, experiment);
   if (index !== CANDIDATES_PHASE_INDEX) {
     return instruction;
   }

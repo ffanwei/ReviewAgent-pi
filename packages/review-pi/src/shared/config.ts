@@ -608,6 +608,11 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
         config.limits.coverage.repair.maxHunksPerRequest;
       continue;
     }
+    // RM-02 实验键是标量而不是块；避免按字符展开。
+    if (group === "priorityExperiment") {
+      values["limits.priorityExperiment"] = config.limits.priorityExperiment;
+      continue;
+    }
     for (const [key, value] of Object.entries(entries)) {
       values[`limits.${group}.${key}`] = value;
     }

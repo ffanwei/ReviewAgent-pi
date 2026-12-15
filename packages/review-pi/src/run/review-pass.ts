@@ -462,7 +462,11 @@ async function executeReviewPass(
   // repo / MR 的 balanced/recall 用各自变体。
   // lite 只在 MR 路径启用：追加一段模式说明，不改选档后的正文（full 字节不变）。
   const priority = reviewPriorityFor(input.reviewMode, input.runtime.limits.reviewPriority);
-  const baseSystemPrompt = systemPromptFor(input.reviewMode ?? "diff", priority);
+  const baseSystemPrompt = systemPromptFor(
+    input.reviewMode ?? "diff",
+    priority,
+    input.runtime.limits.priorityExperiment,
+  );
   const systemPrompt =
     input.lite === true && input.reviewMode !== "repo"
       ? `${baseSystemPrompt}\n\n${LITE_SYSTEM_PROMPT_NOTE}`

@@ -403,6 +403,24 @@ describe("loadConfig：失败策略", () => {
     expect(reviewPriorityFor("repo", limits)).toBe("balanced");
   });
 
+  test("limits.priorityExperiment：缺省 none；只接受实验值（RM-02）", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.priorityExperiment).toBe("none");
+
+    const combo = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"priorityExperiment":"combo-type-gate"}`),
+      ),
+    }).config;
+    expect(combo.limits.priorityExperiment).toBe("combo-type-gate");
+
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"priorityExperiment":"bogus"}`)),
+      }),
+    ).toThrow(/priorityExperiment/);
+  });
+
   test("limits.loop.stageCompression：off/compact（缺省 off；非法值 fail fast）", () => {
     const compact = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"stageCompression":"compact"}}`)),

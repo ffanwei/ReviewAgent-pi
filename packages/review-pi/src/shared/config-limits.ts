@@ -511,6 +511,12 @@ export interface ReviewPriorityLimits {
   readonly repo: ReviewPriorityMode;
 }
 
+/**
+ * RM-02 实验杠杆（**仅实验，不产品化**）：当前只有 combo-type-gate 一值。
+ * 不进配置模板 / 示例 / ADR；实验结束后删除或另立产品决策。
+ */
+export type PriorityExperiment = "none" | "combo-type-gate";
+
 /** 按路径取优先级：repo 用 repo 键；diff / 缺省用 mr 键。 */
 export function reviewPriorityFor(
   reviewMode: "diff" | "repo" | undefined,
@@ -566,6 +572,8 @@ export interface Limits {
   readonly repoScan: RepoScanLimits;
   readonly languageRules: LanguageRulesLimits;
   readonly reviewPriority: ReviewPriorityLimits;
+  /** RM-02 实验杠杆；缺省 "none"。 */
+  readonly priorityExperiment: PriorityExperiment;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -726,10 +734,11 @@ export const DEFAULT_LIMITS: Limits = {
   },
   languageRules: { mr: true, repo: true },
   reviewPriority: { mr: "precision", repo: "balanced" },
+  priorityExperiment: "none",
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "reviewPriority"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "reviewPriority", "priorityExperiment"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -1638,6 +1647,22 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  // RM-02 实验杠杆：不进模板/示例；只接受显式实验值。
+  const priorityExperimentRaw = limits.priorityExperiment;
+  if (
+    priorityExperimentRaw !== undefined &&
+    priorityExperimentRaw !== "none" &&
+    priorityExperimentRaw !== "combo-type-gate"
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.priorityExperiment must be "none" or "combo-type-gate" (got ${describe(priorityExperimentRaw)})`,
+    );
+  }
+  const priorityExperiment: PriorityExperiment =
+    priorityExperimentRaw === undefined
+      ? DEFAULT_LIMITS.priorityExperiment
+      : priorityExperimentRaw;
+
   if (
     timeouts.mrHardMs <=
     timeouts.mrWrapUpMs + split.shardEstimateMs
@@ -1650,7 +1675,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     );
   }
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, reviewPriority };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, reviewPriority, priorityExperiment };
 }
 
 /**
