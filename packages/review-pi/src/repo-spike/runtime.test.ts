@@ -81,3 +81,23 @@ test("buildSpikeRuntime：repoScan 自定义超时覆盖 A2 缺省", () => {
     slowFromPhase: 5,
   });
 });
+
+test("buildSpikeRuntime：用户配置的 sessionAffinity 覆盖内置缺省（ST-01）", () => {
+  // 缺席 = 内置缺省（repo 开 / mr 关）
+  const defaulted = buildSpikeRuntime(1, false, undefined, DEFAULT_LIMITS.toolBudget);
+  expect(defaulted.limits.sessionAffinity).toEqual({ mr: false, repo: true });
+
+  // 用户显式关闭 repo 维 → 运行时必须跟随（repo 路径唯一入口）
+  const off = buildSpikeRuntime(
+    1,
+    false,
+    undefined,
+    DEFAULT_LIMITS.toolBudget,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { mr: false, repo: false },
+  );
+  expect(off.limits.sessionAffinity).toEqual({ mr: false, repo: false });
+});
