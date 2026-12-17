@@ -80,6 +80,42 @@ _Avoid_: 真实缺陷回放（真值来自历史修复，不是注入）、篡�
 Diff 检视技能每次真跑的固定产物目录：仓根 `repo-diff-skill-result/<skill>/<YYYYMMDD-HHmmss>/`，含 `defect.diff`、`ground-truth.json`、`meta.json`、`stdout.json`、`stderr.log`、`result/runs/*`、`result/audit/*`、`verdict.json` 与 `verdict.md`。归档是**本机验证证据**，按运行留痕纪律（ADR-0033）不入库（`.gitignore`）。
 _Avoid_: 运行落盘根（那是产品 `review` 的任务目录）、评测报告（归档不产出召回率等指标）
 
+**Skill-only 检视模式（Skill-Only Review）**:
+用户通过 `--skill-only` 显式开启的检视档：跳过通用主会话的 Phase 1–5 候选生成，只运行用户传入的流程/规则 Skill；Skill 会话以初始 diff 消息（分片 = 片内 diff + 其他文件路径摘要）为种子，按片独立运行，固定 1 轮；收口保留一次 Skill 口径的 Phase 6 证据核验（可关）；绝不回退通用检视。默认检视（不传旗标）不变。
+_Avoid_: Skill-first（仍跑通用候选）、规则 Skill（单类包）、lite（只跳过 Phase 1–4，仍跑通用 Phase 5）
+
+**通用检视（Generic Review）**:
+Skill-only 下被跳过的部分：通用主会话的 Phase 1–5 候选生成（含 Phase 5 sweep、语言规则、lite 计划）。Skill-only 的宿主仍保留 Finding schema、证据存在性、安全边界、去重与一次 Skill 口径 Phase 6 证据核验；它们不算“通用检视”。
+_Avoid_: 宿主模型调用（Phase 6 / 格式修复属于宿主调用但不是通用候选生成）、Skill 检视
+
+**Skill 输出契约（Skill Output Contract）**:
+Skill 会话最终必须按宿主 Finding schema 提交 `candidates`，不采用 SKILL.md 自定义的 Output/报告格式；宿主契约优先于 SKILL.md 的输出章节。Skill-only 的主提交路径是 `review.submit_candidates` 工具，文本解析 / 适配回合 / 一次性转换是兜底。
+_Avoid_: SKILL.md 输出格式、报告模板
+
+**Skill 检视权威（Skill Review Authority）**:
+Skill-only 下 SKILL.md 对规则、范围（含存量问题/测试/文档/风格）、严重级与类别有最终解释权；宿主只强制 Finding schema、证据存在性、安全边界与去重；`findingScope` 默认关闭，配置可重开；Phase 6 不得用“不是本次变更引入 / 不在 hunk 内”驳回。
+_Avoid_: 通用检视口径、通用范围判据
+
+**Skill 检视单元（Skill Review Unit）**:
+Skill-only v1 按片检视：每片一个 Skill 会话，缺省 5 文件/片（10 文件/片可配置）；每片给片内 diff + 其他变更文件路径摘要；整份 MR 检视后置。同一 Skill 在 N 个片上各跑一次，成本按片数 × Skill 数计。
+_Avoid_: 整份 MR 检视（后置）、repo 组（repo-review 后置）
+
+**Skill-only 失败契约（Skill-Only Failure Contract）**:
+全部 Skill 会话失败 → 非零退出，不伪装成功；部分失败 → 输出存活 findings + stderr/audit 警告，exit 0；全部成功但 0 候选 → 合法空结果；装载后无可用 Skill → fail fast。v1 不设 `--strict-skill`。
+_Avoid_: 回退通用检视、把全部失败当空结果
+
+**宿主模型调用（Host Model Call）**:
+Skill-only 下除 Skill 会话之外的宿主模型调用。默认白名单：Skill 口径 Phase 6 证据核验、candidate schema repair、adapter/one-shot 兜底；tips 的 LLM 短修复默认关；确定性 tips 修复始终开。只做证据核验或格式修复，不生成通用候选。
+_Avoid_: 通用检视（宿主调用不等于通用候选生成）、Skill 会话（那是用户 Skill 的调用）
+
+**Skill 口径 Phase 6（Skill-Scoped Verification）**:
+Skill-only 下唯一保留的宿主检视阶段：只核验候选证据是否支撑结论，规则/严重级/范围以 SKILL.md 为准；不得以“不是本次变更引入 / 不在 hunk 内 / 属于风格、文档、测试、存量问题”驳回；无候选时跳过；拿不到 verdict（解析失败/超时/provider error）时回落确定性接受并审计 `verifyFallback`，显式 `pass:false` 仍尊重。
+_Avoid_: 通用 Phase 6（套通用范围判据）、通用候选生成
+
+**Skill 覆盖证明（Skill Coverage Proof）**:
+`review.submit_candidates` 要求每个 Skill 报片内逐文件覆盖（`checked` / `skipped` + reason）；缺失由工具就地校验或一次适配重试，仍缺失记审计 `coverageMissing`，不 fail。它是审计字段，不是检视规则；Skill 可按自己的方法标 `skipped`。
+_Avoid_: hunk 级覆盖（过重）、coverage 账本（那是确定性 hunk 账本）
+
 ### 运行时边界
 
 **核内（Review Runtime）**:

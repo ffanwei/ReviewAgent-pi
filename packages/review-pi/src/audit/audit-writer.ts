@@ -24,6 +24,7 @@ import type {
   SeverityFilterRecord,
   ShardAuditRecord,
   ShardTruncationRecord,
+  SkillOnlyAuditRecord,
   SkillReviewRecord,
   TipsFormatAudit,
   TipsFilterRecord,
@@ -94,6 +95,8 @@ export interface AuditFileContent {
   readonly groups?: readonly GroupAuditRecord[];
   /** lite 阶段档留痕：只在 lite 模式出现 */
   readonly lite?: LiteAuditRecord;
+  /** Skill-only 检视模式留痕（ADR-0153）：只在 `--skill-only` 出现 */
+  readonly skillOnly?: SkillOnlyAuditRecord;
   /**
    * 单文件块超预算截取留痕（ADR-0070）：只在真有截取时在场（零漂移）。
    * 紧接 shards，config 仍是最后一个可选尾键。
@@ -207,6 +210,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.shards !== undefined ? { shards: args.audit.shards } : {}),
     ...(args.audit.groups !== undefined ? { groups: args.audit.groups } : {}),
     ...(args.audit.lite !== undefined ? { lite: args.audit.lite } : {}),
+    ...(args.audit.skillOnly !== undefined ? { skillOnly: args.audit.skillOnly } : {}),
     ...(args.audit.toolBudget !== undefined ? { toolBudget: args.audit.toolBudget } : {}),
     ...(args.audit.explorationPlan !== undefined
       ? { explorationPlan: args.audit.explorationPlan }

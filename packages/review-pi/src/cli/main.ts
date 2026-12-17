@@ -517,6 +517,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         ...(args.ruleSkillDirs !== undefined ? { ruleSkillDirs: args.ruleSkillDirs } : {}),
         ...(args.skillDirs !== undefined ? { skillDirs: args.skillDirs } : {}),
         ...(args.strictRuleSkill !== undefined ? { strictRuleSkill: args.strictRuleSkill } : {}),
+        ...(args.skillOnly !== undefined ? { skillOnly: args.skillOnly } : {}),
         ...(includeFilter !== undefined || excludeFilter !== undefined
           ? {
               diffPathFilters: {
@@ -722,7 +723,11 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       // 的账——总结 / 两次沉降 / 落盘 / 事件 flush 都计入总墙钟。仅在进行过
       // runReview 时打印（更早的输入错误没有可解释的阶段结构）。
       if (stageClock.runStartedAt !== undefined) {
-        for (const line of stageBreakdownLines(buildStageBreakdown(stageClock, Date.now()))) {
+        for (const line of stageBreakdownLines(
+          buildStageBreakdown(stageClock, Date.now(), {
+            ...(args.skillOnly !== undefined ? { skillOnly: args.skillOnly } : {}),
+          }),
+        )) {
           process.stderr.write(`${line}\n`);
         }
         // 整任务 LLM 账本（ADR-0066）：Agent 内 + 一次性调用，只走 stderr（因此

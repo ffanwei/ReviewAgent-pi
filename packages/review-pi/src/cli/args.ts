@@ -117,7 +117,7 @@ const REPEATABLE_REPO_SPIKE_FLAGS: readonly string[] = [
 const REPO_SPIKE_BOOLEAN_FLAGS = new Set(["--dry-run", "--strict-rule-skill", "--include-tests", "--no-progress", "--resume", "--allow-config-change"]);
 
 /** 用法文案（stderr 错误路径的同款文案，单一来源） */
-export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <diff-file> | --mr-json <files-json>) --taskId <id> [--issue <text>] [--tasks-dir <dir>] [--model <id>（已废弃，忽略）] [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--include <regex>]... [--exclude <regex>]... [--strict-rule-skill] [--no-progress]
+export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <diff-file> | --mr-json <files-json>) --taskId <id> [--issue <text>] [--tasks-dir <dir>] [--model <id>（已废弃，忽略）] [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--include <regex>]... [--exclude <regex>]... [--strict-rule-skill] [--skill-only] [--no-progress]
        review-pi smoke [--model <id>] [--config <path>]
        review-pi config <init|show> [--config <path>] [--force] [--from-env <file>] [--json]
        review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]
@@ -169,6 +169,9 @@ review 旗标：
                                     传空值 = 本次清空该维度；非法正则条目同样忽略并提示。
                                     正则匹配前做 git 引号归一化
   --strict-rule-skill       规则 Skill 装载失败即报错（缺省降级、run 照常）
+  --skill-only              Skill-only 检视（ADR-0153）：跳过通用检视，只跑
+                            --skill / --rule-skill* 传入的 Skill；必须至少传一个
+                            Skill 输入；全部 Skill 失败时非零退出，不回退通用检视
   --no-progress             关闭运行进度事件行（缺省打印：阶段 / 模型请求 / 工具调用 /
                             skill 会话；批跑收日志时显式静音）。
                             收尾的一行运行总结恒打印，不受此旗标影响
@@ -277,6 +280,11 @@ export interface ReviewCliArgs {
   readonly emptyRuleSkillFlags?: readonly string[];
   /** 规则 Skill 严格模式（--strict-rule-skill；缺席省键） */
   readonly strictRuleSkill?: boolean;
+  /**
+   * Skill-only 检视模式（`--skill-only`，ADR-0153）：跳过通用检视，只跑用户
+   * Skill；至少要配一个 Skill 输入（缺席省键 = 默认路径）。
+   */
+  readonly skillOnly?: boolean;
   /**
    * 运行进度投影开关（ADR-0055，取代 ADR-0016 的 TTY 自动档）：`--no-progress`
    * → false、缺席省键 = 缺省打印（不再区分 TTY）。
@@ -820,6 +828,7 @@ export function parseCliArgs(argv: readonly string[]): ParseCliArgsResult {
     modelStripped?.ignoredModel,
     booleanFlags !== undefined && booleanFlags.ok ? booleanFlags.strict : false,
     booleanFlags !== undefined && booleanFlags.ok ? booleanFlags.progress : undefined,
+    booleanFlags !== undefined && booleanFlags.ok ? booleanFlags.skillOnly : undefined,
     joined !== undefined ? joined.emptyFlags : [],
     pathFilterStripped !== undefined ? pathFilterStripped.emptyFlags : [],
   );
@@ -1207,17 +1216,18 @@ function parseConfigCommand(rest: readonly string[]): ParseCliArgsResult {
 }
 
 /**
- * 剥离 review 的无值布尔旗标（`--strict-rule-skill` / `--no-progress`；
- * 旗标循环是 k-v 成对，无值旗标必须先摘除）。单趟计数：
+ * 剥离 review 的无值布尔旗标（`--strict-rule-skill` / `--no-progress` /
+ * `--skill-only`；旗标循环是 k-v 成对，无值旗标必须先摘除）。单趟计数：
  * 重复出现 = 重复旗标（`--progress` 已移除，见 `legacyProgressFlagError`）。
  */
 function stripReviewBooleanFlags(rest: readonly string[]): {
   readonly ok: true;
   readonly tokens: readonly string[];
   readonly strict: boolean;
+  readonly skillOnly?: boolean;
   readonly progress?: boolean;
 } | { readonly ok: false; readonly message: string } {
-  const known = new Set(["--strict-rule-skill", "--no-progress"]);
+  const known = new Set(["--strict-rule-skill", "--no-progress", "--skill-only"]);
   const counts = new Map<string, number>();
   const tokens: string[] = [];
   for (const token of rest) {
@@ -1236,6 +1246,7 @@ function stripReviewBooleanFlags(rest: readonly string[]): {
     ok: true,
     tokens,
     strict: counts.has("--strict-rule-skill"),
+    ...(counts.has("--skill-only") ? { skillOnly: true } : {}),
     ...(counts.has("--no-progress") ? { progress: false } : {}),
   };
 }
@@ -1572,6 +1583,7 @@ function parseReviewArgs(
   ignoredModel: { readonly raw?: string } | undefined,
   strict: boolean,
   progress: boolean | undefined,
+  skillOnly: boolean | undefined,
   emptyRuleSkillFlags: readonly string[],
   emptyPathFilterFlags: readonly string[],
 ): { readonly ok: true; readonly command: "review"; readonly args: ReviewCliArgs } | { readonly ok: false; readonly message: string } {
@@ -1621,6 +1633,20 @@ function parseReviewArgs(
   if (!skillDirs.ok) {
     return skillDirs;
   }
+  // --skill-only（ADR-0153）：至少要传一个 Skill 输入（流程或规则）；
+  // 「只跳过通用检视」必须有检视者，否则没有意义——用法错误，不落 run。
+  if (
+    skillOnly === true &&
+    (ruleSkillZips.items ?? []).length === 0 &&
+    (ruleSkillDirs.items ?? []).length === 0 &&
+    (skillDirs.items ?? []).length === 0
+  ) {
+    return {
+      ok: false,
+      message:
+        "--skill-only 需要至少一个 Skill 输入（--skill / --rule-skill / --rule-skill-zip）——没有 Skill 就没有检视者，不回退通用检视（ADR-0153）",
+    };
+  }
   // 检视范围正则（ADR-0078）：缺席 = 用配置；出现且空 = 本次清空该维度；
   // 非法条目只忽略该条（可见提示），不中断命令。
   const includeRaw = repeated.get("--include");
@@ -1667,6 +1693,7 @@ function parseReviewArgs(
         : {}),
       ...(emptyRuleSkillFlags.length > 0 ? { emptyRuleSkillFlags: [...emptyRuleSkillFlags] } : {}),
       ...(strict ? { strictRuleSkill: true } : {}),
+      ...(skillOnly === true ? { skillOnly: true } : {}),
       ...(progress !== undefined ? { progress } : {}),
     },
   };

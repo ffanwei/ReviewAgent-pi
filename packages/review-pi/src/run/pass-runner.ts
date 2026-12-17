@@ -59,6 +59,8 @@ export interface ReviewRunContext {
   /** lite 阶段档（run 级判定；缺省 false = 六阶段） */
   readonly lite?: boolean;
   readonly liteTrigger?: string;
+  /** Skill-only 检视模式（ADR-0153；缺省 false = 现状） */
+  readonly skillOnly?: boolean;
   /** 数据源标识：MR = `mr`，全仓扫描 = `repo-scan`（缺省按 `mr` 处理）。 */
   readonly source?: ExperimentSource;
   readonly apiKey: string;
@@ -161,6 +163,7 @@ export async function buildRunContext(
     ...(resolved.mrFilter !== undefined ? { mrFilter: resolved.mrFilter } : {}),
     ...(resolved.lite === true ? { lite: true } : {}),
     ...(resolved.liteTrigger !== undefined ? { liteTrigger: resolved.liteTrigger } : {}),
+    ...(input.skillOnly === true ? { skillOnly: true } : {}),
     ...(resolved.repoSnapshotSide !== undefined
       ? { repoSnapshotSide: resolved.repoSnapshotSide }
       : {}),
@@ -703,6 +706,7 @@ export function buildPass(
     ...(context.fileSnapshot !== undefined ? { fileSnapshot: context.fileSnapshot } : {}),
     ...(context.lite === true ? { lite: true } : {}),
     ...(context.liteTrigger !== undefined ? { liteTrigger: context.liteTrigger } : {}),
+    ...(context.skillOnly === true ? { skillOnly: true } : {}),
     apiKey: context.apiKey,
     fetch: context.fetch,
     runtime: context.runtime,

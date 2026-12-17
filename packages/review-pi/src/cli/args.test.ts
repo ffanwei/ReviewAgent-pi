@@ -1325,3 +1325,99 @@ test("usage 文案包含 clean", () => {
     "review-pi clean (--task <id>... | --older-than <duration> [--keep-latest <n>])",
   );
 });
+
+// ---- --skill-only（ADR-0153）----
+
+test("--skill-only：布尔旗标，必须至少配一个 Skill 输入", () => {
+  // 配了规则 Skill → 解析成功，skillOnly: true
+  const withSkill = parseCliArgs([
+    "review",
+    "--repo",
+    "r",
+    "--mr-diff",
+    "m.diff",
+    "--taskId",
+    "t-1",
+    "--rule-skill",
+    "packs/rules",
+    "--skill-only",
+  ]);
+  expect(withSkill).toMatchObject({
+    ok: true,
+    command: "review",
+    args: { skillOnly: true, ruleSkillDirs: ["packs/rules"] },
+  });
+  // 配了流程 Skill（rule-only 的对偶：flow-only）也合法
+  const withFlow = parseCliArgs([
+    "review",
+    "--repo",
+    "r",
+    "--mr-diff",
+    "m.diff",
+    "--taskId",
+    "t-1",
+    "--skill",
+    "packs/flow",
+    "--skill-only",
+  ]);
+  expect(withFlow).toMatchObject({
+    ok: true,
+    command: "review",
+    args: { skillOnly: true, skillDirs: ["packs/flow"] },
+  });
+  // 一个 Skill 都不传 → 用法错误（不落 run；没有 Skill 就没有检视者）
+  const bare = parseCliArgs([
+    "review",
+    "--repo",
+    "r",
+    "--mr-diff",
+    "m.diff",
+    "--taskId",
+    "t-1",
+    "--skill-only",
+  ]);
+  expect(bare).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("--skill-only 需要至少一个 Skill 输入"),
+  });
+  // 重复旗标 = 用法错误
+  expect(
+    parseCliArgs([
+      "review",
+      "--repo",
+      "r",
+      "--mr-diff",
+      "m.diff",
+      "--taskId",
+      "t-1",
+      "--rule-skill",
+      "a",
+      "--skill-only",
+      "--skill-only",
+    ]),
+  ).toMatchObject({ ok: false, message: "duplicate flag --skill-only" });
+  // 不传 = 缺省路径（省键）
+  const plain = parseCliArgs([
+    "review",
+    "--repo",
+    "r",
+    "--mr-diff",
+    "m.diff",
+    "--taskId",
+    "t-1",
+  ]);
+  expect(plain.ok && "skillOnly" in plain.args).toBe(false);
+});
+
+test("--skill-only 只属于 review：repo-review / repo-spike 不认（未知旗标）", () => {
+  expect(
+    parseCliArgs(["repo-review", "--repo", "r", "--taskId", "t", "--skill-only"]),
+  ).toMatchObject({ ok: false, message: expect.stringContaining("--skill-only") });
+  expect(
+    parseCliArgs(["repo-spike", "--repo", "r", "--taskId", "t", "--skill-only"]),
+  ).toMatchObject({ ok: false, message: expect.stringContaining("--skill-only") });
+});
+
+test("usage 文案包含 --skill-only", () => {
+  expect(USAGE_TEXT).toContain("[--strict-rule-skill] [--skill-only] [--no-progress]");
+});

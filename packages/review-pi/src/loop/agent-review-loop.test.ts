@@ -18,7 +18,7 @@ import {
   TRUNCATION_MODEL_LENGTH,
   TRUNCATION_TOOL_BUDGET,
 } from "./constants.js";
-import { PHASE_COUNT, PHASE_INSTRUCTIONS, PHASE_ORDER } from "./phases.js";
+import { PHASE_COUNT, PHASE_INSTRUCTIONS, PHASE_ORDER, SKILL_ONLY_VERIFICATION_INSTRUCTION } from "./phases.js";
 import { runAgentReviewLoop } from "./agent-review-loop.js";
 import { ToolBudget } from "./tool-budget.js";
 import {
@@ -1552,4 +1552,288 @@ test("R-30 lite：review.get_diff 被禁用，计划外调用只记 unplanned", 
     items: [{ file: "README.md", status: "skipped", reason: "未读" }],
     retried: false,
   });
+});
+
+// ---- Skill-only（ADR-0153）：跳过通用 Phase 1–5，只跑 Skill + Skill 口径 Phase 6 ----
+
+/** skill-only 的 skillPass 接线（submit 契约 + 片内文件集） */
+function skillOnlyPass(skills: readonly RuleSkill[]) {
+  return {
+    skills,
+    toolkitFor: () => buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    skillOnly: true,
+    shardFiles: ["src/main/java/Foo.java"],
+  };
+}
+
+/** skill 会话第 1 回合：走 review_submit_candidates 工具提交 */
+function submitReply(candidates: readonly unknown[], index: number): FakeReply {
+  return toolReply(
+    [
+      {
+        id: "call-submit",
+        name: "review_submit_candidates",
+        args: {
+          candidates,
+          files: [{ file: "src/main/java/Foo.java", status: "checked" }],
+        },
+      },
+    ],
+    index,
+  );
+}
+
+test("skill-only：主会话零通用阶段请求；Skill 会话种子 = 初始上下文；Phase 6 用 Skill 口径指令", async () => {
+  const script = fakeFetch([
+    // skill 会话：submit 工具回合 + 确认文本回合（2 个请求）
+    submitReply([SKILL_CANDIDATE], 0),
+    textReply("已提交", 1),
+    // 主会话：只有 Phase 6（1 个请求）
+    textReply(
+      `{"verdicts":[{"id":"${SKILL_CANDIDATE.id}","pass":true,"reason":"evidence supports"}],"complete":true}`,
+      2,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([skillFixture()]),
+  });
+
+  // 请求面：主会话只有 Phase 6（通用 Phase 1–5 请求 = 0）；skill 会话走独立转录
+  expect(script.requests).toHaveLength(3);
+  expect(outcome.audit.requests).toHaveLength(1);
+  expect(outcome.audit.phaseLog.map((record) => record.phase)).toEqual([
+    "Evidence Verification",
+  ]);
+
+  // Skill 会话种子 = 初始上下文（不是 Phase 5 快照）：转录首条 user 消息就是
+  // 初始 MR 消息，第二条是 skill 调用语（工具面断言在 skill-pass.test.ts，
+  // 那边的 scriptedFetch 记录请求体）
+  const skillMessages = outcome.skillTranscripts[0]?.capture.messages ?? [];
+  expect(skillMessages[0]).toMatchObject({ role: "user", content: "mr message" });
+  expect(skillMessages[1]?.role).toBe("user");
+
+  // Phase 6 wire：Skill 口径指令打头 + skill 候选清单；不含通用判据句
+  const phase6 = JSON.parse(outcome.audit.requests[0].wireBody) as {
+    messages: { role: string; content: string }[];
+    tools: { function?: { name?: string } }[];
+  };
+  const content = phase6.messages.at(-1)?.content ?? "";
+  expect(content.indexOf(SKILL_ONLY_VERIFICATION_INSTRUCTION)).toBe(0);
+  expect(content).toContain(SKILL_CANDIDATE.id);
+  expect(content).toContain("本次运行没有通用检视");
+  expect(content).not.toContain("若候选不是本次变更引入或加重");
+  // 主会话（Phase 6）工具面不含 submit 工具
+  expect(
+    (phase6.tools ?? []).map((tool) => tool.function?.name),
+  ).not.toContain("review_submit_candidates");
+
+  // 收口：findings = skill 候选；来源表只有 ruleSkillName
+  expect(outcome.findings.map((finding) => finding.id)).toEqual([SKILL_CANDIDATE.id]);
+  expect(outcome.skillByMergeKey.get(findingContentKey(SKILL_CANDIDATE))).toEqual({
+    ruleSkillName: "rules.zip",
+  });
+  expect(outcome.rounds).toBe(1);
+
+  // skillPassLog：工具通道 + 覆盖完整（coverageMissing 缺席）
+  expect(outcome.skillPassLog[0]).toMatchObject({
+    round: 1,
+    skill: "sample-rule",
+    status: "ok",
+    candidateCount: 1,
+    submission: "tool",
+  });
+  expect("coverageMissing" in (outcome.skillPassLog[0] ?? {})).toBe(false);
+
+  // 审计：skillOnly 记录在场
+  expect(outcome.audit.skillOnly).toEqual({
+    enabled: true,
+    skippedPhases: [1, 2, 3, 4, 5],
+    phaseProfile: "skill-only",
+    maxRounds: 1,
+    verify: "phase6",
+    shardCount: 1,
+    skillCount: 1,
+  });
+  // lite 键不出现（skill-only 压制 lite）
+  expect(outcome.audit.lite).toBeUndefined();
+});
+
+test("skill-only：无候选（空提交）→ 跳过 Phase 6，零主会话请求，合法空结果", async () => {
+  const script = fakeFetch([
+    submitReply([], 0),
+    textReply("已提交（无发现）", 1),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([skillFixture()]),
+  });
+
+  expect(script.requests).toHaveLength(2);
+  expect(outcome.audit.requests).toHaveLength(0);
+  expect(outcome.audit.phaseLog).toEqual([]);
+  expect(outcome.findings).toEqual([]);
+  expect(outcome.complete).toBe(true);
+  expect(outcome.skillPassLog[0]).toMatchObject({ status: "empty", submission: "tool" });
+  expect(outcome.audit.skillOnly).toMatchObject({
+    phaseProfile: "skill-only",
+    skillCount: 1,
+  });
+  expect("verifyFallback" in (outcome.audit.skillOnly ?? {})).toBe(false);
+  // runId / firstRequestAt 取最早 Skill 请求（transcript 仍可用）
+  expect(outcome.transcript.firstRequestAt).toBeInstanceOf(Date);
+});
+
+test("skill-only：装载后无可用 Skill → fail fast（不回退通用检视，零请求）", async () => {
+  const script = fakeFetch([]);
+  const degraded = skillFixture({ degradedReason: "SKILL.md missing" });
+
+  await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([degraded]),
+  }).then(
+    () => {
+      throw new Error("expected skill-only run without usable skills to fail");
+    },
+    (error: unknown) => {
+      expect((error as Error).message).toMatch(/没有可用的 Skill/);
+    },
+  );
+  expect(script.requests).toHaveLength(0);
+});
+
+test("skill-only：全部 Skill 会话失败 → 非零（错误列出各 Skill 原因）", async () => {
+  const script = fakeFetch([
+    // skill 会话：provider error → failed/session
+    { text: "", usage: usageOf(0), finishReason: "content_filter" },
+  ]);
+
+  await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([skillFixture()]),
+  }).then(
+    () => {
+      throw new Error("expected all-failed skill-only run to fail");
+    },
+    (error: unknown) => {
+      expect((error as Error).message).toMatch(/全部 Skill 会话失败/);
+      expect((error as Error).message).toContain("sample-rule");
+    },
+  );
+});
+
+test("skill-only：Phase 6 provider error → verifyFallback（确定性接受，不静默丢候选）", async () => {
+  const script = fakeFetch([
+    submitReply([SKILL_CANDIDATE], 0),
+    textReply("已提交", 1),
+    // Phase 6：provider 错误（stopReason error）
+    { text: "", usage: usageOf(2), finishReason: "content_filter" },
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([skillFixture()]),
+  });
+
+  // 候选存活（确定性接受），不会被 VERIFICATION_FAILED 拦截
+  expect(outcome.findings.map((finding) => finding.id)).toEqual([SKILL_CANDIDATE.id]);
+  expect(
+    outcome.audit.rejections.some((rejection) => rejection.stage === "VERIFICATION_FAILED"),
+  ).toBe(false);
+  expect(outcome.audit.skillOnly).toMatchObject({ verifyFallback: true });
+  expect(outcome.audit.phaseLog[0]?.note).toContain("verifyFallback");
+});
+
+test("skill-only：Phase 6 解析失败（重试后仍失败）→ verifyFallback", async () => {
+  const script = fakeFetch([
+    submitReply([SKILL_CANDIDATE], 0),
+    textReply("已提交", 1),
+    // Phase 6 首答：不可解析
+    textReply("not-json-garbage", 2),
+    // 同会话重试回答：仍不可解析
+    textReply("still-not-json", 3),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([skillFixture()]),
+    // 短窗口 LLM 修复注入为「失败」——测试只走 salvage + 会话内重试两层
+    phaseReplyRepair: async () => undefined,
+  });
+
+  expect(outcome.findings.map((finding) => finding.id)).toEqual([SKILL_CANDIDATE.id]);
+  expect(outcome.audit.skillOnly).toMatchObject({ verifyFallback: true });
+  expect(outcome.audit.phaseLog[0]?.parseFailure).toMatchObject({
+    expected: "verdicts",
+  });
+  expect(outcome.audit.phaseLog[0]?.note).toContain("verifyFallback");
+});
+
+test("skill-only：Phase 6 显式 pass:false 仍被尊重（fallback 只补缺失裁决）", async () => {
+  const script = fakeFetch([
+    submitReply([SKILL_CANDIDATE], 0),
+    textReply("已提交", 1),
+    textReply(
+      `{"verdicts":[{"id":"${SKILL_CANDIDATE.id}","pass":false,"reason":"证据不支撑"}],"complete":true}`,
+      2,
+    ),
+  ]);
+
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    toolkit: buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF }),
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: sixPhaseRuntime(),
+    skillOnly: true,
+    skillPass: skillOnlyPass([skillFixture()]),
+  });
+
+  // 显式驳回生效：候选被 VERIFICATION_FAILED 拦截，且不是 verifyFallback
+  expect(outcome.findings).toEqual([]);
+  expect(
+    outcome.audit.rejections.some(
+      (rejection) => rejection.stage === "VERIFICATION_FAILED",
+    ),
+  ).toBe(true);
+  expect(outcome.audit.skillOnly).not.toMatchObject({ verifyFallback: true });
 });

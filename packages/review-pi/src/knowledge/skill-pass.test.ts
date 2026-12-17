@@ -346,3 +346,221 @@ test("settleWithinGrace：永不 settle 的会话在宽限后返回，rejection 
     settleWithinGrace(Promise.reject(new Error("late failure")), 100),
   ).resolves.toBeUndefined();
 });
+
+// ---- skill-only（ADR-0153）：submit 工具契约 + 覆盖证明 + 兜底链 ----
+
+const SHARD_FILE = "src/main/java/com/example/Alpha.java";
+
+/** skill-only 基础选项（submit 契约 + 片内文件集） */
+function skillOnlyOptions(overrides: Partial<Parameters<typeof runSkillPass>[0]> = {}) {
+  return baseOptions({
+    skillOnly: true,
+    shardFiles: [SHARD_FILE],
+    ...overrides,
+  });
+}
+
+/** submit 工具调用回合 */
+function submitToolReply(
+  args: Record<string, unknown>,
+  index: number,
+): FakeReply {
+  return {
+    usage: ZERO,
+    toolCalls: [{ id: `call-submit-${String(index)}`, name: "review_submit_candidates", arguments: args }],
+  };
+}
+
+test("skill-only 工具面：有 review_submit_candidates、没有 review.get_diff；调用语引导走工具", async () => {
+  const script = scriptedFetch([
+    submitToolReply(
+      { candidates: [candidate("S1", "sample-rule")], files: [{ file: SHARD_FILE, status: "checked" }] },
+      0,
+    ),
+    candidatesReply([]),
+  ]);
+  await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  const body = script.bodies[0] as {
+    messages?: { role: string; content: unknown }[];
+    tools?: { function?: { name?: string } }[];
+  };
+  const toolNames = (body.tools ?? []).map((tool) => tool.function?.name);
+  expect(toolNames).toContain("review_submit_candidates");
+  expect(toolNames).not.toContain("review_get_diff");
+  expect(toolNames).toContain("bash");
+  expect(toolNames).toContain("review_get_file");
+
+  // 调用语：说明「只有初始上下文」+ submit 契约 + 粒度纪律
+  const invocation = (body.messages ?? []).at(-1)?.content as { type: string; text?: string }[];
+  const text = invocation.map((block) => block.text ?? "").join("");
+  expect(text).toContain("只有本次检视的初始上下文");
+  expect(text).toContain("review.submit_candidates");
+  expect(text).toContain("不要套用通用");
+  expect(text).toContain("各报一条");
+  expect(text).not.toContain("不要重复主会话已报告");
+});
+
+test("skill-only 提交工具：合法提交 → 工具通道 + 覆盖证明完整", async () => {
+  const script = scriptedFetch([
+    submitToolReply(
+      { candidates: [candidate("S1", "sample-rule")], files: [{ file: SHARD_FILE, status: "checked" }] },
+      0,
+    ),
+    candidatesReply([]),
+  ]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({
+    status: "ok",
+    requestCount: 2,
+    candidateCount: 1,
+    submission: "tool",
+  });
+  expect("coverageMissing" in outcome.record).toBe(false);
+  expect(outcome.coverageFiles).toEqual([{ file: SHARD_FILE, status: "checked" }]);
+  // 候选照常过 pack 路径净化
+  expect(outcome.candidates).toHaveLength(1);
+});
+
+test("skill-only 提交工具：覆盖缺失 → 提交照常记录 + 审计 coverageMissing（不 fail）", async () => {
+  const script = scriptedFetch([
+    // 第一次：覆盖缺失（只有候选，没有 files 条目）
+    submitToolReply({ candidates: [candidate("S1", "sample-rule")], files: [] }, 0),
+    // 工具结果会提示补全；模型第二次只补 files
+    submitToolReply(
+      { candidates: [], files: [{ file: SHARD_FILE, status: "skipped", reason: "纯配置文件" }] },
+      1,
+    ),
+    candidatesReply([]),
+  ]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", submission: "tool" });
+  // 多次提交：候选按内容键合并（第一次 1 条 + 第二次 0 条 = 1）；files 取最后一次
+  expect(outcome.candidates).toHaveLength(1);
+  expect(outcome.coverageFiles).toEqual([
+    { file: SHARD_FILE, status: "skipped", reason: "纯配置文件" },
+  ]);
+  expect("coverageMissing" in outcome.record).toBe(false);
+});
+
+test("skill-only 提交工具：模型不补全覆盖 → coverageMissing 记片内缺失文件", async () => {
+  const script = scriptedFetch([
+    submitToolReply({ candidates: [candidate("S1", "sample-rule")], files: [] }, 0),
+    candidatesReply([]),
+  ]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", submission: "tool" });
+  expect(outcome.record.coverageMissing).toEqual([SHARD_FILE]);
+});
+
+test("skill-only 提交工具：非法信封 → Error 文本 + 不记录；重提合法后成功", async () => {
+  const script = scriptedFetch([
+    // 缺 files → 硬错误（本次不记录）
+    submitToolReply({ candidates: [candidate("S1", "sample-rule")] }, 0),
+    // 模型重提：合法信封（skipped 无 reason 之外都齐）
+    submitToolReply(
+      {
+        candidates: [candidate("S1", "sample-rule")],
+        files: [{ file: SHARD_FILE, status: "checked" }],
+      },
+      1,
+    ),
+    candidatesReply([]),
+  ]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", submission: "tool", candidateCount: 1 });
+  expect("coverageMissing" in outcome.record).toBe(false);
+});
+
+test("skill-only 多次提交合并：后提交覆盖同内容键；未知文件条目被忽略", async () => {
+  const other = candidate("S1", "sample-rule");
+  const updated = { ...other, title: "升级后的标题", description: "更完整的说明" };
+  const script = scriptedFetch([
+    submitToolReply(
+      { candidates: [other], files: [{ file: SHARD_FILE, status: "checked" }] },
+      0,
+    ),
+    submitToolReply(
+      {
+        candidates: [updated],
+        files: [
+          { file: SHARD_FILE, status: "checked" },
+          { file: "not-in-shard.ts", status: "checked" },
+        ],
+      },
+      1,
+    ),
+    candidatesReply([]),
+  ]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.candidates).toHaveLength(1);
+  expect(outcome.candidates[0]).toMatchObject({ title: "升级后的标题" });
+  // 片外文件被忽略：覆盖清单只有片内文件
+  expect(outcome.coverageFiles).toEqual([{ file: SHARD_FILE, status: "checked" }]);
+});
+
+test("skill-only 无工具调用：文本直接解析 → text 通道 + 覆盖全缺失", async () => {
+  const script = scriptedFetch([candidatesReply([candidate("S1", "sample-rule")])]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", submission: "text", candidateCount: 1 });
+  expect(outcome.record.coverageMissing).toEqual([SHARD_FILE]);
+  expect(outcome.coverageFiles).toBeUndefined();
+});
+
+test("skill-only 解析失败 → 适配回合（skill-only 措辞引导工具）→ 恢复后仍是 text/工具通道", async () => {
+  const script = scriptedFetch([
+    { text: "我找到了一个空指针问题，建议……", usage: ZERO },
+    // 适配回合后的回复：合法 JSON（模型没走工具）
+    candidatesReply([candidate("S1", "sample-rule")]),
+  ]);
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch: script.fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", submission: "adapter", candidateCount: 1 });
+  expect(outcome.record.coverageMissing).toEqual([SHARD_FILE]);
+  // 适配消息是 skill-only 措辞（引导 submit 工具，点分工具名）
+  const retryBody = script.bodies[1] as { messages: { role: string; content: unknown }[] };
+  const retryText = JSON.stringify(retryBody.messages.at(-1)?.content ?? "");
+  expect(retryText).toContain("review.submit_candidates");
+});
+
+test("skill-only 解析与适配都失败 → one-shot 转换兜底", async () => {
+  // Agent 会话走 SSE 流式；one-shot 转换走非流式 JSON completion（同一注入 fetch 分发）
+  const bodies: Record<string, unknown>[] = [];
+  let calls = 0;
+  const fetch = (async (_input: unknown, init?: RequestInit) => {
+    calls += 1;
+    bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    if (calls <= 2) {
+      // skill 会话两回合（首答 + 适配重试答）：都是垃圾文本
+      const text = calls === 1 ? "完全不是 JSON 的回复" : "还是不是 JSON";
+      return new Response(sseBody({ text, usage: ZERO }), {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    // one-shot 转换回包：合法候选 JSON
+    return new Response(
+      JSON.stringify({
+        choices: [
+          { message: { role: "assistant", content: JSON.stringify({ candidates: [candidate("S1", "sample-rule")] }) } },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as FetchFunction;
+  const outcome = await runSkillPass(skillOnlyOptions({ fetch }));
+
+  expect(outcome.record).toMatchObject({ status: "ok", submission: "one-shot", candidateCount: 1 });
+  expect(outcome.record.coverageMissing).toEqual([SHARD_FILE]);
+  // one-shot 转换调用是独立的非流式请求（不带会话历史）
+  expect(bodies.length).toBe(3);
+  const oneShotBody = bodies[2] as { messages?: { role: string; content: unknown }[]; response_format?: { type?: string } };
+  expect(oneShotBody.response_format).toEqual({ type: "json_object" });
+  expect(oneShotBody.messages?.[0]?.role).toBe("system");
+});
