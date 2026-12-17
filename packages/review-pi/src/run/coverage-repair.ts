@@ -57,6 +57,8 @@ export interface CoverageRepairLlm {
   readonly usageScope?: UsageScope;
   /** 供应商专属请求体附加字段（关思考等；由 limits.thinking 按 coverage-repair 类别解析） */
   readonly wireExtras?: Readonly<Record<string, unknown>>;
+  /** 路由会话键（ST-01）：透传到 one-shot 的 X-Session-Id 头 */
+  readonly sessionId?: string;
 }
 
 export interface CoverageRepairInput {

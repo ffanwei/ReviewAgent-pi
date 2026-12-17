@@ -202,6 +202,8 @@ export interface StreamTimelineScope {
   readonly round?: number;
   readonly phase?: string;
   readonly phaseIndex?: number;
+  /** 路由会话键（ST-01）：会话亲和开启时在场，时间线行据此可查请求归属 */
+  readonly routingSessionId?: string;
 }
 
 /** 流中断重放策略（ADR-0077）；由调用方从配置快照传入 */
@@ -243,6 +245,12 @@ export function reviewStreamFn(input: {
   };
   /** 流中断重放（ADR-0077）；缺席 = 单次尝试（今天的零漂移行为） */
   readonly replay?: StreamReplayPolicy;
+  /**
+   * 路由会话键（ST-01）：在场时每个请求都带 `X-Session-Id: <值>` 头
+   * （pi-ai 的 options.headers 无条件合并进 defaultHeaders）。值由 run 层
+   * 按检视单元生成（reviewagent-<uuid4>）；缺席 = 不发头（零行为变化）。
+   */
+  readonly routingSessionId?: string;
 }): StreamFn {
   // requestId 由 request-timeline 的进程级计数器分配（ADR-0089）：同一 JSONL
   // 内 agent 与 one-shot 不撞号。
@@ -263,6 +271,9 @@ export function reviewStreamFn(input: {
       ...options,
       apiKey: input.apiKey,
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+      ...(input.routingSessionId !== undefined
+        ? { headers: { "X-Session-Id": input.routingSessionId } }
+        : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
       reasoningEffort: LOCKED_REASONING_EFFORT,
       ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),

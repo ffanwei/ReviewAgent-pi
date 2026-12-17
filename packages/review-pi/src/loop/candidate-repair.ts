@@ -32,6 +32,8 @@ export interface CandidateRepairLlm {
   readonly usageScope?: UsageScope;
   /** 外部取消信号（ADR-0149） */
   readonly signal?: AbortSignal;
+  /** 路由会话键（ST-01）：透传到 one-shot 的 X-Session-Id 头 */
+  readonly sessionId?: string;
 }
 
 export interface CandidateRepairRequest {

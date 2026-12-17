@@ -133,6 +133,13 @@ export interface AgentReviewLoopInputs {
    * 缺省 undefined = 没有计划（只做候选择）。
    */
   readonly litePlan?: readonly ExplorationPlanItem[];
+  /**
+   * 路由会话键（ST-01）：由 run 层按检视单元生成（`limits.sessionAffinity`
+   * 开启时）；在场时主会话与 Skill 会话的每个请求都带
+   * `X-Session-Id: reviewagent-<uuid4>` 头，one-shot 修复调用同键。缺席 =
+   * 不发头（零行为变化）。
+   */
+  readonly routingSessionId?: string;
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
@@ -657,6 +664,9 @@ export async function runAgentReviewLoop(
     ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
     maxOutputTokens: runtime.maxOutputTokens,
     ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
+    ...(inputs.routingSessionId !== undefined
+      ? { routingSessionId: inputs.routingSessionId }
+      : {}),
     ...reviewTurnStreamOptions(runtime, { phase: () => phaseIndex + 1 }),
     // ADR-0076：请求时间线作用域（阶段 / 轮次在请求发出时求值）
     timeline: {
@@ -666,6 +676,9 @@ export async function runAgentReviewLoop(
         round,
         phase: phaseNameOf(phaseIndex, inputs.reviewMode),
         phaseIndex: phaseIndex + 1,
+        ...(inputs.routingSessionId !== undefined
+          ? { routingSessionId: inputs.routingSessionId }
+          : {}),
       }),
     },
   });
@@ -1373,6 +1386,10 @@ export async function runAgentReviewLoop(
         ...(request.docMode !== undefined ? { docMode: request.docMode } : {}),
         ...(request.skillOnly === true ? { skillOnly: true } : {}),
         ...(request.shardFiles !== undefined ? { shardFiles: request.shardFiles } : {}),
+        // ST-01：Skill 会话与主会话共用 loop 输入上的同一个路由会话键（单源）
+        ...(inputs.routingSessionId !== undefined
+          ? { routingSessionId: inputs.routingSessionId }
+          : {}),
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
       });
       emitProgress({
@@ -1789,6 +1806,9 @@ ${raw}`,
       ...(inputs.abortSignal !== undefined ? { signal: inputs.abortSignal } : {}),
       ...(replyRepairExtras !== undefined ? { wireExtras: replyRepairExtras } : {}),
       ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
+      ...(inputs.routingSessionId !== undefined
+        ? { sessionId: inputs.routingSessionId }
+        : {}),
     });
     if (!result.ok) {
       return undefined;

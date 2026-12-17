@@ -109,6 +109,11 @@ export interface SkillPassOptions {
    */
   readonly shardFiles?: readonly string[];
   /**
+   * 路由会话键（ST-01）：与所属检视单元的主会话同键（reviewagent-<uuid4>）；
+   * 缺席 = 不发头（零行为变化）。
+   */
+  readonly routingSessionId?: string;
+  /**
    * 检视运行时（ADR-0025）：skill 会话超时 / bash 超时与输出上限 / 微限 /
    * 输出预算 / 模型元数据覆盖全从这里取；缺省 = 今天的缺省行为。
    */
@@ -252,6 +257,10 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
       maxOutputTokens: runtime.maxOutputTokens,
       ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
+      // ST-01：skill 会话与所属检视单元的主会话共用同一个路由会话键
+      ...(options.routingSessionId !== undefined
+        ? { routingSessionId: options.routingSessionId }
+        : {}),
       // ADR-0051 / ADR-0077：skill 会话与主会话同档；外层 skillPassMs 仍是硬上限。
       ...reviewTurnStreamOptions(runtime, { slow: true }),
       // ADR-0076：skill 会话独立 StreamFn → requestId 按本会话自增
@@ -261,6 +270,9 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
           skill: skill.name,
           ...(options.shard !== undefined ? { shard: options.shard } : {}),
           round,
+          ...(options.routingSessionId !== undefined
+            ? { routingSessionId: options.routingSessionId }
+            : {}),
         }),
       },
     }),
@@ -562,6 +574,9 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         purpose: "candidate-repair",
         ...(options.abortSignal !== undefined ? { signal: options.abortSignal } : {}),
         ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        ...(options.routingSessionId !== undefined
+          ? { sessionId: options.routingSessionId }
+          : {}),
       });
       if (!result.ok) {
         return undefined;

@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import type { FetchFunction } from "@earendil-works/pi-ai";
 import { buildAuditFileContent, buildRunId, writeAuditFile } from "../audit/audit-writer.js";
 import type { CoverageLedger, NotReachedCause } from "../contracts/coverage.js";
@@ -474,6 +475,16 @@ async function executeReviewPass(
   coverage: CoverageLedger,
   usageScope: UsageScope,
 ): Promise<ReviewPassResult> {
+  // 路由会话键（ST-01）：每个检视单元生成一次（reviewagent-<uuid4>），
+  // 单元内主会话 + Skill 分叉 + one-shot 共用；按 PR / Repo 两维开关。
+  // PR 默认关（生产网关多样，保守）；REPO 默认开（亲和性差、为提效而加）。
+  const sessionAffinityEnabled =
+    input.reviewMode === "repo"
+      ? input.runtime.limits.sessionAffinity.repo
+      : input.runtime.limits.sessionAffinity.mr;
+  const routingSessionId = sessionAffinityEnabled
+    ? `reviewagent-${randomUUID()}`
+    : undefined;
   // Zone A 按输入语义二选一：MR 缺省仍是 SYSTEM_PROMPT（逐字节不变）；
   // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
   // lite 只在 MR 路径启用：追加一段模式说明，不改六阶段正文（full 字节不变）。
@@ -644,6 +655,7 @@ async function executeReviewPass(
     ...(input.lite === true ? { lite: true } : {}),
     ...(input.liteTrigger !== undefined ? { liteTrigger: input.liteTrigger } : {}),
     ...(input.skillOnly === true ? { skillOnly: true } : {}),
+    ...(routingSessionId !== undefined ? { routingSessionId } : {}),
     ...(litePlan !== undefined ? { litePlan: litePlan.items } : {}),
     initialContextMessages,
     toolkit,
@@ -684,6 +696,7 @@ async function executeReviewPass(
       ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
       ...(candidateRepairExtras !== undefined ? { wireExtras: candidateRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+      ...(routingSessionId !== undefined ? { sessionId: routingSessionId } : {}),
     }),
     // tips 四段式格式：确定性修复后仍缺小节时，整个 run 至多一次短修复。
     tipsFormatRepair: createTipsFormatRepair({
@@ -696,6 +709,7 @@ async function executeReviewPass(
       ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
       ...(tipsFormatRepairExtras !== undefined ? { wireExtras: tipsFormatRepairExtras } : {}),
       ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+      ...(routingSessionId !== undefined ? { sessionId: routingSessionId } : {}),
     }),
   });
 
@@ -743,6 +757,7 @@ async function executeReviewPass(
             usageScope,
             ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
             ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+            ...(routingSessionId !== undefined ? { sessionId: routingSessionId } : {}),
           },
         })
       : undefined;

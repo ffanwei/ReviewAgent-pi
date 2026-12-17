@@ -116,6 +116,14 @@ _Avoid_: 通用 Phase 6（套通用范围判据）、通用候选生成
 `review.submit_candidates` 要求每个 Skill 报片内逐文件覆盖（`checked` / `skipped` + reason）；缺失由工具就地校验或一次适配重试，仍缺失记审计 `coverageMissing`，不 fail。它是审计字段，不是检视规则；Skill 可按自己的方法标 `skipped`。
 _Avoid_: hunk 级覆盖（过重）、coverage 账本（那是确定性 hunk 账本）
 
+**会话亲和（Session Affinity）**:
+用同一个路由会话键把同一检视单元的全部模型请求（主会话 + Skill 分叉 + one-shot）发给网关，换取粘性路由 / 缓存亲和的可能性；按 PR / Repo 两维独立开关（`limits.sessionAffinity`），PR 默认关、Repo 默认开。被网关拒收时显式失败，由用户关开关；不做自动摘头降级。与**转录会话**（检视留痕文件）无关。
+_Avoid_: 转录会话（那是留痕，不是路由）、把 taskId / 路径塞进键值（用户数据不入外发头）
+
+**路由会话键（Routing Session Key）**:
+`X-Session-Id` 请求头的值：`reviewagent-<uuid4>`，不透明、跨次运行不复用；每个检视单元（MR 片 / Repo 组的一次 attempt）生成一个，单元内所有请求共用，分片之间各自一个。
+_Avoid_: 会话亲和（那是开关与行为，这是键值本身）、按请求生成（那是 X-Request-Id 语义）
+
 ### 运行时边界
 
 **核内（Review Runtime）**:
