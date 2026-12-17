@@ -133,14 +133,21 @@ if (args["dry-run"] === true) {
   process.exit(0);
 }
 
-process.stdout.write(`[${SKILL}] 调用真实模型检视（可能耗时数分钟）...\n`);
+process.stdout.write(`[${SKILL}] 调用真实模型检视（可能耗时数分钟）${args["skill-only"] === true ? "，--skill-only（跳过通用检视）" : ""}...\n`);
+const ruleSkillDir =
+  typeof args["rule-skill"] === "string" ? args["rule-skill"] : undefined;
+if (args["skill-only"] === true && ruleSkillDir === undefined) {
+  fail("--skill-only 需要同时传 --rule-skill <dir>（没有 Skill 就没有检视者）");
+}
 const review = runReview({
   // 直接读已物化的修复后快照（只读）；fixed 副本只用于生成 diff，
   // 这样 verdict.md 里的复现命令不会指向已被清理的临时目录。
   repoDir: repoSource,
   diffPath,
   runDir,
-  ruleSkillDir: typeof args["rule-skill"] === "string" ? args["rule-skill"] : undefined,
+  ruleSkillDir,
+  configPath: typeof args.config === "string" ? resolve(args.config) : undefined,
+  skillOnly: args["skill-only"] === true,
 });
 
 const { findings, record } = loadRunResult(runDir);

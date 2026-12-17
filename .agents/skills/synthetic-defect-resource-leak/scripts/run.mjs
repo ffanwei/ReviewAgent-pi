@@ -141,8 +141,12 @@ if (args["dry-run"] === true) {
 }
 
 const useRulePack = args["no-rule-skill"] !== true && existsSync(RULE_PACK);
+const skillOnly = args["skill-only"] === true;
+if (skillOnly && !useRulePack) {
+  fail("--skill-only 需要装载规则包（--no-rule-skill 与它互斥）");
+}
 process.stdout.write(
-  `[${SKILL}] 调用真实模型检视${useRulePack ? "（装载 general-code-review 规则包）" : "（不装载规则包）"}...\n`,
+  `[${SKILL}] 调用真实模型检视${useRulePack ? "（装载 general-code-review 规则包）" : "（不装载规则包）"}${skillOnly ? "，--skill-only（跳过通用检视）" : ""}...\n`,
 );
 const review = runReview({
   // base 副本只用于生成 diff；检视直接读夹具仓本身，保证复现命令长期可用。
@@ -150,6 +154,8 @@ const review = runReview({
   diffPath,
   runDir,
   ruleSkillDir: useRulePack ? RULE_PACK : undefined,
+  configPath: typeof args.config === "string" ? resolve(args.config) : undefined,
+  skillOnly,
 });
 
 const { findings, record } = loadRunResult(runDir);
