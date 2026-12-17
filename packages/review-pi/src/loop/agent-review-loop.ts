@@ -22,6 +22,7 @@ import type {
   RuleSkillPassRecord,
   RunAudit,
   SkillAttribution,
+  SkillOnlyAuditRecord,
   ToolCallRecord,
   WireRequest,
 } from "../contracts/run.js";
@@ -58,6 +59,7 @@ import {
   PHASE_COUNT,
   PHASE_ORDER,
   SCAN_PHASE_ORDER,
+  SKILL_ONLY_VERIFICATION_INSTRUCTION,
   buildStageInstruction,
 } from "./phases.js";
 import { createRequestProgress } from "../shared/request-progress.js";
@@ -120,6 +122,12 @@ export interface AgentReviewLoopInputs {
   readonly lite?: boolean;
   /** lite 触发原因（审计用；只进 audit，不进 wire） */
   readonly liteTrigger?: string;
+  /**
+   * Skill-only 检视模式（ADR-0153）：不运行通用 Phase 1–5 候选生成——Skill
+   * 会话种子 = 初始上下文消息，之后只跑一次 Skill 口径 Phase 6 证据核验
+   * （无候选时跳过）。固定 1 轮。缺省 false = 现状（六阶段 + Skill 叠加）。
+   */
+  readonly skillOnly?: boolean;
   /**
    * lite 确定性探索计划（R-30）：由 run 层从本片 diff 生成，Phase 5 注入；
    * 缺省 undefined = 没有计划（只做候选择）。
@@ -229,6 +237,16 @@ export interface SkillPassRequest {
    * 缺省 = 代码口径（既有 trace 逐字节不变）。
    */
   readonly docMode?: boolean;
+  /**
+   * Skill-only 检视模式（ADR-0153）：Skill 会话改走 `review.submit_candidates`
+   * 提交契约（候选 + 逐文件覆盖证明）、隐藏 `review.get_diff`、适配重试措辞
+   * 引导走工具。缺省 = 默认文本契约（字节不变）。
+   */
+  readonly skillOnly?: boolean;
+  /**
+   * 本片仓库相对路径集合（skill-only 覆盖证明的分母；非 skill-only 忽略）。
+   */
+  readonly shardFiles?: readonly string[];
 }
 
 export interface AgentReviewLoopOutcome {
@@ -313,6 +331,7 @@ export async function runAgentReviewLoop(
   const executedToolNameCounts: Record<string, number> = {};
   let round = 1;
   // lite 从 Phase 5（0-based 4）开始；full 从 Phase 1 开始。
+  // skill-only（ADR-0153）不跑主会话阶段：phaseIndex 只在 Skill 口径 Phase 6 前置位。
   let phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
   let phaseRequestCount = 0;
   let phaseSkippedToolCalls = 0;
@@ -355,6 +374,10 @@ export async function runAgentReviewLoop(
   let skillToolCalls = 0;
   let skillBashCalls = 0;
   let skillLedgerHits = 0;
+  // skill-only（ADR-0153）：最早 Skill 请求时刻（firstRequestAt 的兜底来源）
+  // 与 Phase 6 verifyFallback 标记。
+  let earliestSkillRequestAt: Date | undefined;
+  let skillOnlyVerifyFallback = false;
   let genericReviewSuppression: GenericReviewSuppressionRecord | undefined;
   let suppressedCandidates: ReadonlySet<unknown> = new Set();
   let suppressedCandidateIds: ReadonlySet<string> = new Set();
@@ -374,7 +397,9 @@ export async function runAgentReviewLoop(
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
   // lite 固定 1 轮（大 diff 方案 §6），不因 complete=false 续轮。
-  const maxRounds = inputs.lite === true ? 1 : runtime.limits.loop.maxRounds;
+  // skill-only 固定 1 轮（ADR-0153：没有通用轮次可言）。
+  const maxRounds =
+    inputs.lite === true || inputs.skillOnly === true ? 1 : runtime.limits.loop.maxRounds;
   const maxToolCalls = runtime.maxToolCalls ?? MAX_TOOL_CALLS;
   const maxToolAttempts = runtime.maxToolAttempts ?? Number.POSITIVE_INFINITY;
   // 阶段压缩（ADR-0113）：compact = Phase 1+2 合并为一次请求、Phase 3 无额外
@@ -483,12 +508,17 @@ export async function runAgentReviewLoop(
 
   const agentTools = buildAgentTools(inputs.toolkit, {
     beforeExecute: (call) => {
-      if (inputs.lite === true && call.name === "review.get_diff") {
+      if (
+        (inputs.lite === true || inputs.skillOnly === true) &&
+        call.name === "review.get_diff"
+      ) {
         if (phase3Plan !== null) {
           planUnplannedCalls += 1;
         }
         const text =
-          "Tool budget: review.get_diff is disabled in lite mode. Use the diff already in the initial message.";
+          inputs.skillOnly === true
+            ? "Tool budget: review.get_diff is disabled in skill-only mode. Use the diff already in the initial message."
+            : "Tool budget: review.get_diff is disabled in lite mode. Use the diff already in the initial message.";
         toolCallLog.push({
           name: call.name,
           argumentsJson: call.argumentsJson,
@@ -698,12 +728,18 @@ export async function runAgentReviewLoop(
   // 外部取消（ADR-0148）：repo 组硬时限到点时 abort 在飞回合，避免组结果
   // 已记 failed、底层流却继续占用进程。监听器只活在本次 prompt 期间。
   const removeAbortListener = bindAgentAbort(inputs.abortSignal, agent);
-  emitPhase(phaseIndex);
   try {
-    if (isSignalAborted(inputs.abortSignal)) {
-      throw new Error(abortMessage(inputs.abortSignal));
+    if (inputs.skillOnly === true) {
+      // Skill-only 执行链（ADR-0153）：主会话不发 Phase 1–5 请求；
+      // Skill 会话以初始上下文为种子；之后只跑一次 Skill 口径 Phase 6。
+      await runSkillOnlyFlow();
+    } else {
+      emitPhase(phaseIndex);
+      if (isSignalAborted(inputs.abortSignal)) {
+        throw new Error(abortMessage(inputs.abortSignal));
+      }
+      await agent.prompt(phaseMessage(phaseIndex));
     }
-    await agent.prompt(phaseMessage(phaseIndex));
   } finally {
     removeAbortListener();
   }
@@ -713,14 +749,18 @@ export async function runAgentReviewLoop(
 
   // pi-ai 对 provider 错误不 reject（resolve 出 stopReason "error" 的消息后
   // agent 即止）：缝必须显式拦截，错误永不静默成一次"成功" run。
-  const failed = agent.state.messages.find(
-    (message: AgentMessage): message is AssistantMessage =>
-      message.role === "assistant" && message.stopReason === "error",
-  );
-  if (failed !== undefined) {
-    throw new Error(
-      `检视回合失败：${failed.errorMessage ?? "provider 返回 error 停因"}`,
+  // skill-only 的 Phase 6 provider 错误已在 runSkillOnlyFlow 里按 verifyFallback
+  // 处理（ADR-0153 决策 5），不在这里重复升级。
+  if (inputs.skillOnly !== true) {
+    const failed = agent.state.messages.find(
+      (message: AgentMessage): message is AssistantMessage =>
+        message.role === "assistant" && message.stopReason === "error",
     );
+    if (failed !== undefined) {
+      throw new Error(
+        `检视回合失败：${failed.errorMessage ?? "provider 返回 error 停因"}`,
+      );
+    }
   }
 
   const audit: RunAudit = {
@@ -738,6 +778,7 @@ export async function runAgentReviewLoop(
           },
         }
       : {}),
+    ...(inputs.skillOnly === true ? { skillOnly: skillOnlyAuditRecord() } : {}),
     ...(inputs.toolBudget !== undefined
       ? { toolBudget: inputs.toolBudget.snapshot() }
       : {}),
@@ -779,7 +820,16 @@ export async function runAgentReviewLoop(
       : {}),
   };
   if (firstRequestAt === undefined) {
-    throw new Error("internal error: agent review loop finished without a model request");
+    if (inputs.skillOnly === true) {
+      // runId / firstRequestAt 取最早 Skill 请求（ADR-0153 §6.2）；
+      // 走到这里仍为空 = 没有任何模型请求发生过（全部 Skill 会话失败且无请求）
+      if (earliestSkillRequestAt === undefined) {
+        throw new Error("skill-only 运行没有发出任何模型请求（全部 Skill 会话失败）");
+      }
+      firstRequestAt = earliestSkillRequestAt;
+    } else {
+      throw new Error("internal error: agent review loop finished without a model request");
+    }
   }
   const transcript: AgentTranscriptCapture = {
     messages: [...agent.state.messages],
@@ -867,6 +917,18 @@ export async function runAgentReviewLoop(
     }
     if (parsed.note !== undefined) {
       notes.push(parsed.note);
+    }
+    // skill-only Phase 6 兜底（ADR-0153 决策 5）：恢复链走完仍拿不到 verdict →
+    // 确定性接受全部存活候选（已有裁决——含显式 pass:false——保留），不静默丢。
+    if (
+      inputs.skillOnly === true &&
+      phaseIndex === VERIFICATION_PHASE_INDEX &&
+      parsed.parseFailure !== undefined
+    ) {
+      skillOnlyVerifyFallback = true;
+      roundVerdicts = syntheticPassVerdicts(roundCandidates, roundVerdicts);
+      roundComplete = true;
+      notes.push("Phase 6 无裁决，回落确定性接受全部存活候选（verifyFallback）");
     }
     const isSweepReply =
       phaseIndex === CANDIDATES_PHASE_INDEX && phase5SweepState === "requested";
@@ -1008,6 +1070,49 @@ export async function runAgentReviewLoop(
     }
 
     // Evidence Verification 收尾：有界修复 → 候选拦截链 → 轮次决策
+    await finalizeRound();
+    if (complete) {
+      return true;
+    }
+    // 最后一轮强制 complete（ADR-0046）：不再开新轮，本轮产出即最终结果。
+    // 这是成本线而不是失败，不置 truncated、不写 MAX_ROUNDS_REACHED。
+    if (round >= maxRounds) {
+      complete = true;
+      return true;
+    }
+    round += 1;
+    phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
+    resetPhaseCounters();
+    phase3NeededContext = null;
+    phase3Plan = null;
+    explorationPlanSource = "phase3";
+    planDeniedCalls = 0;
+    planUnplannedCalls = 0;
+    planExecutions.clear();
+    planBudgetDenied.clear();
+    planDisabledDenied.clear();
+    explorationCoverageItems = undefined;
+    explorationCoverageAudit = undefined;
+    coverageRetryRequested = false;
+    phase1RiskClass = undefined;
+    roundCandidates = [];
+    phase5SweepState = "idle";
+    phase5SweepCandidates = [];
+    roundVerdicts = new Map();
+    roundComplete = false;
+    roundSkillBatches = [];
+    emitPhase(phaseIndex);
+    followUp(phaseMessage(phaseIndex));
+    return false;
+  }
+
+  /**
+   * 一轮的收口（从 advancePhase 抽出，ADR-0153）：有界候选修复 → 候选拦截链 →
+   * tips 格式修复 → findings 落账。完成信号 `complete = roundComplete` 由调用方
+   * 的轮次决策消费。skill-only 的空候选路径与 Phase 6 兜底路径直接调用本函数
+   * （不经 advancePhase——那里需要一次模型回复作入口）。
+   */
+  async function finalizeRound(): Promise<void> {
     await maybeRepairInvalidCandidates();
     const gate = applyCandidateGate({
       candidates: roundCandidates,
@@ -1062,39 +1167,119 @@ export async function runAgentReviewLoop(
     emittedContentKeys = gate.emittedContentKeys;
     emittedRootKeys = gate.emittedRootKeys;
     complete = roundComplete;
-    if (complete) {
-      return true;
+  }
+
+  /**
+   * Skill-only 执行链（ADR-0153 决策 1/2/5）：
+   * 1. 装载后无可用 Skill → fail fast（不回退通用检视）；
+   * 2. Skill 会话以**初始上下文消息**为种子（不是 Phase 5 快照——主会话没跑过
+   *    任何阶段，也没有 Phase 5 候选）；
+   * 3. 全部 Skill 会话失败 → 报错（非零，不伪装成「成功 0 条」）；
+   * 4. 无候选 → 跳过 Phase 6（不发请求）直接收口；
+   * 5. 有候选 → 一次 Skill 口径 Phase 6（指令 = `SKILL_ONLY_VERIFICATION_INSTRUCTION`）；
+   *    provider 错误 / 会话异常 → verifyFallback（确定性接受），显式 pass:false 保留；
+   * 6. firstRequestAt 取最早 Skill 请求。
+   */
+  async function runSkillOnlyFlow(): Promise<void> {
+    const usableSkills = inputs.skillPass?.skills.some(
+      (skill) => skill.degradedReason === undefined && skill.name.length > 0,
+    );
+    if (usableSkills !== true) {
+      throw new Error(
+        "skill-only 运行没有可用的 Skill（未装载或全部降级）——按约定不回退通用检视",
+      );
     }
-    // 最后一轮强制 complete（ADR-0046）：不再开新轮，本轮产出即最终结果。
-    // 这是成本线而不是失败，不置 truncated、不写 MAX_ROUNDS_REACHED。
-    if (round >= maxRounds) {
-      complete = true;
-      return true;
+    await runRoundSkillPasses(inputs.initialContextMessages.map(toUserMessage));
+    if (isSignalAborted(inputs.abortSignal)) {
+      throw new Error(abortMessage(inputs.abortSignal));
     }
-    round += 1;
-    phaseIndex = inputs.lite === true ? CANDIDATES_PHASE_INDEX : 0;
+    if (skillPassLog.length > 0 && skillPassLog.every((record) => record.status === "failed")) {
+      const reasons = skillPassLog
+        .map((record) => `${record.skill}: ${record.degradedReason ?? "unknown"}`)
+        .join("; ");
+      throw new Error(`skill-only 运行的全部 Skill 会话失败——${reasons}`);
+    }
+    for (const transcript of skillTranscripts) {
+      const at = transcript.capture.firstRequestAt;
+      if (earliestSkillRequestAt === undefined || at < earliestSkillRequestAt) {
+        earliestSkillRequestAt = at;
+      }
+    }
+    if (firstRequestAt === undefined && earliestSkillRequestAt !== undefined) {
+      firstRequestAt = earliestSkillRequestAt;
+    }
+    if (roundCandidates.length === 0) {
+      // 合法空结果：跳过 Phase 6，直接收口（audit.skillOnly 仍留痕）
+      roundComplete = true;
+      await finalizeRound();
+      return;
+    }
+    phaseIndex = VERIFICATION_PHASE_INDEX;
     resetPhaseCounters();
-    phase3NeededContext = null;
-    phase3Plan = null;
-    explorationPlanSource = "phase3";
-    planDeniedCalls = 0;
-    planUnplannedCalls = 0;
-    planExecutions.clear();
-    planBudgetDenied.clear();
-    planDisabledDenied.clear();
-    explorationCoverageItems = undefined;
-    explorationCoverageAudit = undefined;
-    coverageRetryRequested = false;
-    phase1RiskClass = undefined;
-    roundCandidates = [];
-    phase5SweepState = "idle";
-    phase5SweepCandidates = [];
-    roundVerdicts = new Map();
-    roundComplete = false;
-    roundSkillBatches = [];
     emitPhase(phaseIndex);
-    followUp(phaseMessage(phaseIndex));
-    return false;
+    let phase6Broken = false;
+    try {
+      await agent.prompt(phaseMessage(phaseIndex));
+    } catch (error) {
+      if (isSignalAborted(inputs.abortSignal)) {
+        throw error;
+      }
+      phase6Broken = true;
+    }
+    if (!phase6Broken) {
+      // provider 错误不 reject（pi-ai 语义）：显式扫描；Phase 6 按兜底处理
+      phase6Broken =
+        agent.state.messages.find(
+          (message: AgentMessage): message is AssistantMessage =>
+            message.role === "assistant" && message.stopReason === "error",
+        ) !== undefined;
+    }
+    if (phase6Broken) {
+      // verifyFallback（ADR-0153 决策 5）：确定性接受全部存活候选，不静默丢
+      skillOnlyVerifyFallback = true;
+      roundVerdicts = syntheticPassVerdicts(roundCandidates, roundVerdicts);
+      roundComplete = true;
+      phaseLog.push({
+        round,
+        phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+        requestCount: phaseRequestCount,
+        note: "Phase 6 未能给出裁决（provider / 会话错误），已回落确定性接受（verifyFallback）",
+      });
+      await finalizeRound();
+    }
+    // 正常路径：Phase 6 回复经 shouldStopAfterTurn → advancePhase 完成解析与收口
+  }
+
+  /** 确定性接受（ADR-0153 决策 5）：只补缺失裁决；已有裁决（含显式 pass:false）保留 */
+  function syntheticPassVerdicts(
+    candidates: readonly unknown[],
+    existing: ReadonlyMap<string, VerificationVerdict>,
+  ): ReadonlyMap<string, VerificationVerdict> {
+    const merged = new Map(existing);
+    candidates.forEach((candidate, index) => {
+      const id = readCandidateId(candidate, round, index);
+      if (!merged.has(id)) {
+        merged.set(id, {
+          pass: true,
+          reason: "Phase 6 无裁决，确定性接受（skill-only verifyFallback）",
+        });
+      }
+    });
+    return merged;
+  }
+
+  /** skill-only 审计记录（ADR-0153 §6.2；每 Skill 的 submission/coverageMissing 在 skillPassLog） */
+  function skillOnlyAuditRecord(): SkillOnlyAuditRecord {
+    return {
+      enabled: true,
+      skippedPhases: [1, 2, 3, 4, 5],
+      phaseProfile: "skill-only",
+      maxRounds: 1,
+      verify: "phase6",
+      ...(skillOnlyVerifyFallback ? { verifyFallback: true } : {}),
+      shardCount: inputs.shard?.total ?? 1,
+      skillCount: skillPassLog.length,
+    };
   }
 
   /**
@@ -1186,6 +1371,8 @@ export async function runAgentReviewLoop(
         ...(inputs.abortSignal !== undefined ? { abortSignal: inputs.abortSignal } : {}),
         onProgress: emitProgress,
         ...(request.docMode !== undefined ? { docMode: request.docMode } : {}),
+        ...(request.skillOnly === true ? { skillOnly: true } : {}),
+        ...(request.shardFiles !== undefined ? { shardFiles: request.shardFiles } : {}),
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
       });
       emitProgress({
@@ -1631,13 +1818,23 @@ ${raw}`,
    */
   function phaseMessage(index: number): AgentMessage {
     const skillBrief =
-      index === VERIFICATION_PHASE_INDEX ? buildSkillCandidatesBrief(roundSkillBatches) : undefined;
-    const instruction = buildStageInstruction(
-      index,
-      runtime.limits.testFiles.skip,
-      runtime.limits.loop.stageCompression,
-      inputs.reviewMode,
-    );
+      index === VERIFICATION_PHASE_INDEX
+        ? buildSkillCandidatesBrief(
+            roundSkillBatches,
+            inputs.skillOnly === true ? { skillOnly: true } : {},
+          )
+        : undefined;
+    // skill-only 的 Phase 6 用 Skill 口径指令（ADR-0153 决策 5）：不做通用
+    // 「本次变更引入 / hunk 内」判据；默认路径的指令字节不变。
+    const instruction =
+      inputs.skillOnly === true && index === VERIFICATION_PHASE_INDEX
+        ? SKILL_ONLY_VERIFICATION_INSTRUCTION
+        : buildStageInstruction(
+            index,
+            runtime.limits.testFiles.skip,
+            runtime.limits.loop.stageCompression,
+            inputs.reviewMode,
+          );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]
       .filter((part): part is string => part !== undefined && part.trim().length > 0)

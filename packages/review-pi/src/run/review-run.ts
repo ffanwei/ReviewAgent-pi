@@ -182,6 +182,12 @@ export interface ReviewRunInput {
   /** 规则 Skill 严格模式（--strict-rule-skill）：装载失败抛错而非降级 */
   readonly strictRuleSkill?: boolean;
   /**
+   * Skill-only 检视模式（ADR-0153，`--skill-only`）：跳过通用 Phase 1–5 候选
+   * 生成，只跑用户 Skill；lite 语义被压制（不生成 lite 计划 / lite 分片档）。
+   * 缺省 false = 现状。
+   */
+  readonly skillOnly?: boolean;
+  /**
    * 检视范围正则（ADR-0078）：CLI 与配置在 main 侧已合并成「每个维度一条」。
    * 缺省 = 不筛（逐字节保持旧行为）。
    */
@@ -448,6 +454,18 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   const runtime = input.runtime ?? DEFAULT_REVIEW_RUNTIME;
   const modelId = input.modelId ?? REVIEW_MODEL_ID;
 
+  // Skill-only（ADR-0153）：v1 只覆盖 MR review；repo 模式显式拒绝（用法级
+  // 错误，在任何模型请求 / 产物落盘之前抛出）。
+  if (input.skillOnly === true && input.reviewMode === "repo") {
+    throw new Error("--skill-only 暂不支持全仓检视（repo-review）；v1 只覆盖 MR review（ADR-0153）");
+  }
+  // Skill-only 的确定性口径覆写（ADR-0153 决策 2/4）：
+  // - findingScope 默认关（配置显式写了 limits.findingScope 才尊重配置值）；
+  // - coverage.repair 强制关（它是通用候选生成）。
+  // 覆写后的 runtime 经 PreparedReview 一路下传，各层无需再感知。
+  const effectiveRuntime =
+    input.skillOnly === true ? skillOnlyRuntimeOf(runtime, input.config) : runtime;
+
   // 大 diff 第一期（内核入口唯一咽喉）：
   // 1) 预过滤噪声文件（lockfile / 生成物 / minified / 二进制），整块剔除、
   //    绝不切 hunk；2) 过滤后再过体积门（超限返回 skipped，不把注定失败的
@@ -527,7 +545,12 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     }
   }
   // lite 判定（方案 §6）：整份 MR 一次；所有分片共用同一阶段档。
-  const liteDecision = decideLite(runtime.limits.lite, changeMetrics);
+  // skill-only 优先（ADR-0153 决策 1）：lite 语义整体压制——不生成 lite 计划、
+  // 不用 lite 分片档（10 文件/片），分片回到 maxFilesPerShard（缺省 5）。
+  const liteDecision =
+    input.skillOnly === true
+      ? { lite: false as const }
+      : decideLite(runtime.limits.lite, changeMetrics);
   // F-02：分片优先于体积门。`split.enabled=true` 且 diff 需要分片时，
   // `maxDiffChars` 不再整条跳过；片数超过 `maxShards` 按整次跳过处理
   // （在发任何模型请求之前）。只有单遍路径仍按 `maxDiffChars` 拦截。
@@ -572,7 +595,7 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     kind: "ready",
     startedAt,
     emit,
-    runtime,
+    runtime: effectiveRuntime,
     modelId,
     diff,
     boundary,
@@ -581,6 +604,35 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
     ...(liteDecision.trigger !== undefined ? { liteTrigger: liteDecision.trigger } : {}),
     shards,
     shardTotal: shards === null ? 1 : shards.length,
+  };
+}
+
+/**
+ * Skill-only 的确定性口径覆写（ADR-0153 决策 2/4）：
+ * - `findingScope` 默认关——Skill 可报存量 / 整文件问题；只有配置文件**显式
+ *   写了** `limits.findingScope`（overridden 留痕）才尊重配置值（配置可重开）；
+ * - `coverage.repair` 强制关（它是通用候选生成）。
+ * 其余 limits 原样透传（split / 工具 / bash 上限沿用现有配置，Q11）。
+ */
+function skillOnlyRuntimeOf(
+  runtime: ReviewRuntime,
+  config: ConfigSnapshot | undefined,
+): ReviewRuntime {
+  const explicitFindingScope =
+    config?.overridden.includes("limits.findingScope") === true ||
+    config?.overridden.includes("limits.findingScope.enabled") === true;
+  return {
+    ...runtime,
+    limits: {
+      ...runtime.limits,
+      findingScope: explicitFindingScope
+        ? runtime.limits.findingScope
+        : { ...runtime.limits.findingScope, enabled: false },
+      coverage: {
+        ...runtime.limits.coverage,
+        repair: { ...runtime.limits.coverage.repair, enabled: false },
+      },
+    },
   };
 }
 

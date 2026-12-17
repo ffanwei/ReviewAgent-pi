@@ -1408,3 +1408,249 @@ test("lite：system prompt 追加模式说明，只发 Phase 5/6，审计带 lit
   expect(req0.messages[2]?.content).toContain("<rules for=");
   expect(req0.messages[2]?.content).toContain("ObjectArrayCodec.java");
 });
+
+// ---- skill-only（ADR-0153）：run 级全链 ----
+
+/** skill-only 的 submit 工具回合（FakeReply 形态：工具调用 + 完整参数） */
+function submitToolReply(candidates: readonly unknown[], index: number): FakeReply {
+  return {
+    usage: ZERO,
+    toolCalls: [
+      {
+        id: `call-submit-${String(index)}`,
+        name: "review_submit_candidates",
+        arguments: {
+          candidates,
+          files: [{ file: RULE_FILE, status: "checked" }],
+        },
+      },
+    ],
+  };
+}
+
+test("skill-only 全链：零通用 Phase 1–5 请求；audit.skillOnly；findingScope 默认关（hunk 外候选存活）", async () => {
+  const alpha = "src/main/java/com/example/Alpha.java";
+  const diff = [
+    `diff --git a/${alpha} b/${alpha}`,
+    `--- a/${alpha}`,
+    `+++ b/${alpha}`,
+    "@@ -10,3 +10,4 @@",
+    " class Alpha {",
+    "+  int value;",
+    " }",
+  ].join("\n");
+  const inHunk = skillCandidate("sample-rule", 11, { file: alpha });
+  const outOfHunk = skillCandidate("sample-rule", 100, { file: alpha, id: undefined as never });
+  const outCandidate = {
+    ...outOfHunk,
+    id: `RULE-CHECK@sample-rule@${alpha}:100`,
+  };
+  const script = fakeFetch([
+    // skill 会话：submit 工具回合 + 确认文本回合
+    submitToolReply([inHunk, outCandidate], 0),
+    { text: "已提交", usage: ZERO },
+    // 主会话：只有 Skill 口径 Phase 6
+    allPassVerdicts([inHunk.id as string, outCandidate.id]),
+  ]);
+
+  const runsRoot = tempRunsRoot();
+  const run = await runReview({
+    caseId: "SKILL-ONLY-1",
+    repoPath: repoFixturePath("sample"),
+    diff,
+    issueDescription: "Skill-only MR under review.",
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot,
+    rep: 1,
+    // 注意：runtime 保持缺省 findingScope.enabled = true——skill-only 在
+    // prepareReview 里强制改写为关（无显式配置时不构建 scope）
+    runtime: sixPhaseRuntime(),
+    ruleSkillLoader: async () => [SAMPLE_RULE_SKILL],
+    skillOnly: true,
+  });
+
+  // 请求面：2 × skill 会话 + 1 × Phase 6；审计 requests 只有 Phase 6
+  expect(script.requests).toHaveLength(3);
+  const audit = readAudit(run.auditPath);
+  expect(audit.requests).toHaveLength(1);
+  expect((audit.phaseLog as { phase: string }[]).map((entry) => entry.phase)).toEqual([
+    "Evidence Verification",
+  ]);
+
+  // 主会话请求：system 带 Skill-only 注记；Phase 6 用 Skill 口径指令 + 候选清单
+  const req0 = JSON.parse(audit.requests[0].wireBody) as {
+    messages: { role: string; content: string }[];
+  };
+  expect(req0.messages[0]?.content.startsWith(SYSTEM_PROMPT)).toBe(true);
+  expect(req0.messages[0]?.content).toContain("Skill-only 模式");
+  expect(req0.messages[0]?.content).not.toContain("lite 模式");
+  const phase6 = req0.messages.at(-1) as { role: string; content: string };
+  expect(phase6.content).toContain("本次运行没有通用检视");
+  expect(phase6.content).not.toContain("若候选不是本次变更引入或加重");
+  expect(phase6.content).toContain(inHunk.id as string);
+  expect(phase6.content).toContain(outCandidate.id);
+
+  // findingScope 强制关：hunk 外（line 100）候选存活，无 OUT_OF_SCOPE 拦截
+  expect(run.record.baseline.findings.map((finding) => finding.id)).toEqual([
+    inHunk.id,
+    outCandidate.id,
+  ]);
+  expect(
+    (audit.rejections as { stage: string }[] ?? []).some((entry) => entry.stage === "OUT_OF_SCOPE"),
+  ).toBe(false);
+
+  // 审计：skillOnly 记录 + skillPassLog 工具通道 + 覆盖回填 source = "skill"
+  expect(audit.skillOnly).toEqual({
+    enabled: true,
+    skippedPhases: [1, 2, 3, 4, 5],
+    phaseProfile: "skill-only",
+    maxRounds: 1,
+    verify: "phase6",
+    shardCount: 1,
+    skillCount: 1,
+  });
+  expect(audit.lite).toBeUndefined();
+  expect(audit.explorationPlan).toBeUndefined();
+  expect(audit.explorationCoverage).toBeUndefined();
+  const passLog = audit.skillPassLog as Record<string, unknown>[];
+  expect(passLog).toHaveLength(1);
+  expect(passLog[0]).toMatchObject({
+    skill: "sample-rule",
+    status: "ok",
+    submission: "tool",
+    candidateCount: 2,
+  });
+  expect("coverageMissing" in (passLog[0] ?? {})).toBe(false);
+  // coverage.repair 强制关：无 coverageRepair 审计键、无额外补漏请求
+  expect(audit.coverageRepair).toBeUndefined();
+  // 覆盖账本：hunk 内候选回填 source = "skill"（不是 "main"）
+  const coverage = audit.coverage as {
+    files?: { hunks?: { sources?: string[] }[] }[];
+  };
+  const sources = (coverage.files ?? [])
+    .flatMap((file) => file.hunks ?? [])
+    .flatMap((hunk) => hunk.sources ?? []);
+  expect(sources).toContain("skill");
+  expect(sources).not.toContain("main");
+
+  // reviews_all 归属：ruleSkillName（无流程 Skill）
+  const reviews = JSON.parse(readFileSync(run.reviewsPath, "utf8")) as {
+    findings: Record<string, unknown>[];
+  };
+  expect(reviews.findings.map((finding) => finding.id)).toEqual([inHunk.id, outCandidate.id]);
+  expect(reviews.findings[0]).toMatchObject({ ruleSkillName: "rules.zip" });
+}, 120_000);
+
+test("skill-only + 配置显式 findingScope：尊重配置值（OUT_OF_SCOPE 恢复拦截）", async () => {
+  const alpha = "src/main/java/com/example/Alpha.java";
+  const diff = [
+    `diff --git a/${alpha} b/${alpha}`,
+    `--- a/${alpha}`,
+    `+++ b/${alpha}`,
+    "@@ -10,3 +10,4 @@",
+    " class Alpha {",
+    "+  int value;",
+    " }",
+  ].join("\n");
+  const outCandidate = {
+    ...skillCandidate("sample-rule", 100, { file: alpha }),
+    id: `RULE-CHECK@sample-rule@${alpha}:100`,
+  };
+  const script = fakeFetch([
+    submitToolReply([outCandidate], 0),
+    { text: "已提交", usage: ZERO },
+    allPassVerdicts([outCandidate.id]),
+  ]);
+  // 手工快照：overridden 里显式出现 limits.findingScope → skill-only 尊重配置
+  const explicitScopeConfig = {
+    path: "explicit-findingScope.jsonc",
+    version: 1,
+    digest: "explicit",
+    values: {},
+    overridden: ["limits.findingScope"],
+    secret: {},
+  } as const;
+
+  const run = await runReview({
+    caseId: "SKILL-ONLY-SCOPE",
+    repoPath: repoFixturePath("sample"),
+    diff,
+    issueDescription: "Skill-only with explicit findingScope config.",
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime: sixPhaseRuntime(),
+    ruleSkillLoader: async () => [SAMPLE_RULE_SKILL],
+    skillOnly: true,
+    config: explicitScopeConfig,
+  });
+
+  expect(run.record.baseline.findings).toEqual([]);
+  const audit = readAudit(run.auditPath);
+  expect(
+    (audit.rejections as { stage: string }[]).some((entry) => entry.stage === "OUT_OF_SCOPE"),
+  ).toBe(true);
+}, 120_000);
+
+test("skill-only 压制 lite：lite=on 的配置不生效（无 lite 计划 / 审计 lite 键，分片按 maxFilesPerShard）", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      lite: { mode: "on", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
+    },
+  };
+  const script = fakeFetch([
+    submitToolReply([skillCandidate("sample-rule", 11)], 0),
+    { text: "已提交", usage: ZERO },
+    allPassVerdicts([skillCandidate("sample-rule", 11).id as string]),
+  ]);
+  const auditPath = (
+    await runReview({
+      caseId: "SKILL-ONLY-LITE",
+      repoPath: repoFixturePath("sample"),
+      diff: goldenFixture("vul4j-1.diff"),
+      issueDescription: VUL4J_1_ISSUE,
+      apiKey: "offline-test",
+      fetch: script.fetch,
+      runsRoot: tempRunsRoot(),
+      rep: 1,
+      runtime,
+      ruleSkillLoader: async () => [SAMPLE_RULE_SKILL],
+      skillOnly: true,
+    })
+  ).auditPath;
+
+  const audit = readAudit(auditPath);
+  expect(audit.lite).toBeUndefined();
+  expect(audit.explorationPlan).toBeUndefined();
+  expect(audit.explorationCoverage).toBeUndefined();
+  expect(audit.skillOnly).toMatchObject({ phaseProfile: "skill-only" });
+  // system prompt 不带 lite 注记（skill-only 优先）
+  const req0 = JSON.parse(audit.requests[0].wireBody) as {
+    messages: { role: string; content: string }[];
+  };
+  expect(req0.messages[0]?.content).not.toContain("lite 模式");
+}, 120_000);
+
+test("skill-only + repo-review：显式拒绝（v1 只覆盖 MR review）", async () => {
+  await expect(
+    runReview({
+      caseId: "SKILL-ONLY-REPO",
+      repoPath: repoFixturePath("sample"),
+      diff: goldenFixture("vul4j-1.diff"),
+      issueDescription: "repo + skill-only should be rejected.",
+      apiKey: "offline-test",
+      fetch: fakeFetch([]).fetch,
+      runsRoot: tempRunsRoot(),
+      rep: 1,
+      reviewMode: "repo",
+      fileSnapshot: [{ path: "src/Foo.java", content: "class Foo {}" }],
+      ruleSkillLoader: async () => [SAMPLE_RULE_SKILL],
+      skillOnly: true,
+    }),
+  ).rejects.toThrow(/--skill-only 暂不支持/);
+});

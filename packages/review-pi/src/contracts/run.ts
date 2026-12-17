@@ -244,6 +244,18 @@ export interface RuleSkillPassRecord {
   readonly transcriptFile?: string;
   readonly degradedReason?: string;
   readonly failureStage?: RuleSkillFailureStage;
+  /**
+   * 候选产出通道（ADR-0153，只在 `--skill-only` 的 Skill 会话出现）：
+   * `"tool"` = `review.submit_candidates` 工具提交；`"text"` = 最终文本直接解析；
+   * `"adapter"` = 解析失败后经一次会话内适配回合恢复；`"one-shot"` = 一次性
+   * 转换调用兜底。默认路径（非 skill-only）整键缺席。
+   */
+  readonly submission?: "tool" | "text" | "adapter" | "one-shot";
+  /**
+   * Skill 覆盖证明缺口（ADR-0153 决策 4）：提交里没有覆盖条目的片内文件。
+   * 只留痕不判失败。默认路径整键缺席。
+   */
+  readonly coverageMissing?: readonly string[];
 }
 
 /**
@@ -473,6 +485,27 @@ export interface LiteAuditRecord {
   readonly maxRounds: number;
 }
 
+/**
+ * Skill-only 检视模式留痕（ADR-0153）：只在 `--skill-only` 出现；默认路径整键缺席。
+ * Skill 会话的提交方式（`submission`）与覆盖缺失（`coverageMissing`）按 skill 记在
+ * `skillPassLog[]` 条目上，这里只记 run 级聚合事实。
+ */
+export interface SkillOnlyAuditRecord {
+  readonly enabled: true;
+  /** 跳过的通用阶段（1-based）：Phase 1–5 的通用候选生成全部未运行 */
+  readonly skippedPhases: readonly number[];
+  readonly phaseProfile: "skill-only";
+  readonly maxRounds: 1;
+  /** 收口口径：v1 恒 "phase6"（Skill 口径证据核验）；确定性收口后置为 "off" */
+  readonly verify: "phase6" | "off";
+  /** Phase 6 拿不到 verdict 时回落确定性接受（ADR-0153 决策 5） */
+  readonly verifyFallback?: true;
+  /** 分片数（单片 = 1） */
+  readonly shardCount: number;
+  /** 实际执行会话的 Skill 数（降级包不计） */
+  readonly skillCount: number;
+}
+
 /** 工具预算拒绝原因（审计 `denied` 的键集） */
 export type ToolBudgetDenyReason =
   | "total"
@@ -584,6 +617,8 @@ export interface RunAudit {
   readonly phaseLog: readonly PhaseRecord[];
   /** lite 阶段档：只在 lite 模式出现；full 路径整键缺席 */
   readonly lite?: LiteAuditRecord;
+  /** Skill-only 检视模式（ADR-0153）：只在 `--skill-only` 出现；默认路径整键缺席 */
+  readonly skillOnly?: SkillOnlyAuditRecord;
   /** 工具预算：接入预算的执行路径出现；直调内核 / 无预算测试整键缺席 */
   readonly toolBudget?: ToolBudgetAudit;
   /** full 结构化探索计划 / lite 确定性计划：无计划时整键缺席 */

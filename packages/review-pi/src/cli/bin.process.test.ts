@@ -16,6 +16,7 @@ import { REVIEW_PI_VERSION } from "../shared/version.js";
 import { KERNEL_PACKAGES } from "./version-command.js";
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
+import { listChangedFilePaths } from "../run/mr-input.js";
 
 // #7 P3b 进程级烟测：spawn 真 bin（bin/review-pi.js → spawn dist/cli/main.js），
 // loopback stub 服务器在真 HTTP 传输层上回放 fake 适配器同款 wire——SSE 渲染
@@ -5211,4 +5212,173 @@ test(
     expect(existsSync(path.join(root, "t-1", "runs", "run.json"))).toBe(true);
   },
   60_000,
+);
+
+// ---- Skill-only（ADR-0153）：--skill-only 进程面 ----
+
+/** skill-only 语料：skill 会话 submit 工具回合 + 确认文本 + Phase 6 裁决 */
+function skillOnlyCorpus(coverageFiles: readonly string[]): FakeReply[] {
+  const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
+  const candidate = {
+    id: "RULE-CHECK@general-code-review@README.md:1",
+    severity: "P2",
+    category: "可靠性",
+    file: "README.md",
+    line: 1,
+    title: "哨兵 skill-only 意见",
+    description: "skill-only 会话产出的哨兵意见。",
+    evidence: ["README.md:1"],
+    rule: "规则ID：1852",
+    confidence: 0.5,
+    tips: {
+      review: "[缺陷类型] 哨兵 skill-only 意见。影响评估：仅测试。",
+      suggestion: "[重构思路] 无。代码示例：```无```",
+      subcategory: "哨兵",
+    },
+  };
+  return [
+    // skill 会话第 1 回合：submit 工具（候选 + 逐文件覆盖证明）
+    {
+      usage: ZERO,
+      toolCalls: [
+        {
+          id: "call-submit-1",
+          name: "review_submit_candidates",
+          arguments: {
+            candidates: [candidate],
+            files: coverageFiles.map((file) => ({
+              file,
+              status: "checked",
+            })),
+          },
+        },
+      ],
+    },
+    // skill 会话第 2 回合：确认文本
+    { text: "已提交。", usage: ZERO },
+    // 主会话 Phase 6（skill-only 只剩这一相）
+    {
+      text: JSON.stringify({
+        verdicts: [{ id: candidate.id, pass: true, reason: "stub verdict: evidence holds" }],
+        complete: true,
+      }),
+      usage: ZERO,
+    },
+  ];
+}
+
+test(
+  "--skill-only：跳过通用六阶段，审计带 skillOnly + submit 工具通道；阶段标签 = Skill 检视",
+  async () => {
+    const diffText = goldenFixture("vul4j-1.diff");
+    const stub = await startLoopbackStub(
+      skillOnlyCorpus(listChangedFilePaths(diffText)),
+    );
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
+      writeFileSync(mrFile, diffText, "utf8");
+      const skillDir = path.join(packageDir, "testdata", "rule-skills", "general-code-review");
+
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          mrFile,
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--rule-skill",
+          skillDir,
+          "--strict-rule-skill",
+          "--skill-only",
+        ],
+        stubEnv(stub.baseUrl),
+      );
+
+      expect(run.status).toBe(0);
+      const outcome = JSON.parse(run.stdout) as { auditPath: string; runId: string };
+      const audit = JSON.parse(readFileSync(outcome.auditPath, "utf8")) as {
+        requests: unknown[];
+        phaseLog: { phase: string }[];
+        skillOnly?: Record<string, unknown>;
+        lite?: unknown;
+        skillPassLog?: {
+          skill: string;
+          submission?: string;
+          coverageMissing?: string[];
+        }[];
+        ruleSkill: unknown[];
+      };
+      // 主会话只有 Phase 6 一个请求；phaseLog 只有 Evidence Verification
+      expect(audit.requests).toHaveLength(1);
+      expect(audit.phaseLog.map((entry) => entry.phase)).toEqual(["Evidence Verification"]);
+      // skillOnly 审计在场；lite 整键缺席
+      expect(audit.skillOnly).toMatchObject({
+        enabled: true,
+        skippedPhases: [1, 2, 3, 4, 5],
+        phaseProfile: "skill-only",
+        maxRounds: 1,
+        verify: "phase6",
+        shardCount: 1,
+        skillCount: 1,
+      });
+      expect(audit.lite).toBeUndefined();
+      // skillPassLog：工具通道 + 覆盖完整（无 coverageMissing）
+      expect(audit.skillPassLog).toHaveLength(1);
+      expect(audit.skillPassLog?.[0]).toMatchObject({
+        skill: "general-code-review",
+        submission: "tool",
+      });
+      expect("coverageMissing" in (audit.skillPassLog?.[0] ?? {})).toBe(false);
+      // 阶段账本标签：Skill 检视（不再叫六阶段审计）
+      expect(run.stderr).toContain("Skill 检视");
+      expectNoKeyLeak([
+        { label: "stdout", text: run.stdout },
+        { label: "stderr", text: run.stderr },
+      ]);
+    } finally {
+      await stub.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "--skill-only 不带任何 Skill 输入：用法错误（exit 1，不落 run、不调模型）",
+  async () => {
+    const stub = await startLoopbackStub([]);
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const mrFile = path.join(makeTempDir("review-pi-cli-mr-"), "VUL4J-1.diff");
+      writeFileSync(mrFile, goldenFixture("vul4j-1.diff"), "utf8");
+
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          mrFile,
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+          "--skill-only",
+        ],
+        stubEnv(stub.baseUrl),
+      );
+
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("--skill-only 需要至少一个 Skill 输入");
+      // 不落 run：任务目录下没有任何产物
+      expect(existsSync(path.join(outDir, CLI_TASK_ID, "runs"))).toBe(false);
+    } finally {
+      await stub.close();
+    }
+  },
+  120_000,
 );

@@ -17,11 +17,17 @@ import { addUsage, piUsageToLlmUsage, ZERO_USAGE } from "../provider/usage-map.j
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { toWireToolName } from "../tools/registry.js";
 import { buildSkillBashTool, SKILL_BASH_TOOL_NAME } from "../tools/skill-bash.js";
+import {
+  createSubmitCandidatesCollector,
+  SUBMIT_CANDIDATES_TOOL_NAME,
+  type SkillCoverageFile,
+} from "../tools/submit-candidates.js";
 import { buildAgentTools } from "../tools/tool-adapter.js";
 import { withToolProgress } from "../tools/tool-progress.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
 import { parseCandidatesReply } from "../shared/parse.js";
 import { createRequestProgress } from "../shared/request-progress.js";
+import { completeOneShot } from "../provider/one-shot-llm.js";
 import type { RuleSkill } from "./rule-skill.js";
 import { buildSkillPassInvocation } from "./skill-pass-brief.js";
 
@@ -93,6 +99,16 @@ export interface SkillPassOptions {
    */
   readonly docMode?: boolean;
   /**
+   * Skill-only 检视模式（ADR-0153）：种子只有初始上下文（无主会话 Phase 5
+   * 快照可言）；工具面追加 `review.submit_candidates`（提交候选 + 逐文件覆盖
+   * 证明）并隐藏 `review.get_diff`（diff 已在初始消息）。缺省 false = 现状。
+   */
+  readonly skillOnly?: boolean;
+  /**
+   * 本片仓库相对路径集合（skill-only 的覆盖证明校验分母；非 skill-only 忽略）。
+   */
+  readonly shardFiles?: readonly string[];
+  /**
    * 检视运行时（ADR-0025）：skill 会话超时 / bash 超时与输出上限 / 微限 /
    * 输出预算 / 模型元数据覆盖全从这里取；缺省 = 今天的缺省行为。
    */
@@ -129,6 +145,11 @@ export interface SkillPassOutcome {
   readonly ledgerHitCount: number;
   /** 本会话 `bash` 调用次数（指标口径不含它，收尾摘要单列；不进审计） */
   readonly bashCallCount: number;
+  /**
+   * Skill 覆盖证明（ADR-0153，仅 skill-only 且经工具提交时在场）：
+   * 最后一次有效提交的片内覆盖清单，供审计投影。
+   */
+  readonly coverageFiles?: readonly SkillCoverageFile[];
   readonly transcript?: SkillPassTranscript;
 }
 
@@ -152,29 +173,50 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
     progressDetailChars: micro.progressDetailChars,
   };
 
+  // skill-only 的提交工具（ADR-0153 决策 4）：候选 + 逐文件覆盖证明；
+  // 非 skill-only 不暴露（默认路径工具面字节不变）。
+  const submitCollector =
+    options.skillOnly === true
+      ? createSubmitCandidatesCollector(options.shardFiles ?? [])
+      : undefined;
+
+  const reviewTools = buildAgentTools(options.toolkit, {
+    beforeExecute: () => {
+      toolCallCount += 1;
+      return { kind: "run" };
+    },
+    // 进度包装与主 loop 同源（ADR-0016）：名用点分审计名。
+    progress: { emit: emitProgress, limits: progressLimits },
+  }).map((tool) =>
+    // 只改 skill 会话的工具描述（非测量档）：让模型知道包内文件也能用
+    // review.get_file 读——相对路径仓库缺失时回退包根，skill:// 强制读包。
+    tool.name === toWireToolName("review.get_file")
+      ? {
+          ...tool,
+          description:
+            skill.lane === "flow"
+              ? `${tool.description} 在流程 Skill 会话中，本 skill 包内的相对路径也可读取` +
+                `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`
+              : `${tool.description} 在规则 Skill 会话中，本 skill 包内的相对路径也可读取` +
+                `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`,
+        }
+      : tool,
+  );
+  // skill-only 隐藏 review.get_diff：diff 已在初始消息里（ADR-0153 决策 2）。
   const tools: AgentTool[] = [
-    ...buildAgentTools(options.toolkit, {
-      beforeExecute: () => {
-        toolCallCount += 1;
-        return { kind: "run" };
-      },
-      // 进度包装与主 loop 同源（ADR-0016）：名用点分审计名。
-      progress: { emit: emitProgress, limits: progressLimits },
-    }).map((tool) =>
-      // 只改 skill 会话的工具描述（非测量档）：让模型知道包内文件也能用
-      // review.get_file 读——相对路径仓库缺失时回退包根，skill:// 强制读包。
-      tool.name === toWireToolName("review.get_file")
-        ? {
-            ...tool,
-            description:
-              skill.lane === "flow"
-                ? `${tool.description} 在流程 Skill 会话中，本 skill 包内的相对路径也可读取` +
-                  `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`
-                : `${tool.description} 在规则 Skill 会话中，本 skill 包内的相对路径也可读取` +
-                  `（仓库找不到时回退到包根）；用 skill://<包内相对路径> 可强制读包。`,
-          }
-        : tool,
-    ),
+    ...(options.skillOnly === true
+      ? reviewTools.filter((tool) => tool.name !== toWireToolName("review.get_diff"))
+      : reviewTools),
+    ...(submitCollector !== undefined
+      ? [
+          withToolProgress(
+            submitCollector.tool,
+            SUBMIT_CANDIDATES_TOOL_NAME,
+            emitProgress,
+            progressLimits,
+          ),
+        ]
+      : []),
     withToolProgress(
       countToolCalls(
         buildSkillBashTool({
@@ -309,7 +351,10 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         buildSkillPassInvocation(
           skill,
           {},
-          options.docMode !== undefined ? { docMode: options.docMode } : {},
+          {
+            ...(options.docMode !== undefined ? { docMode: options.docMode } : {}),
+            ...(options.skillOnly === true ? { skillOnly: true } : {}),
+          },
         ),
         timeoutMs,
       );
@@ -337,6 +382,25 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       );
     }
 
+    // 候选产出通道（ADR-0153 决策 4，skill-only）：
+    // 1. `review.submit_candidates` 有效提交 ⇒ 工具通道（候选按内容键合并、
+    //    覆盖取最后一次）；
+    // 2. 没走工具 ⇒ 文本解析（首次成功 = "text"）；
+    // 3. 解析失败 ⇒ 同会话适配回合（ADR-0108，成功 = "adapter"）；
+    // 4. 仍失败 ⇒ 一次性转换调用兜底（成功 = "one-shot"，失败 = failed/parse）。
+    // 非 skill-only 走 2–3 的既有链路，字节不变。
+    if (submitCollector !== undefined) {
+      const submitted = submitCollector.state();
+      if (submitted.submissionCount > 0) {
+        const missing = coverageMissingOf(submitted.files, options.shardFiles ?? []);
+        return okOutcome(submitted.candidates, {
+          submission: "tool",
+          coverageFiles: submitted.files,
+          ...(missing.length > 0 ? { coverageMissing: missing } : {}),
+        });
+      }
+    }
+
     let reply = lastAssistantText(agent.state.messages);
     let parsed = parseCandidatesReply(reply);
     let retried = false;
@@ -350,7 +414,13 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       if (remainingMs > 0) {
         retried = true;
         try {
-          session = await runWithTimeout(agent, skillParseRetryMessage(parsed.note), remainingMs);
+          session = await runWithTimeout(
+            agent,
+            skillParseRetryMessage(parsed.note, {
+              ...(options.skillOnly === true ? { skillOnly: true } : {}),
+            }),
+            remainingMs,
+          );
         } catch (error) {
           return failure(errorMessage(error), "session");
         }
@@ -369,6 +439,34 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         }
         reply = lastAssistantText(agent.state.messages);
         parsed = parseCandidatesReply(reply);
+        // 适配回合后若模型改走了提交工具，按工具通道收（覆盖证明优先）
+        if (submitCollector !== undefined) {
+          const submitted = submitCollector.state();
+          if (submitted.submissionCount > 0) {
+            const missing = coverageMissingOf(submitted.files, options.shardFiles ?? []);
+            return okOutcome(submitted.candidates, {
+              submission: "tool",
+              coverageFiles: submitted.files,
+              ...(missing.length > 0 ? { coverageMissing: missing } : {}),
+            });
+          }
+        }
+      }
+    }
+    if (parsed.note !== undefined && options.skillOnly === true) {
+      // one-shot 兜底（ADR-0153 决策 4）：把最终文本转换成候选 JSON。
+      // abort 已到点就不发新调用；转换成功与否都如实落审计通道。
+      if (!isSignalAborted(options.abortSignal)) {
+        const converted = await convertReplyToOneShotJson(reply);
+        if (converted !== undefined) {
+          const convertedParsed = parseCandidatesReply(converted);
+          if (convertedParsed.note === undefined) {
+            return okOutcome(convertedParsed.candidates, {
+              submission: "one-shot",
+              coverageMissing: [...(options.shardFiles ?? [])],
+            });
+          }
+        }
       }
     }
     if (parsed.note !== undefined) {
@@ -378,12 +476,33 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       );
     }
 
-    const capture = captureNow();
+    return okOutcome(parsed.candidates, {
+      ...(options.skillOnly === true
+        ? {
+            submission: retried ? ("adapter" as const) : ("text" as const),
+            // 文本通道没有覆盖证明：全部片内文件记 coverageMissing
+            coverageMissing: [...(options.shardFiles ?? [])],
+          }
+        : {}),
+    });
+  } finally {
+    removeAbortListener();
+  }
 
+  /** 成功收口（候选经 pack 路径净化后返回；记录带 skill-only 审计字段） */
+  function okOutcome(
+    rawCandidates: readonly unknown[],
+    extra: {
+      readonly submission?: "tool" | "text" | "adapter" | "one-shot";
+      readonly coverageFiles?: readonly SkillCoverageFile[];
+      readonly coverageMissing?: readonly string[];
+    },
+  ): SkillPassOutcome {
+    const capture = captureNow();
     // 路径洁净副本（ADR-0014 验收 6：主会话请求不得含宿主绝对路径——skill
     // 会话里可以有，它的产出不行）。原始措辞留在本会话的独立转录里。
     const packRoot = packRootOf(skill);
-    const candidates = parsed.candidates.map((candidate) => sanitizePackPaths(candidate, packRoot));
+    const candidates = rawCandidates.map((candidate) => sanitizePackPaths(candidate, packRoot));
     const ruleIds = collectRuleIds(candidates);
     return {
       record: {
@@ -396,11 +515,18 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         candidateCount: candidates.length,
         mergedCount: 0,
         ...(ruleIds.length > 0 ? { ruleIds } : {}),
+        ...(extra.submission !== undefined ? { submission: extra.submission } : {}),
+        ...(extra.coverageMissing !== undefined && extra.coverageMissing.length > 0
+          ? { coverageMissing: extra.coverageMissing }
+          : {}),
       },
       candidates,
       usage,
       ledgerHitCount: options.toolkit.ledger.hitCount(),
       bashCallCount,
+      ...(extra.coverageFiles !== undefined && extra.coverageFiles.length > 0
+        ? { coverageFiles: extra.coverageFiles }
+        : {}),
       ...(capture !== undefined
         ? {
             transcript: {
@@ -414,9 +540,49 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
           }
         : {}),
     };
-  } finally {
-    removeAbortListener();
   }
+
+  /** one-shot 转换（ADR-0153 决策 4 兜底）：只提取不评判；usage 并入本会话 */
+  async function convertReplyToOneShotJson(raw: string): Promise<string | undefined> {
+    if (raw.trim().length === 0) {
+      return undefined;
+    }
+    try {
+      const result = await completeOneShot({
+        baseUrl: model.baseUrl,
+        apiKey: options.apiKey,
+        modelId: model.id,
+        system:
+          "你是候选清单转换器。把输入文本里的检视意见提取为标准 JSON；" +
+          '只输出一个 JSON 对象：{"candidates":[...]}；不改内容、不增删候选、不要解释。',
+        user: raw,
+        timeoutMs: runtime.limits.timeouts.oneShotMs,
+        maxTokens: Math.min(runtime.maxOutputTokens ?? 16_000, 16_000),
+        responseFormat: "json_object",
+        purpose: "candidate-repair",
+        ...(options.abortSignal !== undefined ? { signal: options.abortSignal } : {}),
+        ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+      });
+      if (!result.ok) {
+        return undefined;
+      }
+      if (result.usage !== undefined) {
+        usage = addUsage(usage, result.usage);
+      }
+      return result.text;
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/** 片内文件没有被覆盖证明条目覆盖的清单（skill-only 审计用） */
+function coverageMissingOf(
+  files: readonly SkillCoverageFile[],
+  shardFiles: readonly string[],
+): readonly string[] {
+  const covered = new Set(files.map((entry) => entry.file));
+  return shardFiles.filter((file) => !covered.has(file));
 }
 
 /**
@@ -511,8 +677,23 @@ function lastAssistantText(messages: readonly AgentMessage[]): string {
 /**
  * skill 会话解析失败后的一次性格式提醒（ADR-0108）：只在同一会话里追加，
  * 不重发 skill 内容、不重跑工具检索；严格限定候选 JSON 外壳。
+ *
+ * skill-only 变体（ADR-0153）：优先引导模型改走 `review.submit_candidates`
+ * 工具提交（候选 + 覆盖证明）；文本 JSON 只是次选。
  */
-export function skillParseRetryMessage(note: string): string {
+export function skillParseRetryMessage(
+  note: string,
+  options: { readonly skillOnly?: boolean } = {},
+): string {
+  if (options.skillOnly === true) {
+    return [
+      `上一次回复无法解析为规则 Skill 的候选清单（${note}）。`,
+      "请改用 review.submit_candidates 工具提交：{\"candidates\":[…],\"files\":[{\"file\":\"…\",\"status\":\"checked\"|\"skipped\",\"reason\":\"…\"}]}。",
+      "没有候选就提交 {\"candidates\":[],\"files\":[…]}；不要使用 findings / issues / violations 等其它键。",
+      "若工具调用失败，才回一个 JSON 对象：{\"candidates\":[...]}（没有候选就 {\"candidates\":[]}）。",
+      "输出格式以本次检视的宿主契约为准；SKILL.md 只覆盖规则、证据与严重级。",
+    ].join("\n");
+  }
   return [
     `上一次回复无法解析为规则 Skill 的候选清单（${note}）。`,
     "请只输出一个 JSON 对象：{\"candidates\":[...]}；没有候选就输出 {\"candidates\":[]}。",

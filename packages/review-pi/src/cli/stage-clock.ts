@@ -34,6 +34,7 @@ export interface StageClock {
 export function buildStageBreakdown(
   clock: StageClock,
   now: number,
+  options: { readonly skillOnly?: boolean } = {},
 ): {
   readonly totalMs: number;
   readonly stages: readonly StageSpan[];
@@ -62,7 +63,12 @@ export function buildStageBreakdown(
     totalMs,
     stages: [
       { label: "准备/建连（配置/规则包/MCP）", durationMs: startupMs },
-      { label: "六阶段审计", durationMs: auditMs },
+      // skill-only（ADR-0153）：审计段是 Skill 会话 + Skill 口径 Phase 6，
+      // 不再叫「六阶段审计」；默认路径标签字节不变。
+      {
+        label: options.skillOnly === true ? "Skill 检视" : "六阶段审计",
+        durationMs: auditMs,
+      },
       { label: "报文生成+上报", durationMs: clock.reportMs },
       { label: "中文 tips 组装/落盘", durationMs: clock.tipsMs },
       { label: "总结生成", durationMs: clock.summaryMs },

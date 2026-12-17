@@ -99,6 +99,18 @@ Phase 5 的 JSON 还要包含 explorationCoverage：本片每个文件恰好一�
 
 const LITE_PHASE5_NOTE = `lite 模式：Phase 1–4 已跳过。请直接基于本片 diff 与确定性探索计划产出候选；计划是起点，不是白名单，可按 diff 证据做 1-hop 补充。`;
 
+/**
+ * Skill-only 模式说明（ADR-0153；只追加到 skill-only 的 MR 系统提示，
+ * 默认路径字节不变）。通用六阶段正文仍在（Phase 6 还要用），这里明确：
+ * 本次没有通用检视，主会话不做通用候选生成。
+ */
+const SKILL_ONLY_SYSTEM_PROMPT_NOTE = `## Skill-only 模式
+
+本次运行没有通用检视：不会产出通用候选，也不提供变更摘要、风险分级、上下文决策或检索记录。
+唯一规则来源是用户提供的 Skill；不要套用通用「只报本次变更引入/加重、不要报测试/文档/命名/格式/存量问题」的口径。
+规则、范围、严重级、报告类别由各 Skill 的 SKILL.md 决定。
+主会话只做一次证据核验（Phase 6）：只核验候选证据是否支撑结论，不以通用范围判据驳回。`;
+
 export interface ReviewPassInput {
   readonly caseId: string;
   readonly repoPath: string;
@@ -112,6 +124,11 @@ export interface ReviewPassInput {
   readonly lite?: boolean;
   /** lite 触发原因（审计用；不进 wire 以外的任何契约） */
   readonly liteTrigger?: string;
+  /**
+   * Skill-only 检视模式（ADR-0153）：跳过通用 Phase 1–5 候选生成，Skill 会话
+   * 以初始上下文为种子 + submit 契约；保留一次 Skill 口径 Phase 6。缺省 false。
+   */
+  readonly skillOnly?: boolean;
   /** repo 模式的文件快照；在场时初始消息不走 `buildInitialUserMessage`。 */
   readonly fileSnapshot?: readonly RepoSnapshotFile[];
   readonly apiKey: string;
@@ -461,10 +478,14 @@ async function executeReviewPass(
   // repo 模式用 scan 专用提示，不把既有代码说成「本次新增」。
   // lite 只在 MR 路径启用：追加一段模式说明，不改六阶段正文（full 字节不变）。
   const baseSystemPrompt = input.reviewMode === "repo" ? SCAN_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  // skill-only 优先于 lite（ADR-0153 决策 1）：lite 计划不生成、lite 注记不追加。
+  const effectiveLite = input.lite === true && input.skillOnly !== true;
   const systemPrompt =
-    input.lite === true && input.reviewMode !== "repo"
-      ? `${baseSystemPrompt}\n\n${LITE_SYSTEM_PROMPT_NOTE}`
-      : baseSystemPrompt;
+    input.skillOnly === true && input.reviewMode !== "repo"
+      ? `${baseSystemPrompt}\n\n${SKILL_ONLY_SYSTEM_PROMPT_NOTE}`
+      : effectiveLite && input.reviewMode !== "repo"
+        ? `${baseSystemPrompt}\n\n${LITE_SYSTEM_PROMPT_NOTE}`
+        : baseSystemPrompt;
   // Skill 包识别（确定性）：只在本次 diff 命中 skill 根时追加清单；
   // 未命中 = undefined，初始消息、阶段消息与位置门都与全代码路径逐字节一致。
   const skillReview = detectSkillReview(input.diff, input.repoPath);
@@ -491,10 +512,15 @@ async function executeReviewPass(
     ? buildLanguageRulesText(languageRuleFiles, languageRulesMode)
     : undefined;
   // 工具预算（大 diff 方案 §8）：按本遍片 / 组与 lite / repo 档派生。
-  const toolBudget = buildReviewToolBudget(input);
+  // skill-only 按 non-lite 档（主会话只有 Phase 6，lite 档的 P5 语义不适用）。
+  const toolBudget = buildReviewToolBudget({
+    ...input,
+    lite: input.lite === true && input.skillOnly !== true,
+  });
   // lite 确定性计划（R-30）：从本片 diff 生成；`off` 不生成。
+  // skill-only 不生成 lite 计划（ADR-0153：覆盖证明由 submit 工具承担）。
   const litePlan =
-    input.lite === true &&
+    effectiveLite &&
     input.reviewMode !== "repo" &&
     input.runtime.limits.exploration.litePlanMode !== "off"
       ? buildLiteExplorationPlan(
@@ -617,6 +643,7 @@ async function executeReviewPass(
     ...(input.reviewMode !== undefined ? { reviewMode: input.reviewMode } : {}),
     ...(input.lite === true ? { lite: true } : {}),
     ...(input.liteTrigger !== undefined ? { liteTrigger: input.liteTrigger } : {}),
+    ...(input.skillOnly === true ? { skillOnly: true } : {}),
     ...(litePlan !== undefined ? { litePlan: litePlan.items } : {}),
     initialContextMessages,
     toolkit,
@@ -635,11 +662,15 @@ async function executeReviewPass(
     ...(scope !== undefined ? { scope } : {}),
     ...(evidenceGrounding !== undefined ? { evidenceGrounding } : {}),
     ...(phaseBrief !== undefined ? { phaseBrief } : {}),
-    // Phase 5 之后追加独立 skill 检视会话（Phase 5 消息不再被修改）
+    // Phase 5 之后追加独立 skill 检视会话（Phase 5 消息不再被修改）；
+    // skill-only 时会话以初始上下文为种子并走 submit 契约（ADR-0153）。
     skillPass: {
       skills: input.ruleSkills,
       toolkitFor: skillToolkitFor,
       ...(skillReview !== undefined ? { docMode: true } : {}),
+      ...(input.skillOnly === true
+        ? { skillOnly: true, shardFiles: toolBudgetFilesOf(input) }
+        : {}),
     },
     // 有界候选修复（P1）：schema 仍非法的少数候选在 Phase 6 前至多修一次。
     // 复用核外一次性调用层（与报文同源重试 / 超时），不碰检视会话 wire 字节。
@@ -685,10 +716,16 @@ async function executeReviewPass(
 
   // 覆盖收口（F-01a）：finding 按新侧行号回填 candidate；F-01b 启用时再对
   // 仍未覆盖的 hunk 发独立补漏请求，补漏候选仍走同一候选门。
-  const mainCoverage = backfillCandidates(coverage, outcomeFindings, "main");
+  // skill-only（ADR-0153）：本遍只有 Skill 候选，回填 source 记 "skill"；
+  // coverage.repair 是通用候选生成，强制关闭（运行级 runtime 已改写，这里兜底）。
+  const mainCoverage = backfillCandidates(
+    coverage,
+    outcomeFindings,
+    input.skillOnly === true ? "skill" : "main",
+  );
   const repairLimits = input.runtime.limits.coverage.repair;
   const repair =
-    repairLimits.enabled
+    input.skillOnly !== true && repairLimits.enabled
       ? await repairCoverageGaps({
           diff: input.diff,
           ledger: mainCoverage,

@@ -63,6 +63,22 @@ export const PHASE_INSTRUCTIONS: readonly string[] = [
 ] as const;
 
 /**
+ * Skill-only 的 Phase 6 指令（ADR-0153 决策 3/5）。
+ *
+ * 只在 `--skill-only` 生效（替换 `PHASE_INSTRUCTIONS[5]`）；默认路径的字节
+ * 冻结不受影响。与通用判据的差别：只核验「证据是否支撑结论」，**不得**以
+ * 「不是本次变更引入/加重」「不在 hunk 内」「属于风格/文档/测试/存量问题」
+ * 驳回——规则、严重级、范围由产出该候选的 SKILL.md 决定。
+ */
+export const SKILL_ONLY_VERIFICATION_INSTRUCTION = `Phase 6 of 6 - Evidence Verification.
+逐条核验候选意见的证据：每条候选所引证据是否真的支撑该结论。
+这些候选来自用户提供的 Skill 检视；规则、严重级与报告范围以对应 SKILL.md 为准。
+不要因为候选属于风格、文档、测试或仓库中已存在的问题而判 pass=false；只有证据确实不支撑结论（引用的代码不存在、摘录与结论不符、行号明显错位且找不到支撑片段）时才判 pass=false。
+只回一个 JSON 对象：{"verdicts": [{"id": "<候选 id>", "pass": true | false, "reason": "<中文理由>"}, ...], "complete": true | false}
+使用候选清单里的原 id（不要重新编号）；每条候选恰好一条裁决。
+"complete" 为 true 表示评审完成；false 表示需要再评审一轮。`;
+
+/**
  * 全仓扫描（repo 模式）的六阶段指令。
  *
  * 与 `PHASE_INSTRUCTIONS` 分离：MR 的六阶段消息保持逐字节冻结；repo 模式

@@ -197,6 +197,7 @@ export function runReview({
   ruleSkillDir,
   issue,
   configPath,
+  skillOnly,
   taskId = "result",
   timeoutMs = 20 * 60 * 1000,
 }) {
@@ -217,6 +218,13 @@ export function runReview({
   if (ruleSkillDir !== undefined) args.push("--rule-skill", resolve(ruleSkillDir));
   if (issue !== undefined) args.push("--issue", issue);
   if (configPath !== undefined) args.push("--config", resolve(configPath));
+  if (skillOnly === true) {
+    // ADR-0153：跳过通用检视，只跑 ruleSkillDir 指定的 Skill。
+    if (ruleSkillDir === undefined) {
+      fail("--skill-only 需要同时传 --rule-skill（没有 Skill 就没有检视者）");
+    }
+    args.push("--skill-only");
+  }
 
   const startedAt = Date.now();
   const result = run(process.execPath, args, { cwd: runDir, timeoutMs, maxBuffer: 128 * 1024 * 1024 });
