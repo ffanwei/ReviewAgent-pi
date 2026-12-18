@@ -557,7 +557,7 @@ export interface Limits {
 export const DEFAULT_LIMITS: Limits = {
   loop: { maxRounds: 3, phase5Sweep: false, stageCompression: "off" },
   timeouts: {
-    skillPassMs: 1_200_000,
+    skillPassMs: 3_000_000,
     skillBashMs: 120_000,
     ruleSkillExtractMs: 30_000,
     ripgrepMs: 30_000,
