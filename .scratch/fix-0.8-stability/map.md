@@ -1,6 +1,6 @@
 # fix/0.8-stability · 任务总表
 
-分支：`fix/0.8-stability`（基线 `dev` @ `439a36f`，v0.8.0）
+分支：`fix/0.8-stability`（基线 `dev` @ `efbdbfb`，v0.8.0 + exp/review-mode 三档开关 ADR-0155；2026-12-18 由 `4230b5f` fast-forward 对齐 dev，0.8 打磨继续在本分支）
 工作区：`.claude/worktrees/fix-0.8-stability`
 
 近期目标：**0.8.0 稳定性优化**——网关路由亲和（X-Session-Id）等改善请求
