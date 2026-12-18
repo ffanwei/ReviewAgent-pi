@@ -1239,7 +1239,7 @@ describe("常量对齐", () => {
     const path = join(dir, "PiAgent.jsonc");
     writeConfigFile({ path });
     const { config } = loadConfig({ configPath: path });
-    expect(config.limits.timeouts.skillPassMs).toBe(1_200_000);
+    expect(config.limits.timeouts.skillPassMs).toBe(3_000_000);
     expect(config.limits.archive.maxTotalUncompressed).toBe(400 * 1024 * 1024);
     mkdirSync(join(dir, "unused"), { recursive: true });
   });
@@ -1827,4 +1827,43 @@ describe("loadConfig：limits.thinking（ADR-0131）", () => {
       }),
     ).toThrow(/limits\.thinking\.off\.glm/);
   });
+});
+
+test("limits.sessionAffinity：PR 默认关 / REPO 默认开，可分维配置且进 digest（ST-01）", () => {
+  const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+  expect(defaults.limits.sessionAffinity).toEqual({ mr: false, repo: true });
+
+  const tuned = loadConfig({
+    configPath: writeConfig(
+      minimalConfig(`,"limits":{"sessionAffinity":{"mr":true,"repo":false}}`),
+    ),
+  }).config;
+  expect(tuned.limits.sessionAffinity).toEqual({ mr: true, repo: false });
+  expect(tuned.overridden).toContain("limits.sessionAffinity.mr");
+  expect(tuned.overridden).toContain("limits.sessionAffinity.repo");
+  expect(tuned.digest).not.toBe(defaults.digest);
+
+  // 只写一个键时另一个回落缺省
+  expect(
+    loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"sessionAffinity":{"mr":true}}`)),
+    }).config.limits.sessionAffinity,
+  ).toEqual({ mr: true, repo: true });
+});
+
+test("limits.sessionAffinity 非法值 = fail fast，指出键路径", () => {
+  expect(() =>
+    loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"sessionAffinity":{"mr":"yes"}}`),
+      ),
+    }),
+  ).toThrow(/limits\.sessionAffinity\.mr must be true or false/);
+  expect(() =>
+    loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"sessionAffinity":{"repo":1}}`),
+      ),
+    }),
+  ).toThrow(/limits\.sessionAffinity\.repo must be true or false/);
 });

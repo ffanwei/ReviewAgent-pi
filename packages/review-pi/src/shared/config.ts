@@ -914,7 +914,7 @@ ${excludeGlobLines}
     },
     // 各阶段超时（毫秒）。
     "timeouts": {
-      "skillPassMs": 1200000,            // 单个规则 Skill 会话的总超时。
+      "skillPassMs": 3000000,            // 单个规则 Skill 会话的总超时（缺省 50 分钟，ADR-0154）。
       "skillBashMs": 120000,             // 规则 Skill 里 bash 工具单次执行超时。
       "ruleSkillExtractMs": 30000,       // 规则包 zip 解压超时。
       "ripgrepMs": 30000,                // ripgrep 单次调用超时。
@@ -1046,6 +1046,13 @@ ${excludeGlobLines}
     // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
     // 缺省开启；开启后 MR 的 Phase 5 请求字节会变化，回放 trace 需按需钉住旧值。
     "languageRules": { "mr": true, "repo": true },
+    // 会话亲和（ST-01）：开启后每个检视单元的全部模型请求带同一个
+    // X-Session-Id: reviewagent-<uuid> 路由会话键（主会话 + Skill 分叉 +
+    // one-shot 共用；分片 / 分组各自一个），换取网关粘性路由 / 缓存亲和的
+    // 可能性。供应商缓存按请求前缀内容命中，此头是 best-effort。遇到严格
+    // 头部白名单的网关拒收时把它关掉。PR（MR review）默认关；REPO
+    // （repo-review）默认开。
+    "sessionAffinity": { "mr": false, "repo": true },
     // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
     // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
     // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；

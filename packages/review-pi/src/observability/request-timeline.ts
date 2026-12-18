@@ -79,6 +79,8 @@ export interface TimelineScope {
   readonly round?: number;
   readonly phase?: string;
   readonly phaseIndex?: number;
+  /** 路由会话键（ST-01）：会话亲和开启时在场（reviewagent-<uuid4>） */
+  readonly routingSessionId?: string;
   readonly model: string;
   /** 只 host（不含 path / query / key） */
   readonly baseUrlHost: string;

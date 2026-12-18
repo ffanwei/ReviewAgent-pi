@@ -33,6 +33,7 @@ import type {
   LanguageRulesLimits,
   RepoScanRetryLimits,
   RepoScanTimeoutLimits,
+  SessionAffinityLimits,
   ToolBudgetLimits,
 } from "../shared/config-limits.js";
 
@@ -125,6 +126,11 @@ export interface RepoSpikeDeps {
   readonly repoScanRetry?: RepoScanRetryLimits;
   /** REPO 单组检索字符上限；缺席 = 120,000。 */
   readonly repoScanRetrievalMaxReadChars?: number;
+  /**
+   * 会话亲和开关（ST-01）：来自配置 `limits.sessionAffinity`。
+   * 缺席 = 内置缺省（repo 开 / mr 关）。
+   */
+  readonly sessionAffinity?: SessionAffinityLimits;
   /**
    * 每批（组）检视完成后的上报缝（ADR-0117）：只在 `status=reviewed` 时、组结果
    * 已落 job 之后触发。回调抛错只留一行进度，绝不影响检视结果与退出码。
@@ -523,6 +529,7 @@ export async function runRepoSpike(
       deps.repoScanTimeouts,
       deps.repoScanRetry,
       deps.repoScanRetrievalMaxReadChars,
+      deps.sessionAffinity,
     );
 
     // 组墙钟预算：从本组第一次尝试开始计时；超预算后不再做组级重试。

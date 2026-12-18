@@ -61,6 +61,8 @@ export interface TipsFormatRepairLlm {
   readonly wireExtras?: Readonly<Record<string, unknown>>;
   /** 外部取消信号（ADR-0149） */
   readonly signal?: AbortSignal;
+  /** 路由会话键（ST-01）：透传到 one-shot 的 X-Session-Id 头 */
+  readonly sessionId?: string;
 }
 
 const REPAIR_MAX_TOKENS = 4_096;

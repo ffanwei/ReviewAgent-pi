@@ -164,6 +164,8 @@
 | [ADR-0150](0150-single-pass-deadline-race-and-skill-settle-grace.md) | 单遍 deadline 外层 race（宽限 5s）；Skill abort 后有界等待 5s；底层不响应 abort 也能收敛 |
 | [ADR-0151](0151-mcp-legacy-single-skill-name-switch.md) | 临时兼容：`mcp.report.legacySkillNameOnly` 缺省 true，MCP 只发 `skillName`（规则名回填）；server 支持 `ruleSkillName` 后删除 |
 | [ADR-0152](0152-output-layout-and-opinion-files.md) | 输出布局统一：任务级 `runs/` + `audit/` 双树；MR / Repo 单元布局 `runs/<kind>/<unit>/<execution>/`；`reviews_all` / `reviews_submit` / `reviews_eval` 三份意见文件；命名与兼容窗口 |
+| [ADR-0153](0153-skill-only-review-mode.md) | Skill-only 检视模式：`--skill-only` 跳过通用 Phase 1–5 只跑用户 Skill；`review.submit_candidates` 输出契约、Skill 口径 Phase 6、失败语义与审计（索引行 2026-12-18 补记，合入时遗漏） |
+| [ADR-0154](0154-skill-session-timeout-default-3000s.md) | 规则 Skill 会话缺省总超时 1200 s → 3000 s（高峰会话级失败复盘）；删死常量 `SKILL_PASS_TIMEOUT_MS`；组硬限 / `mrHardMs` / 单请求超时不连带调整；单请求级放宽以生产 Overlay 交付 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

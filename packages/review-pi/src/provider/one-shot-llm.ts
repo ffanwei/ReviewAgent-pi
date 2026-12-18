@@ -76,6 +76,11 @@ export interface OneShotLlmInput {
    * `baseUrl + modelId` 记住「该模型不吃 extras」，进程内后续请求不再携带。
    */
   readonly wireExtras?: Readonly<Record<string, unknown>>;
+  /**
+   * 路由会话键（ST-01）：在场时请求带 `X-Session-Id` 头，与该检视单元的
+   * 流式请求同键。缺席 = 不发头（零行为变化）。
+   */
+  readonly sessionId?: string;
   /** 传输层注入（测试确定性）；缺省 globalThis.fetch */
   readonly fetch?: FetchFunction;
   /**
@@ -420,7 +425,11 @@ async function attemptOneShot(
   try {
     response = await fetch(`${input.baseUrl}/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${input.apiKey}` },
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${input.apiKey}`,
+        ...(input.sessionId !== undefined ? { "X-Session-Id": input.sessionId } : {}),
+      },
       body,
       signal,
     });

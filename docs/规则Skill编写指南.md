@@ -106,7 +106,7 @@ skill 会话最后一条 assistant 回复会被解析成候选（candidates）�
 - ❌ **声明新的工具或改工具边界**：八只工具的 schema、超时、env 白名单是核内常量，**不读你包里的任何声明**。
 - ❌ **假设有 shell**：没有管道、重定向、`cd`、`&&`。每条 bash 命令是单个进程。
 - ❌ **依赖 `.cmd/.bat` shim（Windows）**：`npx`、npm 全局命令等会被拒绝。
-- ❌ **超过会话预算**：单 skill 会话默认 10 分钟（`limits.timeouts.skillPassMs` 可配），超时即 failed——脚本要快，别在 skill 里跑测试套件或构建。
+- ❌ **超过会话预算**：单 skill 会话默认 50 分钟（`limits.timeouts.skillPassMs` 可配），超时即 failed——脚本要快，别在 skill 里跑测试套件或构建。
 
 ---
 

@@ -63,6 +63,8 @@ export interface StructuredLlm {
   readonly signal?: AbortSignal;
   /** 供应商专属请求体附加字段（关思考等）；400/422 时 one-shot 层自动摘除重发 */
   readonly wireExtras?: Readonly<Record<string, unknown>>;
+  /** 路由会话键（ST-01）：透传到每次 one-shot 的 X-Session-Id 头 */
+  readonly sessionId?: string;
 }
 
 export interface StructuredInvokeInput<T> {
@@ -127,6 +129,7 @@ export async function invokeStructured<T>(
       ...(input.llm.signal !== undefined ? { signal: input.llm.signal } : {}),
       ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
       ...(input.llm.wireExtras !== undefined ? { wireExtras: input.llm.wireExtras } : {}),
+      ...(input.llm.sessionId !== undefined ? { sessionId: input.llm.sessionId } : {}),
     });
     if (!completion.ok) {
       return {

@@ -497,6 +497,15 @@ export interface LanguageRulesLimits {
 }
 
 /**
+ * 会话亲和开关（ST-01）：按 PR / Repo 两维独立控制 `X-Session-Id`
+ * 路由会话键的发送。PR 默认关、REPO 默认开（见 DEFAULT_LIMITS 注释）。
+ */
+export interface SessionAffinityLimits {
+  readonly mr: boolean;
+  readonly repo: boolean;
+}
+
+/**
  * 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill 候选不走。
  *
  * 呈现层口径：命中的 finding 仍进 `reviews_all` / stdout 全量真源，只在中文
@@ -542,12 +551,13 @@ export interface Limits {
   readonly coverage: CoverageLimits;
   readonly repoScan: RepoScanLimits;
   readonly languageRules: LanguageRulesLimits;
+  readonly sessionAffinity: SessionAffinityLimits;
 }
 
 export const DEFAULT_LIMITS: Limits = {
   loop: { maxRounds: 3, phase5Sweep: false, stageCompression: "off" },
   timeouts: {
-    skillPassMs: 1_200_000,
+    skillPassMs: 3_000_000,
     skillBashMs: 120_000,
     ruleSkillExtractMs: 30_000,
     ripgrepMs: 30_000,
@@ -701,10 +711,13 @@ export const DEFAULT_LIMITS: Limits = {
     excludeRegex: ["^\\."],
   },
   languageRules: { mr: true, repo: true },
+  // ST-01：PR 默认关（生产用户网关多样，拒收风险保守处理）；
+  // REPO 默认开（repo-review 模型资源占用大、亲和性差，为提效而加）
+  sessionAffinity: { mr: false, repo: true },
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -822,6 +835,7 @@ const REPO_SCAN_RETRY_KEYS = [
 const HISTORY_TIPS_KEYS = ["statuses", "semanticVerdict"] as const;
 const HISTORY_TIPS_SEMANTIC_KEYS = ["enabled"] as const;
 const LANGUAGE_RULES_KEYS = ["mr", "repo"] as const;
+const SESSION_AFFINITY_KEYS = ["mr", "repo"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
@@ -1578,6 +1592,25 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  const sessionAffinityObj = optionalObject(
+    limits.sessionAffinity,
+    "limits.sessionAffinity",
+    warnings,
+  );
+  assertKnownKeys(sessionAffinityObj, SESSION_AFFINITY_KEYS, "limits.sessionAffinity", warnings);
+  const sessionAffinity: SessionAffinityLimits = {
+    mr: boolOr(
+      sessionAffinityObj.mr,
+      "limits.sessionAffinity.mr",
+      DEFAULT_LIMITS.sessionAffinity.mr,
+    ),
+    repo: boolOr(
+      sessionAffinityObj.repo,
+      "limits.sessionAffinity.repo",
+      DEFAULT_LIMITS.sessionAffinity.repo,
+    ),
+  };
+
   if (
     timeouts.mrHardMs <=
     timeouts.mrWrapUpMs + split.shardEstimateMs
@@ -1590,7 +1623,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     );
   }
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity };
 }
 
 /**

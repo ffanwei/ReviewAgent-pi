@@ -289,6 +289,8 @@ export async function runRepoSpikeCommand(
       languageRules: config.limits.languageRules,
       genericReview: config.limits.genericReview,
       toolBudget: config.limits.toolBudget,
+      // ST-01：会话亲和按用户配置（repo 维默认开）
+      sessionAffinity: config.limits.sessionAffinity,
       repoScanTimeouts: settings.timeouts,
       repoScanRetry: settings.retry,
       repoScanRetrievalMaxReadChars: settings.retrievalMaxReadChars,
