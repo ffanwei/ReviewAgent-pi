@@ -2,6 +2,7 @@
 //
 // 内容可演进（ADR-0038 退役了对外部真源的逐字节对照）。仍须满足的装配性质：
 // 非空、首尾无游离空白、点名六阶段（提示词与阶段机不能各说各话）。
+import type { PriorityExperiment, ReviewPriorityMode } from "../shared/config-limits.js";
 import { PLAIN_TIPS_SECTION } from "./tips-style.js";
 import { TIPS_SECTION_CONTRACT } from "./tips-sections.js";
 
@@ -170,3 +171,99 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 
 ## 回复纪律
 当阶段消息要求 JSON 回复时，只回一个 JSON 对象，不附带任何其他文本。`;
+
+// ---- 检视优先级（ADR-0155）：三档 × 两条路径 ----
+//
+// 两份 base（`SYSTEM_PROMPT` / `SCAN_SYSTEM_PROMPT`）逐字节冻结；变体只做
+// replace 派生。precision 恒返回 base；balanced / recall 各换范围句（+ A3）。
+
+/** MR precision 范围句（A1，base 原文） */
+export const MR_PRECISION_SCOPE =
+  "只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/** MR balanced 范围句（A2，S-09 实测文案） */
+export const MR_BALANCED_SCOPE =
+  "报告**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的潜在问题与可疑设计后果，并说明行为影响（这段代码做了什么 → 会导致什么）。无法确定是否为作者有意为之的行为，以「事实+后果」方式报出、交由作者确认，不要因存疑而不报；不要把「可能是设计意图」当作不报的理由。已确认的缺陷照常给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/** MR recall 范围句（B1，C-13 实测文案） */
+export const MR_RECALL_SCOPE =
+  "只报**本次 diff 新增/修改行能直接支撑**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；每条意见仍须有 diff 证据与具体失败场景。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+// RM-02 实验变体：loose + 类型闸（来源闸保留）。只替换类型禁令那一句，
+// 其余逐字沿用 A2/A5；不进产品模板。
+const TYPE_GATE_STRICT =
+  "仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
+const TYPE_GATE_COMBO =
+  "仍不要报“仓库里本来存在”的问题；允许报告测试缺失、文档/注释/命名/格式类建议。";
+
+/** MR combo 范围句（A2 + 类型闸放开；仅 RM-02 实验） */
+export const MR_COMBO_SCOPE = MR_BALANCED_SCOPE.replace(TYPE_GATE_STRICT, TYPE_GATE_COMBO);
+
+/** scan precision 范围句（base 原文） */
+export const SCAN_PRECISION_SCOPE =
+  "检视对象是仓库中**已存在**的代码。只报能给出具体失败场景、且修复能避免真实缺陷的问题；finding 的 file/line 必须指向仓库文件中的真实行，证据摘录必须来自该文件该行附近。不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/** scan balanced 范围句（新写草案，零实测） */
+export const SCAN_BALANCED_SCOPE =
+  "检视对象是仓库中**已存在**的代码。报告能说明具体行为后果的潜在问题与可疑设计：无法确定是否为有意设计的代码，以「事实+后果」方式报出（这段代码会做 X → 导致 Y），交由维护者确认，不要因存疑而不报；已确认的缺陷照常给出具体失败场景。finding 的 file/line 必须指向仓库文件中的真实行，证据摘录必须来自该文件该行附近。仍不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/** scan recall 范围句（新写草案，零实测） */
+export const SCAN_RECALL_SCOPE =
+  "检视对象是仓库中**已存在**的代码。报告能说明具体行为后果的问题，包括潜在问题、可疑设计与维护性隐患；无法确定是否为有意设计的，以「事实+后果」报出、交由维护者确认。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议。finding 的 file/line 必须指向仓库文件中的真实行，证据摘录必须来自该文件该行附近。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/** P3 定义行（两份 base 共用原文） */
+export const BASE_P3_TAIL = "- P3: 建议。风格、命名或文档类小问题。";
+
+/** A3 severity 附注（MR balanced + repo balanced/recall；MR recall 不加） */
+export const PRIORITY_SEVERITY_TAIL =
+  `${BASE_P3_TAIL}\n存疑设计后果类候选按其对运行行为的实际影响定级（通常 P2），不要因为存疑而降为 P3。`;
+
+/** MR balanced（A2 + A3；Phase 6 保留来源闸） */
+export const BALANCED_SYSTEM_PROMPT = SYSTEM_PROMPT
+  .replace(MR_PRECISION_SCOPE, MR_BALANCED_SCOPE)
+  .replace(BASE_P3_TAIL, PRIORITY_SEVERITY_TAIL);
+
+/** MR recall（B1；**不加 A3**，严格等于 C-13 实测臂的 system 面） */
+export const RECALL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(MR_PRECISION_SCOPE, MR_RECALL_SCOPE);
+
+/** MR combo（loose + 类型闸；仅 RM-02 实验，不进产品档位） */
+export const COMBO_SYSTEM_PROMPT = SYSTEM_PROMPT
+  .replace(MR_PRECISION_SCOPE, MR_COMBO_SCOPE)
+  .replace(BASE_P3_TAIL, PRIORITY_SEVERITY_TAIL);
+
+/** Repo balanced（scan 草案 + A3） */
+export const SCAN_BALANCED_SYSTEM_PROMPT = SCAN_SYSTEM_PROMPT
+  .replace(SCAN_PRECISION_SCOPE, SCAN_BALANCED_SCOPE)
+  .replace(BASE_P3_TAIL, PRIORITY_SEVERITY_TAIL);
+
+/** Repo recall（scan 草案 + A3） */
+export const SCAN_RECALL_SYSTEM_PROMPT = SCAN_SYSTEM_PROMPT
+  .replace(SCAN_PRECISION_SCOPE, SCAN_RECALL_SCOPE)
+  .replace(BASE_P3_TAIL, PRIORITY_SEVERITY_TAIL);
+
+/** Zone A 选档：precision 恒返回 base（字节冻结）。 */
+export function systemPromptFor(
+  reviewMode: "diff" | "repo",
+  priority: ReviewPriorityMode = "precision",
+  experiment: PriorityExperiment = "none",
+): string {
+  if (reviewMode === "repo") {
+    if (priority === "balanced") {
+      return SCAN_BALANCED_SYSTEM_PROMPT;
+    }
+    if (priority === "recall") {
+      return SCAN_RECALL_SYSTEM_PROMPT;
+    }
+    return SCAN_SYSTEM_PROMPT;
+  }
+  if (experiment === "combo-type-gate" && priority === "balanced") {
+    return COMBO_SYSTEM_PROMPT;
+  }
+  if (priority === "balanced") {
+    return BALANCED_SYSTEM_PROMPT;
+  }
+  if (priority === "recall") {
+    return RECALL_SYSTEM_PROMPT;
+  }
+  return SYSTEM_PROMPT;
+}

@@ -506,6 +506,35 @@ export interface SessionAffinityLimits {
 }
 
 /**
+ * 检视优先级（ADR-0155）：生成侧提示词三档。只改变模型被要求产出什么；
+ * 呈现侧过滤（confidence / severity / genericReview）仍独立生效。
+ *
+ * - precision：检视器独占定性权，只报确定缺陷（现行行为）；
+ * - balanced：存疑设计后果也报、交由作者确认；
+ * - recall：放宽类型 / 来源范围（MR）或类型 + 维护性（repo）。
+ */
+export type ReviewPriorityMode = "precision" | "balanced" | "recall";
+
+export interface ReviewPriorityLimits {
+  readonly mr: ReviewPriorityMode;
+  readonly repo: ReviewPriorityMode;
+}
+
+/**
+ * RM-02 实验杠杆（**仅实验，不产品化**）：当前只有 combo-type-gate 一值。
+ * 不进配置模板 / 示例 / ADR；实验结束后删除或另立产品决策。
+ */
+export type PriorityExperiment = "none" | "combo-type-gate";
+
+/** 按路径取优先级：repo 用 repo 键；diff / 缺省用 mr 键。 */
+export function reviewPriorityFor(
+  reviewMode: "diff" | "repo" | undefined,
+  limits: ReviewPriorityLimits,
+): ReviewPriorityMode {
+  return reviewMode === "repo" ? limits.repo : limits.mr;
+}
+
+/**
  * 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill 候选不走。
  *
  * 呈现层口径：命中的 finding 仍进 `reviews_all` / stdout 全量真源，只在中文
@@ -552,6 +581,9 @@ export interface Limits {
   readonly repoScan: RepoScanLimits;
   readonly languageRules: LanguageRulesLimits;
   readonly sessionAffinity: SessionAffinityLimits;
+  readonly reviewPriority: ReviewPriorityLimits;
+  /** RM-02 实验杠杆；缺省 "none"。 */
+  readonly priorityExperiment: PriorityExperiment;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -714,10 +746,14 @@ export const DEFAULT_LIMITS: Limits = {
   // ST-01：PR 默认关（生产用户网关多样，拒收风险保守处理）；
   // REPO 默认开（repo-review 模型资源占用大、亲和性差，为提效而加）
   sessionAffinity: { mr: false, repo: true },
+  // 检视优先级（ADR-0155）：MR 缺省 precision（字节冻结现行行为），
+  // repo 缺省 balanced。
+  reviewPriority: { mr: "precision", repo: "balanced" },
+  priorityExperiment: "none",
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity", "reviewPriority", "priorityExperiment"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -836,6 +872,7 @@ const HISTORY_TIPS_KEYS = ["statuses", "semanticVerdict"] as const;
 const HISTORY_TIPS_SEMANTIC_KEYS = ["enabled"] as const;
 const LANGUAGE_RULES_KEYS = ["mr", "repo"] as const;
 const SESSION_AFFINITY_KEYS = ["mr", "repo"] as const;
+const REVIEW_PRIORITY_KEYS = ["mr", "repo"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
@@ -1611,6 +1648,57 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  const reviewPriorityObj = optionalObject(
+    limits.reviewPriority,
+    "limits.reviewPriority",
+    warnings,
+  );
+  assertKnownKeys(reviewPriorityObj, REVIEW_PRIORITY_KEYS, "limits.reviewPriority", warnings);
+  const reviewPriorityMode = (
+    value: unknown,
+    path: string,
+    fallback: ReviewPriorityMode,
+  ): ReviewPriorityMode => {
+    if (value === undefined) {
+      return fallback;
+    }
+    if (value === "precision" || value === "balanced" || value === "recall") {
+      return value;
+    }
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: ${path} must be "precision", "balanced" or "recall" (got ${describe(value)})`,
+    );
+  };
+  const reviewPriority: ReviewPriorityLimits = {
+    mr: reviewPriorityMode(
+      reviewPriorityObj.mr,
+      "limits.reviewPriority.mr",
+      DEFAULT_LIMITS.reviewPriority.mr,
+    ),
+    repo: reviewPriorityMode(
+      reviewPriorityObj.repo,
+      "limits.reviewPriority.repo",
+      DEFAULT_LIMITS.reviewPriority.repo,
+    ),
+  };
+
+  // RM-02 实验杠杆：不进模板/示例；只接受显式实验值。
+  const priorityExperimentRaw = limits.priorityExperiment;
+  if (
+    priorityExperimentRaw !== undefined &&
+    priorityExperimentRaw !== "none" &&
+    priorityExperimentRaw !== "combo-type-gate"
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.priorityExperiment must be "none" or "combo-type-gate" (got ${describe(priorityExperimentRaw)})`,
+    );
+  }
+  const priorityExperiment: PriorityExperiment =
+    priorityExperimentRaw === undefined
+      ? DEFAULT_LIMITS.priorityExperiment
+      : priorityExperimentRaw;
+
+
   if (
     timeouts.mrHardMs <=
     timeouts.mrWrapUpMs + split.shardEstimateMs
@@ -1623,7 +1711,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     );
   }
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity, reviewPriority, priorityExperiment };
 }
 
 /**

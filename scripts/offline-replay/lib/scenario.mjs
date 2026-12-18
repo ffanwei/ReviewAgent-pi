@@ -116,6 +116,10 @@ export function normalizeScenario(input, source = "scenario") {
     },
     model: input.model,
     corpus: input.corpus,
+    // 允许 oneshot 请求未命中仍判 PASS：只用于「oneshot 请求体随 findings 计数
+    // 变化、但 review 请求与产物断言仍须把守」的场景（如 large-mr 的总结载荷）。
+    // 默认 false，不放松任何 review 请求的指纹门。
+    allowOneshotMiss: input.allowOneshotMiss === true,
     stageCompression,
     ruleSkills,
     strictRuleSkill: input.strictRuleSkill === true,

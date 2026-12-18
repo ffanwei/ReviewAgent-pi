@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 从一次 record / once 运行产物（run.json + reviews_tips_zh.json + mcp 留痕）
+ * 从一次 record / once 运行产物（run.json + reviews_eval.json + mcp 留痕）
  * 提取场景期望块（ADR-0090 重录辅助；只读，不写）。
  *
  * 用法：node scripts/offline-replay/expect-from-run.mjs <laneTasksDir> [mcpCallsJson]
@@ -29,7 +29,7 @@ const expect = {
 };
 
 try {
-  const tips = JSON.parse(await readFile(join(tasksDir, "runs", "reviews_tips_zh.json"), "utf8"));
+  const tips = JSON.parse(await readFile(join(tasksDir, "runs", "reviews_eval.json"), "utf8"));
   expect.tips = Array.isArray(tips) && tips.length > 0 ? "present" : "present-empty";
   if (Array.isArray(tips) && tips.length > 0) {
     expect.tipFilePaths = tips.map((group) => group.filePath);

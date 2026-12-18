@@ -90,15 +90,15 @@ export async function assertLane({ lane, scenario, run, mcpCalls }) {
 
 async function assertTips(runs, scenario) {
   const problems = [];
-  const tipsPath = join(runs, "reviews_tips_zh.json");
+  const tipsPath = join(runs, "reviews_eval.json");
   const exists = await fileExists(tipsPath);
   const expectation = scenario.expect.tips;
   if (expectation === "absent" && exists) {
-    problems.push("本场景不应产 reviews_tips_zh.json，但文件存在");
+    problems.push("本场景不应产 reviews_eval.json，但文件存在");
     return problems;
   }
   if (expectation === "present" && !exists) {
-    problems.push("本场景应产 reviews_tips_zh.json，但文件缺席");
+    problems.push("本场景应产 reviews_eval.json，但文件缺席");
     return problems;
   }
   if (!exists || expectation === "any") {
@@ -106,7 +106,7 @@ async function assertTips(runs, scenario) {
   }
   const doc = await readJson(tipsPath);
   if (!Array.isArray(doc)) {
-    problems.push("reviews_tips_zh.json 不是数组");
+    problems.push("reviews_eval.json 不是数组");
     return problems;
   }
   const filePaths = doc.map((group) => String(group?.filePath ?? ""));

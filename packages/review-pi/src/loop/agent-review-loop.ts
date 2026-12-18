@@ -41,6 +41,7 @@ import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { createDetachedUsageScope, type UsageScope } from "../observability/usage-ledger.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import type { GenericReviewLimits } from "../shared/config-limits.js";
+import { reviewPriorityFor } from "../shared/config-limits.js";
 import {
   filterGenericSuggestions,
   mergeGenericReviewSuppressions,
@@ -402,6 +403,13 @@ export async function runAgentReviewLoop(
   const emitProgress = inputs.onProgress ?? NO_OP_PROGRESS_SINK;
   const requestProgress = createRequestProgress(emitProgress);
   const runtime = inputs.runtime ?? DEFAULT_REVIEW_RUNTIME;
+  // 检视优先级（ADR-0155）：按路径取档；precision 恒回原阶段指令。
+  // skill-only 不参与三档（优先链 skillOnly > lite > 三档）：固定 precision，
+  // skill-only 的阶段指令字节与三档合入前完全一致。
+  const reviewPriority =
+    inputs.skillOnly === true
+      ? "precision"
+      : reviewPriorityFor(inputs.reviewMode, runtime.limits.reviewPriority);
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
   // lite 固定 1 轮（大 diff 方案 §6），不因 complete=false 续轮。
   // skill-only 固定 1 轮（ADR-0153：没有通用轮次可言）。
@@ -1846,6 +1854,8 @@ ${raw}`,
         : undefined;
     // skill-only 的 Phase 6 用 Skill 口径指令（ADR-0153 决策 5）：不做通用
     // 「本次变更引入 / hunk 内」判据；默认路径的指令字节不变。
+    // 三档（ADR-0155）只作用默认路径的 buildStageInstruction；skill-only 时
+    // reviewPriority 已在取档处固定 precision，指令字节与合入前一致。
     const instruction =
       inputs.skillOnly === true && index === VERIFICATION_PHASE_INDEX
         ? SKILL_ONLY_VERIFICATION_INSTRUCTION
@@ -1854,6 +1864,8 @@ ${raw}`,
             runtime.limits.testFiles.skip,
             runtime.limits.loop.stageCompression,
             inputs.reviewMode,
+            reviewPriority,
+            runtime.limits.priorityExperiment,
           );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]

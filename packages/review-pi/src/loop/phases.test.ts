@@ -1,11 +1,22 @@
 import { expect, test } from "vitest";
 import {
   CANDIDATES_PHASE_INDEX,
+  MR_BALANCED_PHASE5_SCOPE,
+  MR_COMBO_PHASE5_SCOPE,
+  MR_PRECISION_PHASE5_SCOPE,
+  MR_PRECISION_PHASE6_VERDICT,
+  MR_RECALL_PHASE5_SCOPE,
+  MR_RECALL_PHASE6_VERDICT,
   PHASE_COUNT,
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
+  SCAN_BALANCED_PHASE5_SCOPE,
   SCAN_PHASE_INSTRUCTIONS,
   SCAN_PHASE_ORDER,
+  SCAN_PRECISION_PHASE5_SCOPE,
+  SCAN_PRECISION_PHASE6_VERDICT,
+  SCAN_RECALL_PHASE5_SCOPE,
+  SCAN_RELAXED_PHASE6_VERDICT,
   buildPhaseInstruction,
   buildStageInstruction,
 } from "./phases.js";
@@ -121,4 +132,130 @@ test("repo 模式：scan 六阶段与命名序一一对应，且不带 MR 变更
     // compact / 测试文件提示都不应把 MR 指令混进 repo 模式。
     expect(buildStageInstruction(index, true, "compact", "repo")).toBe(instruction);
   });
+});
+
+// ---- 检视优先级（ADR-0155）----
+
+test("priority：MR precision 五参调用与四参缺省逐字节一致", () => {
+  for (let index = 0; index < PHASE_COUNT; index += 1) {
+    expect(buildStageInstruction(index, false, "off", "diff", "precision")).toBe(
+      buildStageInstruction(index, false, "off", "diff"),
+    );
+    expect(buildStageInstruction(index, false, "compact", "diff", "precision")).toBe(
+      buildStageInstruction(index, false, "compact", "diff"),
+    );
+  }
+});
+
+test("priority：MR balanced 只换 Phase 5 范围句", () => {
+  for (let index = 0; index < PHASE_COUNT; index += 1) {
+    const precision = buildStageInstruction(index, false, "off", "diff", "precision");
+    const balanced = buildStageInstruction(index, false, "off", "diff", "balanced");
+    if (index === CANDIDATES_PHASE_INDEX) {
+      expect(balanced).toContain(MR_BALANCED_PHASE5_SCOPE);
+      expect(balanced).not.toContain(MR_PRECISION_PHASE5_SCOPE);
+      expect(balanced.replace(MR_BALANCED_PHASE5_SCOPE, MR_PRECISION_PHASE5_SCOPE)).toBe(
+        precision,
+      );
+    } else {
+      expect(balanced).toBe(precision);
+    }
+  }
+});
+
+test("priority：MR recall 换 Phase 5/6，且不加 A3", () => {
+  const phase5 = buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", "recall");
+  const phase6 = buildStageInstruction(5, false, "off", "diff", "recall");
+  expect(phase5).toContain(MR_RECALL_PHASE5_SCOPE);
+  expect(phase5).not.toContain(MR_PRECISION_PHASE5_SCOPE);
+  expect(phase6).toContain(MR_RECALL_PHASE6_VERDICT);
+  expect(phase6).not.toContain(MR_PRECISION_PHASE6_VERDICT);
+  for (const index of [0, 1, 2, 3]) {
+    expect(buildStageInstruction(index, false, "off", "diff", "recall")).toBe(
+      buildStageInstruction(index, false, "off", "diff", "precision"),
+    );
+  }
+  expect(phase5.replace(MR_RECALL_PHASE5_SCOPE, MR_PRECISION_PHASE5_SCOPE)).toBe(
+    buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", "precision"),
+  );
+  expect(phase6.replace(MR_RECALL_PHASE6_VERDICT, MR_PRECISION_PHASE6_VERDICT)).toBe(
+    buildStageInstruction(5, false, "off", "diff", "precision"),
+  );
+});
+
+test("priority：repo precision 双冻结；balanced/recall 换 Phase 5 + Phase 6 定性判据", () => {
+  for (let index = 0; index < PHASE_COUNT; index += 1) {
+    const precision = buildStageInstruction(index, false, "off", "repo", "precision");
+    expect(precision).toBe(SCAN_PHASE_INSTRUCTIONS[index]);
+    const balanced = buildStageInstruction(index, false, "off", "repo", "balanced");
+    const recall = buildStageInstruction(index, false, "off", "repo", "recall");
+    if (index === CANDIDATES_PHASE_INDEX) {
+      expect(balanced).toContain(SCAN_BALANCED_PHASE5_SCOPE);
+      expect(recall).toContain(SCAN_RECALL_PHASE5_SCOPE);
+      expect(balanced).not.toContain(SCAN_PRECISION_PHASE5_SCOPE);
+      expect(recall).not.toContain(SCAN_PRECISION_PHASE5_SCOPE);
+    } else if (index === 5) {
+      for (const variant of [balanced, recall]) {
+        expect(variant).toContain(SCAN_RELAXED_PHASE6_VERDICT);
+        expect(variant).not.toContain(SCAN_PRECISION_PHASE6_VERDICT);
+        expect(
+          variant.replace(SCAN_RELAXED_PHASE6_VERDICT, SCAN_PRECISION_PHASE6_VERDICT),
+        ).toBe(precision);
+      }
+    } else {
+      expect(balanced).toBe(precision);
+      expect(recall).toBe(precision);
+    }
+  }
+});
+
+test("priority：六档 Phase 5 指令两两互异（防假配置值）", () => {
+  const variants = [];
+  for (const reviewMode of ["diff", "repo"] as const) {
+    for (const priority of ["precision", "balanced", "recall"] as const) {
+      variants.push(
+        buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", reviewMode, priority),
+      );
+    }
+  }
+  expect(new Set(variants).size).toBe(6);
+});
+
+test("RM-02 combo：仅 balanced + 实验键生效，只换 Phase 5 类型闸句", () => {
+  const balanced = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+  );
+  const combo = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+    "combo-type-gate",
+  );
+  expect(combo).toContain(MR_COMBO_PHASE5_SCOPE);
+  expect(combo).not.toBe(balanced);
+  expect(combo.replace(MR_COMBO_PHASE5_SCOPE, MR_BALANCED_PHASE5_SCOPE)).toBe(balanced);
+  expect(combo).toContain("允许报告测试缺失");
+  expect(combo).toContain("由本次变更引入或加重");
+
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(index, false, "off", "diff", "balanced", "combo-type-gate"),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "balanced"));
+  }
+  expect(
+    buildStageInstruction(
+      CANDIDATES_PHASE_INDEX,
+      false,
+      "off",
+      "diff",
+      "precision",
+      "combo-type-gate",
+    ),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", "precision"));
 });
