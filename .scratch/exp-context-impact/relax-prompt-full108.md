@@ -127,15 +127,16 @@ OCR 没有 tips 投影，下面是「我方产品可见 tips」对「OCR 原始 
 
 ## 7. C-13 实现：`limits.promptMode`
 
-- 配置：`"limits": { "promptMode": "default" | "recall" }`，缺省 `"default"`。
+- 配置：`"limits": { "promptMode": "default" | "recall" | "recall-neutral" }`，缺省 `"default"`。
 - `default`：`SYSTEM_PROMPT`、`PHASE_INSTRUCTIONS`、`independent-verifier`、`coverage-repair`、`coverage-repair-verify` 全部走原字节；默认路径不因本次改动漂移。
 - `recall`：只替换 MR 的范围句 / 类型禁令：
   - `RECALL_SYSTEM_PROMPT`（system 的「检视范围与证据锚点」）；
   - `RECALL_PHASE_INSTRUCTIONS`（Phase 5 范围句 + Phase 6 来源判定）；
   - recall 版 `independent-verifier` / `coverage-repair` / `coverage-repair-verify`。
+- `recall-neutral`：同样放宽来源，但不禁止也不主动提风格/测试/文档类；smoke50 结果 P 34.27 / R 29.08 / B 31.46，低于 default 与 recall，不采用。见 [recall-neutral-smoke50.md](recall-neutral-smoke50.md)。
 - repo / scan 模式不启用 recall 文案。
 - 配置模板与 `PiAgent.example.jsonc` 已加该键；`config show` 可看到 `limits.promptMode`。
-- 验证：`pnpm --filter @baize/review-pi test` **1480 pass / 1 skipped**；`pnpm build:dist` 通过。
+- 验证：`pnpm --filter @baize/review-pi test` **1481 pass / 1 skipped**；`pnpm build:dist` 通过。
 - 注意：`pnpm test:replay` 仍失败，原因是既有 trace 的 system 为 2913 字符、当前默认提示为 3322 字符（`tips-style` 既有漂移，不是本次 promptMode 改动）；需要重录 trace 才能恢复 replay。
 
 ## 8. 复算
