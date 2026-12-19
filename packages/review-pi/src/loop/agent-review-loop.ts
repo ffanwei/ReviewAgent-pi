@@ -310,6 +310,12 @@ export async function runAgentReviewLoop(
   // 阶段压缩（ADR-0113）：compact = Phase 1+2 合并为一次请求、Phase 3 无额外
   // 上下文需求时跳过 Phase 4。缺省 off，路径与历史逐请求一致。
   const compactStages = runtime.limits.loop.stageCompression === "compact";
+  // lite：只对多片 MR 生效（单遍 / 单片截取 / repo 扫描仍走六阶段）。
+  const liteMode =
+    runtime.limits.loop.phaseProfile === "lite" &&
+    inputs.shard !== undefined &&
+    inputs.shard.total > 1 &&
+    (inputs.reviewMode ?? "diff") !== "repo";
   // Phase 3 的 neededContext：null = 未解析/不可用 → fail-open，不跳过 Phase 4。
   let phase3NeededContext: readonly string[] | null = null;
   let phase1RiskClass: string | undefined;
@@ -525,8 +531,17 @@ export async function runAgentReviewLoop(
     agent.followUp(message);
   };
 
-  emitPhase(0);
-  await agent.prompt(phaseMessage(0));
+  if (liteMode) {
+    for (let index = 0; index < CANDIDATES_PHASE_INDEX; index += 1) {
+      recordSkippedPhase(index, "lite 分片：只执行 Phase 5/6，跳过 Phase 1–4");
+    }
+    phaseIndex = CANDIDATES_PHASE_INDEX;
+    emitPhase(phaseIndex);
+    await agent.prompt(phaseMessage(phaseIndex));
+  } else {
+    emitPhase(0);
+    await agent.prompt(phaseMessage(0));
+  }
 
   // pi-ai 对 provider 错误不 reject（resolve 出 stopReason "error" 的消息后
   // agent 即止）：缝必须显式拦截，错误永不静默成一次"成功" run。
@@ -778,6 +793,9 @@ export async function runAgentReviewLoop(
       ...(inputs.evidenceGrounding !== undefined
         ? { evidence: inputs.evidenceGrounding }
         : {}),
+      ...(runtime.limits.promptMode === "confirmed-gated"
+        ? { requireConfirmedVerification: true }
+        : {}),
     });
     if (gate.evidenceGrounding !== undefined) {
       for (const key of ["checked", "grounded", "unverified", "unverifiable", "dropped"] as const) {
@@ -813,7 +831,7 @@ export async function runAgentReviewLoop(
       return true;
     }
     round += 1;
-    phaseIndex = 0;
+    phaseIndex = liteMode ? CANDIDATES_PHASE_INDEX : 0;
     resetPhaseCounters();
     phase3NeededContext = null;
     phase1RiskClass = undefined;
@@ -823,8 +841,13 @@ export async function runAgentReviewLoop(
     roundVerdicts = new Map();
     roundComplete = false;
     roundSkillBatches = [];
-    emitPhase(0);
-    followUp(phaseMessage(0));
+    if (liteMode) {
+      for (let index = 0; index < CANDIDATES_PHASE_INDEX; index += 1) {
+        recordSkippedPhase(index, "lite 分片：只执行 Phase 5/6，跳过 Phase 1–4");
+      }
+    }
+    emitPhase(phaseIndex);
+    followUp(phaseMessage(phaseIndex));
     return false;
   }
 

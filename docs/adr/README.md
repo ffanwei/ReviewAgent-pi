@@ -134,6 +134,7 @@
 | [ADR-0129](0129-repo-current-tips-per-batch.md) | 仓检视 `fullRepoFilerCurrentTips` 改为按批次上报本批新增失效（服务端按 tipsId 累积），收尾只补发未上报项 |
 | [ADR-0130](0130-smoke-streaming-and-thinking-probe.md) | `smoke` 增加流式探针（只支持非流式的网关直接失败）与 thinking-off 字段实测探针；verified 时自动回写配置（保注释） |
 | [ADR-0131](0131-thinking-categories.md) | 新增 `limits.thinking.categories` 按调用类别控制思考；五类一次性调用缺省关（补漏/验证、候选修复、回复修复、总结、历史裁决） |
+| [ADR-0132](0132-review-priority-presets.md) | 新增 `limits.reviewPriority`：PR / 全仓分别选 `precision / balanced / recall`；显式键优先；`diffOnly` 不随预设开启 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

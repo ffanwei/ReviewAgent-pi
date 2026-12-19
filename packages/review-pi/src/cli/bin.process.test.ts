@@ -356,6 +356,9 @@ function minimalConfigText(options: RunBinOptions): string {
       // 与本开关无关；显式关闭以保留既有输出断言。默认开启行为由 run 层
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
       limits: {
+        // 进程面用例保留旧的均衡口径；新缺省（mr precision / repo recall）
+        // 由 config.test.ts 覆盖，避免已有输出断言随产品缺省变化。
+        reviewPriority: { mr: "balanced", repo: "balanced" },
         findingScope: { enabled: false },
         ...(options.streamAttempts !== undefined
           ? { retry: { streamAttempts: options.streamAttempts } }
@@ -2362,7 +2365,11 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
+          limits: {
+            reviewPriority: { mr: "balanced", repo: "balanced" },
+            split: { maxShardChars: 10_000 },
+            findingScope: { enabled: false },
+          },
         },
         null,
         2,
@@ -3262,7 +3269,11 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000 }, findingScope: { enabled: false } },
+          limits: {
+            reviewPriority: { mr: "balanced", repo: "balanced" },
+            split: { maxShardChars: 10_000 },
+            findingScope: { enabled: false },
+          },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
             report: { server: "stub", tool: "report_events" },

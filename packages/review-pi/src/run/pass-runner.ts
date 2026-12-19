@@ -24,6 +24,7 @@ import { createUsageLedger, createUsageScope, type UsageLedger } from "../observ
 import type { ConfigSnapshot } from "../shared/config.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
+import { groupDepthProfile, isShallowShard } from "./group-depth.js";
 import { splitDiffIntoFileBlocks } from "./mr-input.js";
 import type { RepoSnapshotSideRecord } from "./repo-side.js";
 import { runReviewPass, type ReviewPassInput, type ReviewPassResult } from "./review-pass.js";
@@ -500,6 +501,77 @@ async function notifyShardFindings(
 }
 
 /**
+ * 本遍实际使用的 runtime。
+ *
+ * 只有「分片 + lite + 多片」才收窄工具预算：每片 `min(40, 8 × 片内文件数)`
+ * 次工具调用；单遍、full、单片刻取都原样返回 `context.runtime`（身份不变）。
+ */
+function effectiveRuntimeForPass(
+  context: ReviewRunContext,
+  descriptor: PassDescriptor,
+): ReviewRuntime {
+  const runtime = context.runtime;
+  if (descriptor.kind !== "shard" || descriptor.total <= 1) {
+    return runtime;
+  }
+  let passRuntime = runtime;
+  if (runtime.limits.split.groupDepthRouting === "auto") {
+    const profile = groupDepthProfile({
+      diff: descriptor.shard.diff,
+      files: descriptor.shard.files,
+      threshold: runtime.limits.split.groupDepthThreshold,
+    });
+    if (profile !== runtime.limits.loop.phaseProfile) {
+      passRuntime = {
+        ...runtime,
+        limits: {
+          ...runtime.limits,
+          loop: { ...runtime.limits.loop, phaseProfile: profile },
+        },
+      };
+    }
+  }
+  // V4：纯浅片的工具面/预算。阶段集不变（full），只收工具；混装片不降级。
+  const split = runtime.limits.split;
+  const shallowToolActive =
+    split.shallowToolProfile !== "full" || split.shallowToolMaxPerFile > 0;
+  if (
+    shallowToolActive &&
+    isShallowShard({
+      diff: descriptor.shard.diff,
+      files: descriptor.shard.files,
+      threshold: split.shallowToolDepth,
+    })
+  ) {
+    if (split.shallowToolProfile !== "full") {
+      passRuntime = { ...passRuntime, toolProfile: split.shallowToolProfile };
+    }
+    if (split.shallowToolMaxPerFile > 0) {
+      const files = new Set(descriptor.shard.files.filter((file) => file !== "")).size;
+      const calls = Math.min(
+        split.shallowToolMaxCalls,
+        split.shallowToolMaxPerFile * Math.max(1, files),
+      );
+      passRuntime = {
+        ...passRuntime,
+        maxToolCalls: Math.min(passRuntime.maxToolCalls ?? Number.POSITIVE_INFINITY, calls),
+        maxToolAttempts: Math.min(passRuntime.maxToolAttempts ?? Number.POSITIVE_INFINITY, calls + 10),
+      };
+    }
+  }
+  if (passRuntime.limits.loop.phaseProfile !== "lite") {
+    return passRuntime;
+  }
+  const files = new Set(descriptor.shard.files.filter((file) => file !== "")).size;
+  const calls = Math.min(40, 8 * Math.max(1, files));
+  return {
+    ...passRuntime,
+    maxToolCalls: Math.min(passRuntime.maxToolCalls ?? Number.POSITIVE_INFINITY, calls),
+    maxToolAttempts: Math.min(passRuntime.maxToolAttempts ?? Number.POSITIVE_INFINITY, calls + 10),
+  };
+}
+
+/**
  * context + descriptor → `ReviewPassInput`。两条路径的差异**只在这里**：
  * 目录布局、片标签、emit 包装、以及 run 级审计值是否进入本遍。
  */
@@ -516,7 +588,7 @@ export function buildPass(
     ...(context.fileSnapshot !== undefined ? { fileSnapshot: context.fileSnapshot } : {}),
     apiKey: context.apiKey,
     fetch: context.fetch,
-    runtime: context.runtime,
+    runtime: effectiveRuntimeForPass(context, descriptor),
     modelId: context.modelId,
     rep: context.rep,
     ...(context.baseUrl !== undefined ? { baseUrl: context.baseUrl } : {}),

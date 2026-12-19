@@ -61,6 +61,7 @@ import { createDetachedUsageScope, summarizeUsage, type UsageScope } from "../ob
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
 import { formatRepoSnapshotModelNote, type RepoSnapshotSideRecord } from "./repo-side.js";
 import { listChangedFilePaths } from "./mr-input.js";
+import { buildReanchorDiffNote } from "./reanchor-diff.js";
 import {
   buildSkillPhase5Override,
   buildSkillPhase6VerificationNote,
@@ -342,11 +343,31 @@ async function executeReviewPass(
       : listChangedFilePaths(input.diff)
     : [];
   const languageRulesText = languageRulesEnabled
-    ? buildLanguageRulesText(languageRuleFiles, languageRulesMode)
+    ? buildLanguageRulesText(
+        languageRuleFiles,
+        languageRulesMode,
+        input.runtime.limits.languageRules.profile,
+      )
     : undefined;
   // Phase 5/6 覆盖：放在生成 / 核验前最后一条 user 消息末尾，覆盖编码导向。
+  // lite 分片：只用 Phase 5/6，Phase 5 需要显式的「每文件过一遍」义务，
+  // 否则切片只降低注意力稀释，不保证覆盖。
+  const litePhase5Note =
+    input.runtime.limits.loop.phaseProfile === "lite" &&
+    input.shard !== undefined &&
+    input.shard.total > 1
+      ? "本次为精简分片检视：已跳过 Phase 1–4，请直接在本片 diff 上完成检索并产出候选。本片每个文件至少独立过一遍；每个 hunk 要么给出候选，要么在 notes 里给一句 skip 理由。"
+      : undefined;
+  // Phase 5 重锚定（reanchorDiff）：工具往返后把本片 diff 重新放到模型眼前。
+  const reanchorNote =
+    input.reviewMode === "repo"
+      ? undefined
+      : buildReanchorDiffNote(input.runtime.limits.loop.reanchorDiff, input.diff);
   const phaseBrief =
-    skillReview === undefined && languageRulesText === undefined
+    skillReview === undefined &&
+    languageRulesText === undefined &&
+    litePhase5Note === undefined &&
+    reanchorNote === undefined
       ? undefined
       : (index: number): string | undefined => {
           const parts: string[] = [];
@@ -358,6 +379,12 @@ async function executeReviewPass(
           }
           if (index === 4 && languageRulesText !== undefined) {
             parts.push(languageRulesText);
+          }
+          if (index === 4 && litePhase5Note !== undefined) {
+            parts.push(litePhase5Note);
+          }
+          if (index === 4 && reanchorNote !== undefined) {
+            parts.push(reanchorNote);
           }
           return parts.length > 0 ? parts.join("\n\n") : undefined;
         };
@@ -395,6 +422,7 @@ async function executeReviewPass(
     runtime: input.runtime,
     ledgerMode: "enabled",
     diffOnly: input.runtime.limits.retrieval.diffOnly,
+    toolProfile: input.runtime.toolProfile ?? "full",
   });
 
   // skill 会话的八工具 toolkit：每个 skill 按 Phase-5 ledger 快照分叉一次
@@ -407,6 +435,7 @@ async function executeReviewPass(
       runtime: input.runtime,
       ledger: createContextLedger(seed),
       diffOnly: input.runtime.limits.retrieval.diffOnly,
+      toolProfile: input.runtime.toolProfile ?? "full",
       ...(skill.filePath.length > 0 ? { skillPackRoot: path.dirname(skill.filePath) } : {}),
     });
 

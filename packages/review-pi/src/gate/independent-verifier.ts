@@ -77,6 +77,17 @@ export const RECALL_VERIFIER_SYSTEM_PROMPT = VERIFIER_SYSTEM_PROMPT
     "Do not reward confidence or severity.",
   );
 
+/** recall-neutral：去掉类型禁令，也不主动列举任何问题类型。 */
+export const RECALL_NEUTRAL_VERIFIER_SYSTEM_PROMPT = VERIFIER_SYSTEM_PROMPT
+  .replace(
+    "Return pass=false when the excerpt contradicts the finding, the referenced code is absent, or the described behavior is normal / already handled.",
+    "Return pass=false when the excerpt contradicts the finding, the referenced code is absent, or the described defect is already handled in the excerpt.",
+  )
+  .replace(
+    "Do not evaluate style preferences. Do not reward confidence or severity.",
+    "Do not reward confidence or severity.",
+  );
+
 /** 提取行号附近片段，带行号；最多 8,000 字符，避免把整文件塞进 prompt */
 export function excerptAroundLine(
   fileText: string,
@@ -107,7 +118,11 @@ export async function verifyFinding(
     return { status: "uncertain", reason: "excerpt unavailable (fail-open)", usage: ZERO_USAGE, requestFailed: false };
   }
   const systemPrompt =
-    input.promptMode === "recall" ? RECALL_VERIFIER_SYSTEM_PROMPT : VERIFIER_SYSTEM_PROMPT;
+    input.promptMode === "recall"
+      ? RECALL_VERIFIER_SYSTEM_PROMPT
+      : input.promptMode === "recall-neutral"
+        ? RECALL_NEUTRAL_VERIFIER_SYSTEM_PROMPT
+        : VERIFIER_SYSTEM_PROMPT;
   const user = [
     `File: ${input.finding.file}`,
     `Line: ${String(input.finding.line)}`,

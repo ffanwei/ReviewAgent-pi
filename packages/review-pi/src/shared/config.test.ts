@@ -22,6 +22,7 @@ import {
   resolveConfigPath,
   writeConfigFile,
 } from "./config.js";
+import { DEFAULT_MR_LIMITS } from "./config-limits.js";
 
 const temps: string[] = [];
 
@@ -93,7 +94,8 @@ describe("loadConfig：缺省与形状", () => {
       modelFallback: "off",
     });
     expect(config.model).toEqual({ default: DEFAULT_MODEL_ID, presentation: null });
-    expect(config.limits).toEqual(DEFAULT_LIMITS);
+    expect(config.limits).toEqual(DEFAULT_MR_LIMITS);
+    expect(config.repoLimits).toBeDefined();
   });
 
   test("最小文件：reviewer 生效、baseUrl 尾斜杠归一并记录来源", () => {
@@ -281,21 +283,39 @@ describe("loadConfig：失败策略", () => {
 
   test("limits.languageRules：mr / repo 独立开关，缺省全关", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.languageRules).toEqual({ mr: false, repo: false });
+    expect(defaults.limits.languageRules).toEqual({
+      mr: false,
+      repo: false,
+      profile: "defect",
+    });
 
     const tuned = loadConfig({
       configPath: writeConfig(
-        minimalConfig(`,"limits":{"languageRules":{"mr":true,"repo":true}}`),
+        minimalConfig(
+          `,"limits":{"languageRules":{"mr":true,"repo":true,"profile":"ocr"}}`,
+        ),
       ),
     }).config;
-    expect(tuned.limits.languageRules).toEqual({ mr: true, repo: true });
+    expect(tuned.limits.languageRules).toEqual({
+      mr: true,
+      repo: true,
+      profile: "ocr",
+    });
     expect(tuned.overridden).toContain("limits.languageRules.mr");
+    expect(tuned.overridden).toContain("limits.languageRules.profile");
 
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"languageRules":{"mr":"yes"}}`)),
       }),
     ).toThrow(/languageRules.mr/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"languageRules":{"profile":"full"}}`),
+        ),
+      }),
+    ).toThrow(/languageRules.profile/);
   });
 
   test("limits.loop.stageCompression：off/compact（缺省 off；非法值 fail fast）", () => {
@@ -310,6 +330,118 @@ describe("loadConfig：失败策略", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"stageCompression":"lean"}}`)),
       }),
     ).toThrow(/stageCompression must be "off" or "compact"/);
+  });
+
+  test("limits.loop.phaseProfile：full/lite（缺省 full；非法值 fail fast）", () => {
+    const lite = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"phaseProfile":"lite"}}`)),
+    });
+    expect(lite.config.limits.loop.phaseProfile).toBe("lite");
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.loop.phaseProfile).toBe("full");
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"phaseProfile":"lean"}}`)),
+      }),
+    ).toThrow(/phaseProfile must be "full" or "lite"/);
+  });
+
+  test("limits.loop.reanchorDiff：off/full/index（缺省 off；非法值 fail fast）", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.loop.reanchorDiff).toBe("off");
+    for (const mode of ["full", "index"] as const) {
+      const configured = loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"reanchorDiff":"${mode}"}}`)),
+      });
+      expect(configured.config.limits.loop.reanchorDiff).toBe(mode);
+    }
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"loop":{"reanchorDiff":"phase5"}}`)),
+      }),
+    ).toThrow(/reanchorDiff must be "off", "full" or "index"/);
+  });
+
+  test("limits.split.maxFilesPerShard / minFilesToSplit：缺省 null / 6，可覆盖", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.split.maxFilesPerShard).toBeNull();
+    expect(defaults.limits.split.minFilesToSplit).toBe(6);
+    const configured = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"split":{"maxFilesPerShard":4,"minFilesToSplit":6}}`,
+        ),
+      ),
+    }).config;
+    expect(configured.limits.split.maxFilesPerShard).toBe(4);
+    expect(configured.limits.split.minFilesToSplit).toBe(6);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"split":{"maxFilesPerShard":0}}`)),
+      }),
+    ).toThrow(/maxFilesPerShard/);
+  });
+
+  test("limits.split.minChangedLines：缺省 0（关闭），可覆盖，负数报错", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.split.minChangedLines).toBe(0);
+    const configured = loadConfig({
+      configPath: writeConfig(minimalConfig(`,"limits":{"split":{"minChangedLines":200}}`)),
+    }).config;
+    expect(configured.limits.split.minChangedLines).toBe(200);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"split":{"minChangedLines":-1}}`)),
+      }),
+    ).toThrow(/minChangedLines/);
+  });
+
+  test("limits.split.groupDepthRouting / groupDepthThreshold：缺省 off / 20，可覆盖，非法值报错", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.split.groupDepthRouting).toBe("off");
+    expect(defaults.limits.split.groupDepthThreshold).toBe(20);
+    const configured = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"split":{"groupDepthRouting":"auto","groupDepthThreshold":30}}`,
+        ),
+      ),
+    }).config;
+    expect(configured.limits.split.groupDepthRouting).toBe("auto");
+    expect(configured.limits.split.groupDepthThreshold).toBe(30);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"split":{"groupDepthRouting":"on"}}`),
+        ),
+      }),
+    ).toThrow(/groupDepthRouting must be "off" or "auto"/);
+  });
+
+  test("limits.split.shallowTool*：缺省 full/20/0/60，可覆盖，非法 profile 报错", () => {
+    const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(defaults.limits.split.shallowToolProfile).toBe("full");
+    expect(defaults.limits.split.shallowToolDepth).toBe(20);
+    expect(defaults.limits.split.shallowToolMaxPerFile).toBe(0);
+    expect(defaults.limits.split.shallowToolMaxCalls).toBe(60);
+    const configured = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"split":{"shallowToolProfile":"read-only","shallowToolDepth":30,"shallowToolMaxPerFile":8,"shallowToolMaxCalls":50}}`,
+        ),
+      ),
+    }).config;
+    expect(configured.limits.split.shallowToolProfile).toBe("read-only");
+    expect(configured.limits.split.shallowToolDepth).toBe(30);
+    expect(configured.limits.split.shallowToolMaxPerFile).toBe(8);
+    expect(configured.limits.split.shallowToolMaxCalls).toBe(50);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"split":{"shallowToolProfile":"minimal"}}`),
+        ),
+      }),
+    ).toThrow(/shallowToolProfile must be "full" or "read-only"/);
   });
 
   test("limits.retry：路径次数缺省继承 maxAttempts，smoke 缺省 1", () => {
@@ -355,9 +487,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0.3，0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0.5（precision），0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0.3 });
+    expect(defaults.limits.confidence).toEqual({ min: 0.5 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),
@@ -398,14 +530,14 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.confidence.min must be a number/);
   });
 
-  test("limits.severity.min：缺省 P3，P0–P3 可配（大小写归一）且进 digest", () => {
+  test("limits.severity.min：缺省 P2（precision），P0–P3 可配（大小写归一）且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.severity).toEqual({ min: "P3" });
+    expect(defaults.limits.severity).toEqual({ min: "P2" });
 
     const tuned = loadConfig({
-      configPath: writeConfig(minimalConfig(`,"limits":{"severity":{"min":"p2"}}`)),
+      configPath: writeConfig(minimalConfig(`,"limits":{"severity":{"min":"p1"}}`)),
     }).config;
-    expect(tuned.limits.severity.min).toBe("P2");
+    expect(tuned.limits.severity.min).toBe("P1");
     expect(tuned.overridden).toContain("limits.severity.min");
     expect(tuned.digest).not.toBe(defaults.digest);
 
@@ -775,9 +907,9 @@ describe("loadConfig：边界", () => {
 });
 
 describe("loadConfig：limits.evidence（F-04 证据接地）", () => {
-  test("缺省：mode=off / minMatchChars=30", () => {
+  test("缺省：mode=drop（precision）/ minMatchChars=30", () => {
     const { config } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
-    expect(config.limits.evidence).toEqual({ mode: "warn", minMatchChars: 30 });
+    expect(config.limits.evidence).toEqual({ mode: "drop", minMatchChars: 30 });
   });
 
   test("mode 与 minMatchChars 可覆盖", () => {
@@ -807,6 +939,15 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
       maxShardChars: 120_000,
       maxShards: 12,
       contextSummaryChars: 8_000,
+      maxFilesPerShard: null,
+      minFilesToSplit: 6,
+      minChangedLines: 0,
+      groupDepthRouting: "off",
+      groupDepthThreshold: 20,
+      shallowToolProfile: "full",
+      shallowToolDepth: 20,
+      shallowToolMaxPerFile: 0,
+      shallowToolMaxCalls: 60,
       concurrency: 1,
     });
     expect(warnings.join("\n")).not.toContain("limits.split");
@@ -825,6 +966,15 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
       maxShardChars: 10_000,
       maxShards: 1,
       contextSummaryChars: 1_000,
+      maxFilesPerShard: null,
+      minFilesToSplit: 6,
+      minChangedLines: 0,
+      groupDepthRouting: "off",
+      groupDepthThreshold: 20,
+      shallowToolProfile: "full",
+      shallowToolDepth: 20,
+      shallowToolMaxPerFile: 0,
+      shallowToolMaxCalls: 60,
       concurrency: 3,
     });
     expect(config.overridden).toContain("limits.split.enabled");
@@ -994,7 +1144,7 @@ describe("writeConfigFile", () => {
     writeConfigFile({ path });
     const { config } = loadConfig({ configPath: path });
     expect(config.version).toBe(CONFIG_VERSION);
-    expect(config.limits).toEqual(DEFAULT_LIMITS);
+    expect(config.limits).toEqual(DEFAULT_MR_LIMITS);
   });
 });
 
@@ -1502,8 +1652,92 @@ describe("loadConfig：limits.thinking（ADR-0131）", () => {
   });
 });
 
+describe("limits.reviewPriority（ADR-0132）", () => {
+  test("缺省 mr=precision / repo=recall：各自生效值", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.reviewPriority).toEqual({ mr: "precision", repo: "recall" });
+    expect(config.limits.promptMode).toBe("default");
+    expect(config.limits.loop.maxRounds).toBe(1);
+    expect(config.limits.evidence.mode).toBe("drop");
+    expect(config.limits.retrieval.diffOnly).toBe(false);
+    expect(config.repoLimits).toBeDefined();
+    expect(config.repoLimits?.promptMode).toBe("recall");
+    expect(config.repoLimits?.loop.phase5Sweep).toBe(true);
+  });
+
+  test("显式 balanced 恢复旧行为：PR 与全仓都不漂移", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"reviewPriority":{"mr":"balanced","repo":"balanced"}}`),
+      ),
+    }).config;
+    expect(config.limits.loop.maxRounds).toBe(3);
+    expect(config.limits.evidence.mode).toBe("warn");
+    expect(config.limits.retrieval.diffOnly).toBe(false);
+    expect(config.repoLimits).toEqual(config.limits);
+  });
+
+  test("PR precision / 全仓 recall：各自解析出生效值", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"reviewPriority":{"mr":"precision","repo":"recall"}}`),
+      ),
+    }).config;
+    expect(config.limits.promptMode).toBe("default");
+    expect(config.limits.loop.maxRounds).toBe(1);
+    expect(config.limits.loop.phase5Sweep).toBe(false);
+    // diffOnly 不随 precision 预设开启：它是独立路由开关，待 clean-PR 测试。
+    expect(config.limits.retrieval.diffOnly).toBe(false);
+    expect(config.limits.evidence.mode).toBe("drop");
+    expect(config.limits.coverage.repair.enabled).toBe(false);
+    expect(config.limits.confidence.min).toBe(0.5);
+    expect(config.limits.severity.min).toBe("P2");
+
+    const repo = config.repoLimits;
+    expect(repo).toBeDefined();
+    expect(repo?.promptMode).toBe("recall");
+    expect(repo?.loop.maxRounds).toBe(3);
+    expect(repo?.loop.phase5Sweep).toBe(true);
+    expect(repo?.retrieval.diffOnly).toBe(false);
+    expect(repo?.evidence.mode).toBe("warn");
+    expect(repo?.coverage.repair.enabled).toBe(true);
+  });
+
+  test("显式键优先于预设：写在配置里的值不被模式覆盖", () => {
+    const config = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(
+          `,"limits":{"reviewPriority":{"mr":"precision","repo":"recall"},"loop":{"maxRounds":5},"retrieval":{"diffOnly":false},"evidence":{"mode":"warn"}}`,
+        ),
+      ),
+    }).config;
+    expect(config.limits.loop.maxRounds).toBe(5);
+    expect(config.limits.retrieval.diffOnly).toBe(false);
+    expect(config.limits.evidence.mode).toBe("warn");
+    // 未显式写的键仍由 precision 接管。
+    expect(config.limits.evidence.minMatchChars).toBe(30);
+    expect(config.limits.coverage.repair.enabled).toBe(false);
+  });
+
+  test("非法目标/未知键 fail fast", () => {
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"reviewPriority":{"mr":"accuracy","repo":"recall"}}`),
+        ),
+      }),
+    ).toThrow(/reviewPriority\.mr must be "precision", "balanced" or "recall"/);
+    const unknown = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"reviewPriority":{"pr":"precision"}}`),
+      ),
+    });
+    expect(unknown.warnings.some((line) => line.includes("reviewPriority"))).toBe(true);
+  });
+});
+
 describe("limits.promptMode（C-13）", () => {
-  test("缺省 default；显式 recall 生效；非法值拒绝", () => {
+  test("缺省 default；显式 recall / recall-neutral 生效；非法值拒绝", () => {
     expect(loadConfig({ configPath: writeConfig(minimalConfig()) }).config.limits.promptMode).toBe(
       "default",
     );
@@ -1512,6 +1746,11 @@ describe("limits.promptMode（C-13）", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"promptMode":"recall"}`)),
       }).config.limits.promptMode,
     ).toBe("recall");
+    expect(
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"promptMode":"recall-neutral"}`)),
+      }).config.limits.promptMode,
+    ).toBe("recall-neutral");
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"promptMode":"aggressive"}`)),

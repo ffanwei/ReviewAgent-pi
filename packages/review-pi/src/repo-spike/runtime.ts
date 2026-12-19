@@ -1,4 +1,5 @@
-import type { GenericReviewLimits, LanguageRulesLimits } from "../shared/config-limits.js";
+import type { GenericReviewLimits, LanguageRulesLimits, Limits } from "../shared/config-limits.js";
+import { DEFAULT_REPO_LIMITS } from "../shared/config-limits.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 
 /**
@@ -10,8 +11,8 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
  * - testFiles 缺省跳过：全仓扫描契约缺省不扫测试；显式 --include-tests 才纳入；
  * - mrFilter 清空：避免用户配置的 MR 正则误伤全仓文件；
  * - findingScope 关闭：合成 diff 里所有行都是 `+`，不应再按 hunk 收窄；
- * - evidence 用 warn：先观察接地率，不直接 drop；
- * - coverage.repair 关闭：避免在合成 diff 上触发补漏；
+ * - evidence / coverage.repair / diffOnly 跟随 `limits.reviewPriority.repo` 解析后的
+ *   生效值：均衡默认 warn + 补漏关 + 工具开；召回目标可开补漏；准确率目标可 drop + diffOnly；
  * - 工具预算按文件数分配：`min(maxToolCallsPerGroup, maxToolCallsPerFile × 文件数)`；
  *   合成 diff 已含整文件内容，Context Retrieval 的边际收益低，仍保留单组硬上限。
  */
@@ -45,9 +46,10 @@ export function buildSpikeRuntime(
   languageRules: LanguageRulesLimits | undefined,
   toolBudget: SpikeToolBudget,
   genericReview?: GenericReviewLimits,
+  baseLimits?: Limits,
 ): ReviewRuntime {
   const defaults = DEFAULT_REVIEW_RUNTIME;
-  const limits = defaults.limits;
+  const limits = baseLimits ?? DEFAULT_REPO_LIMITS;
   return {
     ...defaults,
     maxToolCalls: toolBudget.maxToolCalls,
@@ -100,19 +102,22 @@ export function buildSpikeRuntime(
       },
       evidence: {
         ...limits.evidence,
-        mode: "warn",
+        // 全仓默认仍是 warn；precision 目标可把它推到 drop，recall 保持 warn。
+        mode: limits.evidence.mode,
       },
       coverage: {
         repair: {
           ...limits.coverage.repair,
-          enabled: false,
+          // 全仓默认关闭（合成 diff 已含整文件）；recall 目标显式开启时生效。
+          enabled: limits.coverage.repair.enabled,
         },
       },
       retrieval: {
         maxReadsPerFile: 1,
         maxConsecutiveEmptySearches: 2,
         maxReadCharsPerRun: 120_000,
-        diffOnly: false,
+        // precision 目标可以只给合成 diff；默认/召回仍保留工具。
+        diffOnly: limits.retrieval.diffOnly,
       },
     },
   };

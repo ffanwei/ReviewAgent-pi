@@ -133,7 +133,7 @@ test("F-02：split 开启时超 maxDiffChars 仍进入分片，不再整条跳�
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
       boundary: { ...DEFAULT_REVIEW_RUNTIME.limits.boundary, maxDiffChars: 10 },
-      split: { enabled: true, maxShardChars: 200, maxShards: 4, contextSummaryChars: 1_000, concurrency: 1 },
+      split: { enabled: true, maxShardChars: 200, maxShards: 4, contextSummaryChars: 1_000, maxFilesPerShard: null, minFilesToSplit: 6, minChangedLines: 0, concurrency: 1 },
     },
   };
   const outcome = await runReviewOutcome(
@@ -150,13 +150,88 @@ test("F-02：split 开启时超 maxDiffChars 仍进入分片，不再整条跳�
   expect(outcome.result.record.shards?.length).toBeGreaterThanOrEqual(2);
 });
 
+test("文件数触发分片：4 文件 / 每片 2 / 字符预算很大，仍切 2 片", async () => {
+  const runtime: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        enabled: true,
+        maxShardChars: 1_000_000,
+        maxShards: 4,
+        contextSummaryChars: 1_000,
+        maxFilesPerShard: 2,
+        minFilesToSplit: 3,
+        minChangedLines: 0,
+        concurrency: 1,
+      },
+    },
+  };
+  const outcome = await runReviewOutcome(
+    baseInput({
+      diff: largeDiff(4),
+      runtime,
+      fetch: fakeFetch([...sixPhaseNoToolCorpus(), ...sixPhaseNoToolCorpus()]).fetch,
+    }),
+  );
+  expect(outcome.kind).toBe("reviewed");
+  if (outcome.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(outcome.result.record.shards?.length).toBe(2);
+});
+
+test("变更行数门控：低于阈值不切，达到阈值才切", async () => {
+  const base = {
+    enabled: true,
+    maxShardChars: 1_000_000,
+    maxShards: 4,
+    contextSummaryChars: 1_000,
+    maxFilesPerShard: 2,
+    minFilesToSplit: 3,
+    concurrency: 1,
+  };
+  // largeDiff(4) = 4 文件 ×（80 新增 + 1 删除）= 324 行
+  const gated: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: { ...base, minChangedLines: 325 },
+    },
+  };
+  const below = await runReviewOutcome(
+    baseInput({ diff: largeDiff(4), runtime: gated, fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch }),
+  );
+  expect(below.kind).toBe("reviewed");
+  if (below.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(below.result.record.shards ?? []).toHaveLength(0);
+
+  const passed: ReviewRuntime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: { ...base, minChangedLines: 324 },
+    },
+  };
+  const above = await runReviewOutcome(
+    baseInput({ diff: largeDiff(4), runtime: passed, fetch: fakeFetch([...sixPhaseNoToolCorpus(), ...sixPhaseNoToolCorpus()]).fetch }),
+  );
+  expect(above.kind).toBe("reviewed");
+  if (above.kind !== "reviewed") {
+    throw new Error("expected reviewed");
+  }
+  expect(above.result.record.shards?.length).toBe(2);
+});
+
 test("F-02：片数超 maxShards 显式失败，且在模型请求之前", async () => {
   const runtime: ReviewRuntime = {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
       boundary: { ...DEFAULT_REVIEW_RUNTIME.limits.boundary, maxDiffChars: 10 },
-      split: { enabled: true, maxShardChars: 200, maxShards: 2, contextSummaryChars: 1_000, concurrency: 1 },
+      split: { enabled: true, maxShardChars: 200, maxShards: 2, contextSummaryChars: 1_000, maxFilesPerShard: null, minFilesToSplit: 6, minChangedLines: 0, concurrency: 1 },
     },
   };
   await expect(

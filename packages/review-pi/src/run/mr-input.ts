@@ -112,6 +112,19 @@ export { splitFileBlocks as splitDiffIntoFileBlocks } from "../diff/blocks.js";
  * 与 `splitDiffIntoFileBlocks` 共用同一套块边界，不另造解析器；无法识别路径的
  * 前置块（`path === ""`）不进入结果。
  */
+/** 新增 + 删除行数（不含 `+++` / `---` 文件头）。用于分片的变更行数门控。 */
+export function countChangedLines(diff: string): number {
+  let count = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      count += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function listChangedFilePaths(diff: string): readonly string[] {
   const seen = new Set<string>();
   const paths: string[] = [];

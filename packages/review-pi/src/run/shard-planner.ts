@@ -24,6 +24,11 @@ export interface ShardLimits {
   readonly maxShards: number;
   /** 「其他文件变更摘要」的字符上限 */
   readonly contextSummaryChars: number;
+  /**
+   * 按文件数装箱：单片最多多少个**不同路径**的文件块；`undefined` / `null` = 关闭。
+   * 同一路径的多个 diff 块不会被拆到不同片。
+   */
+  readonly maxFilesPerShard?: number | null;
 }
 
 export interface Shard {
@@ -81,24 +86,37 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
   const packing = prepared.map((entry) => entry.block);
 
   // 片 = 连续块区间 [start, end)
-  const ranges: Array<{ start: number; end: number }> = [];
-  let start = 0;
-  let chars = 0;
-  let inShard = 0;
-  for (let index = 0; index < packing.length; index += 1) {
-    const block = packing[index] as DiffFileBlock;
-    const withSeparator = inShard === 0 ? block.chars : chars + 1 + block.chars;
-    if (inShard > 0 && withSeparator > limits.maxShardChars) {
-      ranges.push({ start, end: index });
-      start = index;
-      chars = block.chars;
-      inShard = 1;
-      continue;
-    }
-    chars = withSeparator;
-    inShard += 1;
+  const maxFiles = limits.maxFilesPerShard ?? null;
+  // 文件数装箱走「均衡装箱」：先算片数，再按每片目标文件数分配，
+  // 避免 5 文件拆成 4+1、10 文件拆成 4+4+2 这类尾巴很小的片。
+  // 字符装箱（maxFiles 未设）保持原贪心，默认路径零漂移。
+  const ranges: Array<{ start: number; end: number }> =
+    maxFiles !== null
+      ? balancedRanges(packing, maxFiles, limits.maxShardChars)
+      : greedyCharRanges(packing, limits.maxShardChars);
+
+  // 文件数装箱要求路径原子：同一路径的所有块必须落在同一片，否则
+  // mergeCoverageLedgers 会在模型请求之后才因重复文件抛错。这里预检失败。
+  if (maxFiles !== null) {
+    const pathShard = new Map<string, number>();
+    ranges.forEach((range, shardIndex) => {
+      for (let index = range.start; index < range.end; index += 1) {
+        const block = packing[index] as DiffFileBlock;
+        if (block.path === "") {
+          continue;
+        }
+        const previous = pathShard.get(block.path);
+        if (previous !== undefined && previous !== shardIndex) {
+          throw new Error(
+            `同一文件 ${block.path} 被分到多个片（s${String(previous + 1)} / s${String(
+              shardIndex + 1,
+            )}）；文件数分片要求每个路径只落一片`,
+          );
+        }
+        pathShard.set(block.path, shardIndex);
+      }
+    });
   }
-  ranges.push({ start, end: packing.length });
 
   if (ranges.length > limits.maxShards) {
     throw new Error(
@@ -135,6 +153,145 @@ export function planShards(diff: string, limits: ShardLimits): ShardPlan {
   });
 
   return { shards, blockCount: blocks.length, chars: diff.length };
+}
+
+interface PackRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** 连续同路径块合成一个装载单元（同路径不拆片；"" = diff 前置内容） */
+interface PackUnit {
+  readonly start: number;
+  readonly end: number;
+  readonly path: string;
+  readonly chars: number;
+}
+
+function buildPackUnits(packing: readonly DiffFileBlock[]): PackUnit[] {
+  const units: PackUnit[] = [];
+  let index = 0;
+  while (index < packing.length) {
+    const path = packing[index]?.path ?? "";
+    let end = index + 1;
+    let chars = packing[index]?.chars ?? 0;
+    while (end < packing.length && packing[end]?.path === path) {
+      chars += 1 + (packing[end]?.chars ?? 0);
+      end += 1;
+    }
+    units.push({ start: index, end, path, chars });
+    index = end;
+  }
+  return units;
+}
+
+/** 纯字符装箱（旧贪心）：只在超 maxShardChars 时断片，默认路径保持原行为。 */
+function greedyCharRanges(
+  packing: readonly DiffFileBlock[],
+  maxShardChars: number,
+): PackRange[] {
+  const ranges: PackRange[] = [];
+  let start = 0;
+  let chars = 0;
+  let inShard = 0;
+  for (let index = 0; index < packing.length; index += 1) {
+    const block = packing[index] as DiffFileBlock;
+    const withSeparator = inShard === 0 ? block.chars : chars + 1 + block.chars;
+    const charBreak = inShard > 0 && withSeparator > maxShardChars;
+    if (charBreak) {
+      ranges.push({ start, end: index });
+      start = index;
+      chars = block.chars;
+      inShard = 1;
+      continue;
+    }
+    chars = withSeparator;
+    inShard += 1;
+  }
+  ranges.push({ start, end: packing.length });
+  return ranges;
+}
+
+/**
+ * 均衡装箱：片数 k = max(ceil(文件数/上限), ceil(总字符/上限))，然后按
+ * `ceil(剩余单元/剩余片数)` 逐片取，尽量让每片文件数接近。
+ *
+ * 不变量：每单元（同路径块组）只落一片；单片文件数 ≤ maxFiles；单片字符优先
+ * 受 maxShardChars 约束（单单元本身就超预算时允许超，与原截取语义一致）。
+ */
+function balancedRanges(
+  packing: readonly DiffFileBlock[],
+  maxFiles: number,
+  maxShardChars: number,
+): PackRange[] {
+  const units = buildPackUnits(packing);
+  if (units.length === 0) {
+    return [];
+  }
+  const fileUnits = units.filter((unit) => unit.path !== "").length;
+  // 从「文件数下限」开始试，字符装不下时 tryPackBalanced 返回 null，再增加片数。
+  // 这样得到的是满足字符上限的最小片数，片间文件数最均衡。
+  const minShards = Math.max(1, Math.ceil(fileUnits / maxFiles));
+  for (let k = minShards; k <= units.length; k += 1) {
+    const ranges = tryPackBalanced(units, k, maxFiles, maxShardChars);
+    if (ranges !== null) {
+      return ranges;
+    }
+  }
+  return units.map((unit) => ({ start: unit.start, end: unit.end }));
+}
+
+function tryPackBalanced(
+  units: readonly PackUnit[],
+  shardCount: number,
+  maxFiles: number,
+  maxShardChars: number,
+): PackRange[] | null {
+  const ranges: PackRange[] = [];
+  let index = 0;
+  let remaining = units.length;
+  for (let s = 0; s < shardCount; s += 1) {
+    if (index >= units.length) {
+      break;
+    }
+    const shardsLeft = shardCount - s;
+    const target = Math.ceil(remaining / shardsLeft);
+    const startUnit = index;
+    let count = 0;
+    let chars = 0;
+    let files = 0;
+    while (index < units.length && count < target) {
+      const unit = units[index] as PackUnit;
+      const isFile = unit.path !== "";
+      // 给后面的片留够单元，避免尾片为空
+      if (count > 0 && remaining - (count + 1) < shardsLeft - 1) {
+        break;
+      }
+      // 文件数硬上限
+      if (isFile && files >= maxFiles) {
+        break;
+      }
+      const withSeparator = count === 0 ? unit.chars : chars + 1 + unit.chars;
+      // 字符上限：单片第一个单元允许超（单文件本身就超预算）
+      if (count > 0 && withSeparator > maxShardChars) {
+        break;
+      }
+      chars = withSeparator;
+      index += 1;
+      count += 1;
+      if (isFile) {
+        files += 1;
+      }
+    }
+    if (count === 0) {
+      return null;
+    }
+    const firstUnit = units[startUnit] as PackUnit;
+    const lastUnit = units[index - 1] as PackUnit;
+    ranges.push({ start: firstUnit.start, end: lastUnit.end });
+    remaining -= count;
+  }
+  return index === units.length ? ranges : null;
 }
 
 interface PreparedBlock {
@@ -339,5 +496,14 @@ function assertLimits(limits: ShardLimits): void {
   }
   if (!Number.isInteger(limits.contextSummaryChars) || limits.contextSummaryChars <= 0) {
     throw new Error(`limits.split.contextSummaryChars 必须是正整数，当前 ${String(limits.contextSummaryChars)}。`);
+  }
+  if (
+    limits.maxFilesPerShard !== undefined &&
+    limits.maxFilesPerShard !== null &&
+    (!Number.isInteger(limits.maxFilesPerShard) || limits.maxFilesPerShard <= 0)
+  ) {
+    throw new Error(
+      `limits.split.maxFilesPerShard 必须是正整数或 null，当前 ${String(limits.maxFilesPerShard)}。`,
+    );
   }
 }

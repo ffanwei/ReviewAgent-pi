@@ -68,6 +68,20 @@ export interface RetryLimits {
 /** 阶段计划：`off` = 六阶段各发一次请求；`compact` = 合并 1+2 + 无需求时跳过 Phase 4 */
 export type StageCompression = "off" | "compact";
 
+/**
+ * 阶段配置：`full`（缺省）= 六阶段完整执行；`lite` = 仅在分片路径上只执行
+ * Phase 5（Deep Reasoning）+ Phase 6（Evidence Verification），Phase 1–4 记
+ * `requestCount: 0` 的 skipped 记录。单遍路径与 repo 扫描始终 full。
+ */
+export type PhaseProfile = "full" | "lite";
+
+/**
+ * Phase 5 重新锚定 diff：`off`（缺省）= 不追加；`full` = 在 Phase 5 消息末尾
+ * 重贴本片完整 diff；`index` = 只贴文件路径 + hunk 头索引（约 1/10 体积）。
+ * 目的：工具往返之后原始 diff 在上下文里被推远，重新锚定让模型先回到变更行。
+ */
+export type ReanchorDiff = "off" | "full" | "index";
+
 /** 检视循环上限（ADR-0046） */
 export interface LoopLimits {
   /**
@@ -88,6 +102,16 @@ export interface LoopLimits {
    * 跳过 Phase 4。审计仍保留六阶段记录（跳过项 requestCount = 0）。
    */
   readonly stageCompression: StageCompression;
+  /**
+   * 阶段配置（缺省 `full`）：`lite` 只影响分片路径（`shards.total > 1`），
+   * 只跑 Phase 5+6；Phase 1–4 在审计里记 skipped。单遍路径不受影响。
+   */
+  readonly phaseProfile: PhaseProfile;
+  /**
+   * Phase 5 末尾重新锚定 diff（缺省 `off`）：`full` 重贴完整 diff，
+   * `index` 只贴文件路径 + hunk 头。只影响 Phase 5（含 lite 分片路径）。
+   */
+  readonly reanchorDiff: ReanchorDiff;
 }
 
 /**
@@ -175,6 +199,46 @@ export interface SplitLimits {
   /** 每片附带的「其他文件变更摘要」字符上限 */
   readonly contextSummaryChars: number;
   /**
+   * 按文件数装箱：单片最多多少个**不同路径**的文件块；`null` = 关闭（缺省）。
+   * 只在显式配置时生效；同一路径的多个 diff 块不会被拆到不同片。
+   */
+  readonly maxFilesPerShard: number | null;
+  /**
+   * 文件数触发分片的最小文件数：只有 `fileCount >= minFilesToSplit` 且
+   * `fileCount > maxFilesPerShard` 时才因文件数分片。字符触发不受此值影响。
+   */
+  readonly minFilesToSplit: number;
+  /**
+   * 文件数触发分片的最小变更行数（新增+删除，不含 +++/---）：只有总变更行数
+   * `>= minChangedLines` 时才因文件数分片；0 = 关闭（缺省）。字符触发不受影响。
+   * 用于避免「文件多但 diff 很小」的 MR 被切碎而丢掉全局上下文。
+   */
+  readonly minChangedLines: number;
+  /**
+   * 按组深度路由（C-14 G 臂）：`off`（缺省）= 所有片用同一个 `phaseProfile`；
+   * `auto` = 每片按「本片变更行数 / 文件数」独立选择：高于
+   * `groupDepthThreshold` 的片走完整六阶段，其余走 lite（只 Phase 5+6）。
+   * 只在多片路径生效；单遍路径不受影响。
+   */
+  readonly groupDepthRouting: "off" | "auto";
+  /** 组深度阈值（变更行/文件）：严格大于该值时该片走 full；只在 auto 下使用。 */
+  readonly groupDepthThreshold: number;
+  /**
+   * 纯浅片的工具面（V4a）：`full`（缺省）= 不限制；`read-only` = 只保留
+   * `review.get_diff` / `review.get_file`，隐藏 search/symbol/reference 工具。
+   * 只对「片内所有文件深度 ≤ shallowToolDepth」的片生效；混装片不降级。
+   */
+  readonly shallowToolProfile: "full" | "read-only";
+  /** 纯浅片判定阈值（单文件变更行数上限）；只在 shallowToolProfile/预算启用时使用。 */
+  readonly shallowToolDepth: number;
+  /**
+   * 纯浅片每文件工具调用预算（V4b）：0 = 关闭；>0 时单片预算 =
+   * min(shallowToolMaxCalls, 本值 × 文件数)。只对纯浅片生效。
+   */
+  readonly shallowToolMaxPerFile: number;
+  /** 纯浅片工具调用总预算上限（配合 shallowToolMaxPerFile）。 */
+  readonly shallowToolMaxCalls: number;
+  /**
    * 同一 review 内同时执行的分片数（F-03）。默认 1 = 保持串行旧行为；
    * 仅在多片路径生效，单遍路径恒为 1。上限 8，避免把进程级并发放大成请求风暴。
    */
@@ -254,9 +318,35 @@ export type ThinkingMode = "on" | "off";
 /**
  * 提示词模式（C-12/C-13）：
  * - `default`：现有产品提示词，逐字节不变；
- * - `recall`：放宽 MR 的类型 / 来源禁令，召回优先；仅通过显式配置启用。
+ * - `recall`：放宽 MR 的类型 / 来源禁令，并明确允许风格/测试/文档类；
+ * - `recall-neutral`：同样放宽来源禁令，但不禁止也不主动提风格/测试/文档类，
+ *   避免提示词 priming；仅通过显式配置启用。
  */
-export type PromptMode = "default" | "recall";
+export type PromptMode =
+  | "default"
+  | "recall"
+  | "recall-neutral"
+  | "confirmed"
+  | "confirmed-gated";
+
+/**
+ * 检视目标（ADR-0132）：在「准确率优先 / 均衡 / 召回率优先」之间切换。
+ *
+ * 这是一个**预设层**，不是新的执行开关：preset 只改写一组与目标直接相关的
+ * 缺省值（提示词、轮次、补漏、证据接地、diffOnly、tips 过滤）。用户显式写在
+ * `limits` 里的同名键优先——所以生成模板默认把这些键注释掉，改模式即可生效；
+ * 需要单点微调时再取消注释写出自己的值。
+ */
+export type ReviewPriority = "precision" | "balanced" | "recall";
+
+export interface ReviewPrioritySettings {
+  /** PR / MR 检视目标（缺省 precision） */
+  readonly mr: ReviewPriority;
+  /** 全仓检视目标（缺省 recall） */
+  readonly repo: ReviewPriority;
+}
+
+export const REVIEW_PRIORITIES = ["precision", "balanced", "recall"] as const;
 
 /**
  * 按调用类别控制思维链（ADR-0131）。
@@ -335,9 +425,18 @@ export const DEFAULT_HISTORY_TIP_STATUSES: readonly string[] = ["PENDING"];
  * 语言缺陷清单注入（ADR-0118）：MR 与全仓扫描各自独立开关。开启后只在
  * Phase 5（候选生成）追加对应语言的规则块；缺省关闭，避免改变既有测量面。
  */
+export type LanguageRuleProfile = "defect" | "ocr";
+
 export interface LanguageRulesLimits {
   readonly mr: boolean;
   readonly repo: boolean;
+  /**
+   * 清单口径：
+   * - `defect`：ADR-0118 的缺陷导向中文子集（缺省，保持既有行为）；
+   * - `ocr`：OCR 全量语言清单的中文翻译，含拼写/命名/注释/测试覆盖等条目；
+   *   仅在 MR / repo 开关打开时生效。
+   */
+  readonly profile: LanguageRuleProfile;
 }
 
 /**
@@ -359,6 +458,7 @@ export interface GenericReviewLimits {
 }
 
 export interface Limits {
+  readonly reviewPriority: ReviewPrioritySettings;
   readonly promptMode: PromptMode;
   readonly loop: LoopLimits;
   readonly timeouts: TimeoutLimits;
@@ -382,9 +482,18 @@ export interface Limits {
 }
 
 export const DEFAULT_LIMITS: Limits = {
+  // 缺省目标：PR 准确率优先、全仓召回率优先。这里只放原始基线值；
+  // `parseLimits` / `parseRepoLimits` 会按 reviewPriority 解析出生效值
+  // （DEFAULT_MR_LIMITS / DEFAULT_REPO_LIMITS）。显式 balanced 可恢复旧行为。
+  reviewPriority: { mr: "precision", repo: "recall" },
   promptMode: "default",
-  loop: { maxRounds: 3, phase5Sweep: false, stageCompression: "off" },
-  timeouts: {
+  loop: {
+    maxRounds: 3,
+    phase5Sweep: false,
+    stageCompression: "off",
+    phaseProfile: "full",
+    reanchorDiff: "off",
+  },  timeouts: {
     skillPassMs: 1_200_000,
     skillBashMs: 120_000,
     ruleSkillExtractMs: 30_000,
@@ -422,7 +531,22 @@ export const DEFAULT_LIMITS: Limits = {
   },
   evidence: { mode: "warn", minMatchChars: 30 },
   boundary: { maxFiles: 10, maxDiffLines: 2_000, maxDiffChars: 1_000_000 },
-  split: { enabled: true, maxShardChars: 120_000, maxShards: 12, contextSummaryChars: 8_000, concurrency: 1 },
+  split: {
+    enabled: true,
+    maxShardChars: 120_000,
+    maxShards: 12,
+    contextSummaryChars: 8_000,
+    maxFilesPerShard: null,
+    minFilesToSplit: 6,
+    minChangedLines: 0,
+    groupDepthRouting: "off",
+    groupDepthThreshold: 20,
+    shallowToolProfile: "full",
+    shallowToolDepth: 20,
+    shallowToolMaxPerFile: 0,
+    shallowToolMaxCalls: 60,
+    concurrency: 1,
+  },
   archive: {
     maxArchiveBytes: 8 * 1024 * 1024,
     maxEntries: 2_000,
@@ -488,12 +612,55 @@ export const DEFAULT_LIMITS: Limits = {
     includeRegex: [],
     excludeRegex: [],
   },
-  languageRules: { mr: false, repo: false },
+  languageRules: { mr: false, repo: false, profile: "defect" },
 };
 
 
-const LIMITS_KEYS = ["promptMode", "loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
-const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
+const REVIEW_PRIORITY_PRESETS: Readonly<
+  Record<Exclude<ReviewPriority, "balanced">, Readonly<Record<string, unknown>>>
+> = {
+  precision: {
+    // 准确率优先：单轮、关补漏、证据不接地即 drop；
+    // 产品 tips 侧再压掉 P2/P3 与可维护/可读性/可测试性。
+    // 注意：不预设 diffOnly。纯 diff 在带 GT 的测评集上 P 更高，但干净 PR
+    // 上的 FP/PR 未测；它保持独立路由开关，先过 clean-PR 误报测试再转正。
+    promptMode: "default",
+    loop: { maxRounds: 1, phase5Sweep: false },
+    evidence: { mode: "drop" },
+    coverage: { repair: { enabled: false } },
+    confidence: { min: 0.5 },
+    severity: { min: "P2" },
+    genericReview: {
+      suppress: {
+        severities: ["P2", "P3"],
+        categories: ["可维护", "可读性", "可测试性"],
+      },
+    },
+  },
+  recall: {
+    // 召回率优先：放宽提示词、开补漏与 Phase 5 补扫、保留证据告警但不 drop；
+    // 产品 tips 侧不压 P2/P3，也不压可维护/可读性/可测试性。
+    promptMode: "recall",
+    loop: { maxRounds: 3, phase5Sweep: true },
+    evidence: { mode: "warn" },
+    coverage: { repair: { enabled: true, maxRequests: 12, maxChars: 32_000 } },
+    confidence: { min: 0 },
+    severity: { min: "P3" },
+    genericReview: { suppress: { severities: [], categories: [] } },
+  },
+};
+
+const LIMITS_KEYS = ["reviewPriority", "promptMode", "loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "split", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules"] as const;
+const REVIEW_PRIORITY_KEYS = ["mr", "repo"] as const;
+
+
+const LOOP_KEYS = [
+  "maxRounds",
+  "phase5Sweep",
+  "stageCompression",
+  "phaseProfile",
+  "reanchorDiff",
+] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
   "skillBashMs",
@@ -525,7 +692,22 @@ const GENERIC_REVIEW_SUPPRESS_KEYS = ["severities", "categories"] as const;
 const BOUNDARY_KEYS = ["maxFiles", "maxDiffLines", "maxDiffChars"] as const;
 const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 
-const SPLIT_KEYS = ["enabled", "maxShardChars", "maxShards", "contextSummaryChars", "concurrency"] as const;
+const SPLIT_KEYS = [
+  "enabled",
+  "maxShardChars",
+  "maxShards",
+  "contextSummaryChars",
+  "maxFilesPerShard",
+  "minFilesToSplit",
+  "minChangedLines",
+  "groupDepthRouting",
+  "groupDepthThreshold",
+  "shallowToolProfile",
+  "shallowToolDepth",
+  "shallowToolMaxPerFile",
+  "shallowToolMaxCalls",
+  "concurrency",
+] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
 const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun", "diffOnly"] as const;
 const MICRO_KEYS = [
@@ -568,12 +750,106 @@ const REPO_SCAN_KEYS = [
 ] as const;
 const HISTORY_TIPS_KEYS = ["statuses", "semanticVerdict"] as const;
 const HISTORY_TIPS_SEMANTIC_KEYS = ["enabled"] as const;
-const LANGUAGE_RULES_KEYS = ["mr", "repo"] as const;
+const LANGUAGE_RULES_KEYS = ["mr", "repo", "profile"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
+  const reviewPriority = parseReviewPriority(raw, warnings);
+  return parseLimitsObject(
+    mergeReviewPriorityPreset(raw, reviewPriority.mr),
+    reviewPriority,
+    warnings,
+  );
+}
+
+/** 全仓检视生效的 limits：与 PR 共用同一份文件，只把目标预设换成 repo。 */
+export function parseRepoLimits(raw: unknown, warnings: string[]): Limits {
+  const reviewPriority = parseReviewPriority(raw, warnings);
+  return parseLimitsObject(
+    mergeReviewPriorityPreset(raw, reviewPriority.repo),
+    reviewPriority,
+    warnings,
+  );
+}
+
+/** 目标预设解析：`{ mr, repo }`，非法值装载期 fail fast。 */
+export function parseReviewPriority(raw: unknown, warnings: string[]): ReviewPrioritySettings {
   if (raw === undefined) {
-    return DEFAULT_LIMITS;
+    return DEFAULT_LIMITS.reviewPriority;
+  }
+  const limits = asObject(raw, "limits", warnings);
+  const obj = optionalObject(limits.reviewPriority, "limits.reviewPriority", warnings);
+  assertKnownKeys(obj, REVIEW_PRIORITY_KEYS, "limits.reviewPriority", warnings);
+  return {
+    mr: reviewPriorityOr(obj.mr, "limits.reviewPriority.mr", DEFAULT_LIMITS.reviewPriority.mr),
+    repo: reviewPriorityOr(
+      obj.repo,
+      "limits.reviewPriority.repo",
+      DEFAULT_LIMITS.reviewPriority.repo,
+    ),
+  };
+}
+
+function reviewPriorityOr(
+  value: unknown,
+  path: string,
+  fallback: ReviewPriority,
+): ReviewPriority {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (value !== "precision" && value !== "balanced" && value !== "recall") {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: ${path} must be "precision", "balanced" or "recall"`,
+    );
+  }
+  return value;
+}
+
+/**
+ * 预设合并：preset 作底、用户配置逐叶覆盖。
+ *
+ * 语义是「显式键优先」：配置里写了的键（包括写成缺省值）都保留；没写的键由
+ * 模式预设补齐。模板因此把模式控制的键注释掉——改模式即可生效，取消注释
+ * 才表示单点覆盖。
+ */
+function mergeReviewPriorityPreset(raw: unknown, priority: ReviewPriority): unknown {
+  if (priority === "balanced") {
+    return raw;
+  }
+  const preset = REVIEW_PRIORITY_PRESETS[priority];
+  if (raw === undefined) {
+    return preset;
+  }
+  if (!isPlainObject(raw)) {
+    // 交给 parseLimitsObject 抛类型错误，不在这里吞掉。
+    return raw;
+  }
+  return deepMergeObjects(preset, raw);
+}
+
+function deepMergeObjects(
+  base: Readonly<Record<string, unknown>>,
+  override: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const current = out[key];
+    out[key] =
+      isPlainObject(current) && isPlainObject(value)
+        ? deepMergeObjects(current, value)
+        : value;
+  }
+  return out;
+}
+
+function parseLimitsObject(
+  raw: unknown,
+  reviewPriority: ReviewPrioritySettings,
+  warnings: string[],
+): Limits {
+  if (raw === undefined) {
+    return { ...DEFAULT_LIMITS, reviewPriority };
   }
   const limits = asObject(raw, "limits", warnings);
   assertKnownKeys(limits, LIMITS_KEYS, "limits", warnings);
@@ -582,9 +858,14 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   if (
     promptMode !== undefined &&
     promptMode !== "default" &&
-    promptMode !== "recall"
+    promptMode !== "recall" &&
+    promptMode !== "recall-neutral" &&
+    promptMode !== "confirmed" &&
+    promptMode !== "confirmed-gated"
   ) {
-    throw new Error('limits.promptMode must be "default" or "recall"');
+    throw new Error(
+      'limits.promptMode must be "default", "recall", "recall-neutral", "confirmed" or "confirmed-gated"',
+    );
   }
   const resolvedPromptMode: PromptMode = promptMode ?? DEFAULT_LIMITS.promptMode;
 
@@ -598,6 +879,19 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   ) {
     throw new Error('limits.loop.stageCompression must be "off" or "compact"');
   }
+  const phaseProfile = loopObj.phaseProfile;
+  if (phaseProfile !== undefined && phaseProfile !== "full" && phaseProfile !== "lite") {
+    throw new Error('limits.loop.phaseProfile must be "full" or "lite"');
+  }
+  const reanchorDiff = loopObj.reanchorDiff;
+  if (
+    reanchorDiff !== undefined &&
+    reanchorDiff !== "off" &&
+    reanchorDiff !== "full" &&
+    reanchorDiff !== "index"
+  ) {
+    throw new Error('limits.loop.reanchorDiff must be "off", "full" or "index"');
+  }
   const loop: LoopLimits = {
     maxRounds: intOr(loopObj.maxRounds, "limits.loop.maxRounds", 1, 20, DEFAULT_LIMITS.loop.maxRounds),
     phase5Sweep: boolOr(
@@ -606,6 +900,8 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       DEFAULT_LIMITS.loop.phase5Sweep,
     ),
     stageCompression: stageCompression ?? DEFAULT_LIMITS.loop.stageCompression,
+    phaseProfile: phaseProfile ?? DEFAULT_LIMITS.loop.phaseProfile,
+    reanchorDiff: reanchorDiff ?? DEFAULT_LIMITS.loop.reanchorDiff,
   };
 
   const timeoutsObj = optionalObject(limits.timeouts, "limits.timeouts", warnings);
@@ -812,6 +1108,22 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
 
   const splitObj = optionalObject(limits.split, "limits.split", warnings);
   assertKnownKeys(splitObj, SPLIT_KEYS, "limits.split", warnings);
+  const groupDepthRouting = splitObj.groupDepthRouting;
+  if (
+    groupDepthRouting !== undefined &&
+    groupDepthRouting !== "off" &&
+    groupDepthRouting !== "auto"
+  ) {
+    throw new Error('limits.split.groupDepthRouting must be "off" or "auto"');
+  }
+  const shallowToolProfile = splitObj.shallowToolProfile;
+  if (
+    shallowToolProfile !== undefined &&
+    shallowToolProfile !== "full" &&
+    shallowToolProfile !== "read-only"
+  ) {
+    throw new Error('limits.split.shallowToolProfile must be "full" or "read-only"');
+  }
   const split: SplitLimits = {
     enabled: boolOr(splitObj.enabled, "limits.split.enabled", DEFAULT_LIMITS.split.enabled),
     maxShardChars: intOr(
@@ -828,6 +1140,58 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       1_000,
       64_000,
       DEFAULT_LIMITS.split.contextSummaryChars,
+    ),
+    maxFilesPerShard:
+      splitObj.maxFilesPerShard === null
+        ? null
+        : (optionalInt(splitObj.maxFilesPerShard, "limits.split.maxFilesPerShard", {
+            min: 1,
+            max: 64,
+            nullable: true,
+          }) ?? DEFAULT_LIMITS.split.maxFilesPerShard),
+    minFilesToSplit: intOr(
+      splitObj.minFilesToSplit,
+      "limits.split.minFilesToSplit",
+      1,
+      64,
+      DEFAULT_LIMITS.split.minFilesToSplit,
+    ),
+    minChangedLines: intOr(
+      splitObj.minChangedLines,
+      "limits.split.minChangedLines",
+      0,
+      1_000_000,
+      DEFAULT_LIMITS.split.minChangedLines,
+    ),
+    groupDepthRouting: groupDepthRouting ?? DEFAULT_LIMITS.split.groupDepthRouting,
+    groupDepthThreshold: intOr(
+      splitObj.groupDepthThreshold,
+      "limits.split.groupDepthThreshold",
+      0,
+      1_000_000,
+      DEFAULT_LIMITS.split.groupDepthThreshold,
+    ),
+    shallowToolProfile: shallowToolProfile ?? DEFAULT_LIMITS.split.shallowToolProfile,
+    shallowToolDepth: intOr(
+      splitObj.shallowToolDepth,
+      "limits.split.shallowToolDepth",
+      0,
+      1_000_000,
+      DEFAULT_LIMITS.split.shallowToolDepth,
+    ),
+    shallowToolMaxPerFile: intOr(
+      splitObj.shallowToolMaxPerFile,
+      "limits.split.shallowToolMaxPerFile",
+      0,
+      1_000_000,
+      DEFAULT_LIMITS.split.shallowToolMaxPerFile,
+    ),
+    shallowToolMaxCalls: intOr(
+      splitObj.shallowToolMaxCalls,
+      "limits.split.shallowToolMaxCalls",
+      0,
+      1_000_000,
+      DEFAULT_LIMITS.split.shallowToolMaxCalls,
     ),
     concurrency: intOr(
       splitObj.concurrency,
@@ -1073,6 +1437,14 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     warnings,
   );
   assertKnownKeys(languageRulesObj, LANGUAGE_RULES_KEYS, "limits.languageRules", warnings);
+  const languageRuleProfile = languageRulesObj.profile;
+  if (
+    languageRuleProfile !== undefined &&
+    languageRuleProfile !== "defect" &&
+    languageRuleProfile !== "ocr"
+  ) {
+    throw new Error('limits.languageRules.profile must be "defect" or "ocr"');
+  }
   const languageRules: LanguageRulesLimits = {
     mr: boolOr(
       languageRulesObj.mr,
@@ -1084,9 +1456,10 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       "limits.languageRules.repo",
       DEFAULT_LIMITS.languageRules.repo,
     ),
+    profile: languageRuleProfile ?? DEFAULT_LIMITS.languageRules.profile,
   };
 
-  return { promptMode: resolvedPromptMode, loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
+  return { reviewPriority, promptMode: resolvedPromptMode, loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, split, archive, micro, retrieval, thinking, coverage, repoScan, languageRules };
 }
 
 /** 历史意见失效检查配置：statuses 枚举校验（INVALIDATED 恒非法）+ 裁决开关 */
@@ -1152,6 +1525,17 @@ function extrasMapOr(
   }
   return out;
 }
+
+/**
+ * 缺省生效值（`reviewPriority` 已应用）：
+ * - MR：precision = 单轮 / 证据 drop / 补漏关；
+ * - 全仓：recall = 放宽提示词 / 3 轮 / Phase 5 补扫 / 补漏开 / 更高工具预算。
+ *
+ * 直接用 `DEFAULT_LIMITS` 的调用方拿到的是**未应用预设的基线**；需要生效缺省
+ * 请用这两个常量，或走 `loadConfig`。
+ */
+export const DEFAULT_MR_LIMITS: Limits = parseLimits(undefined, []);
+export const DEFAULT_REPO_LIMITS: Limits = parseRepoLimits(undefined, []);
 
 /** 枚举字符串数组：去空白、去重、逐项校验；undefined = 用缺省值 */
 function enumListOr<T extends string>(

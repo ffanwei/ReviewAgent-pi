@@ -65,6 +65,17 @@ export const RECALL_VERIFIER_SYSTEM_PROMPT = VERIFIER_SYSTEM_PROMPT
     "- 候选把正常行为当成缺陷（但风格、文档、测试、既有问题不因类型本身被拒）；",
   );
 
+/** recall-neutral：去掉类型禁令，也不主动列举任何问题类型。 */
+export const RECALL_NEUTRAL_VERIFIER_SYSTEM_PROMPT = VERIFIER_SYSTEM_PROMPT
+  .replace(
+    "你只判断候选是否被给出的 hunk 证据支持；不评价风格，不因为候选的 confidence / severity 高就接受。",
+    "你只判断候选是否被给出的 hunk 证据支持；不因为候选的 confidence / severity 高就接受。",
+  )
+  .replace(
+    "- 候选把正常行为/风格偏好当成缺陷；",
+    "- 候选把正常行为当成缺陷；",
+  );
+
 /**
  * 验证器回执的强约束 schema。供应商支持时优先用它；不支持时 one-shot 层会
  * 自动降级到 `json_object`，再把解析失败交给 Structured 层有界重发。
@@ -106,7 +117,11 @@ export async function verifyRepairCandidates(input: {
   readonly promptMode?: PromptMode;
 }): Promise<RepairVerificationResult> {
   const systemPrompt =
-    input.promptMode === "recall" ? RECALL_VERIFIER_SYSTEM_PROMPT : VERIFIER_SYSTEM_PROMPT;
+    input.promptMode === "recall"
+      ? RECALL_VERIFIER_SYSTEM_PROMPT
+      : input.promptMode === "recall-neutral"
+        ? RECALL_NEUTRAL_VERIFIER_SYSTEM_PROMPT
+        : VERIFIER_SYSTEM_PROMPT;
   const groups = new Map<CoverageRepairUnit, PendingRepairCandidate[]>();
   for (const pending of input.candidates) {
     const group = groups.get(pending.unit) ?? [];

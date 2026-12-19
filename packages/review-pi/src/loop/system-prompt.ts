@@ -91,6 +91,43 @@ const DEFAULT_SCOPE_SENTENCE =
   "只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
 const RECALL_SCOPE_SENTENCE =
   "只报**本次 diff 新增/修改行能直接支撑**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；每条意见仍须有 diff 证据与具体失败场景。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+const NEUTRAL_SCOPE_SENTENCE =
+  "只报**本次 diff 新增/修改行能直接支撑**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+const DEFAULT_P3_SENTENCE = "- P3: 建议。风格、命名或文档类小问题。";
+const NEUTRAL_P3_SENTENCE = "- P3: 建议。影响很小、可选修复的改进建议。";
+const DEFAULT_RISK_LOW_SENTENCE = "- Low: 注释、重命名、格式化、机械性修改。";
+const NEUTRAL_RISK_LOW_SENTENCE = "- Low: 不改变行为的机械性修改。";
+
+/**
+ * 快速验证用严格提示（`promptMode=confirmed` / `confirmed-gated`）：
+ * 只附加“确认 + 可执行”纪律，不替换默认提示的任何既有字节。
+ */
+const CONFIRMATION_DISCIPLINE = `## 严格确认标准（本模式强制）
+只输出同时满足以下条件的候选；任何一条不满足就不要输出：
+1. 已确认：结论必须由本次 diff 或本轮已读取的代码直接支撑；不能依赖“可能”“也许”“未来会改”或未知的外部系统、配置、调用方行为。关键前提无法确认时，放弃该候选。
+2. 非猜测：不要用推测补全缺失信息；如果证据只能说明“存在风险”而不能说明“会失败”，放弃该候选。
+3. 真实影响：必须给出一个可触发的失败场景（什么输入/状态触发、产生什么错误结果）。
+4. 可执行：suggestion 必须给出明确、可照做的修改动作；只描述“需要检查/注意”而不给出改法的候选不要输出。
+5. 不报风格、命名、文档、测试缺失类建议；不报仓库里原本就存在、本次变更没有引入或加重的问题。
+宁可漏报，不要猜测。没有满足条件的候选时输出空数组。`;
+
+export const CONFIRMED_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+  "## 严重级定义",
+  `${CONFIRMATION_DISCIPLINE}\n\n## 严重级定义`,
+);
+
+const VERIFICATION_FIELD_SECTION = `## 候选核验字段（本模式强制）
+每条候选在十三个 Finding 字段之外，额外包含 verification 字段：
+{"verification":{"status":"confirmed","checked":["<已确认的具体事实/文件:行>"],"unknowns":[]}}
+- status 必须为 "confirmed"；无法确认的候选不要输出。
+- checked 至少一条，写明确认了哪个具体事实、文件或行。
+- unknowns 必须为空数组；只要还存在未知前提，就不要输出该候选。
+缺少该字段、status 不是 "confirmed"、checked 为空或 unknowns 非空的候选，会在 Phase 6 后被拦截，不进入最终结果。`;
+
+export const VERIFIED_SYSTEM_PROMPT = CONFIRMED_SYSTEM_PROMPT.replace(
+  "## 严重级定义",
+  `${VERIFICATION_FIELD_SECTION}\n\n## 严重级定义`,
+);
 
 /**
  * C-13 recall 模式：只替换 MR 系统提示中的范围句，其余字节与默认模式一致。
@@ -101,8 +138,31 @@ export const RECALL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
   RECALL_SCOPE_SENTENCE,
 );
 
+/**
+ * recall-neutral：放宽来源限制，但既不明令禁止、也不主动列举风格/测试/文档类；
+ * P3 定义同步去掉类型举例，避免提示词 priming。
+ */
+export const RECALL_NEUTRAL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+  DEFAULT_SCOPE_SENTENCE,
+  NEUTRAL_SCOPE_SENTENCE,
+)
+  .replace(DEFAULT_P3_SENTENCE, NEUTRAL_P3_SENTENCE)
+  .replace(DEFAULT_RISK_LOW_SENTENCE, NEUTRAL_RISK_LOW_SENTENCE);
+
 export function systemPromptFor(mode: PromptMode = "default"): string {
-  return mode === "recall" ? RECALL_SYSTEM_PROMPT : SYSTEM_PROMPT;
+  if (mode === "recall") {
+    return RECALL_SYSTEM_PROMPT;
+  }
+  if (mode === "recall-neutral") {
+    return RECALL_NEUTRAL_SYSTEM_PROMPT;
+  }
+  if (mode === "confirmed") {
+    return CONFIRMED_SYSTEM_PROMPT;
+  }
+  if (mode === "confirmed-gated") {
+    return VERIFIED_SYSTEM_PROMPT;
+  }
+  return SYSTEM_PROMPT;
 }
 
 // 全仓扫描（repo 模式）的系统提示。与 `SYSTEM_PROMPT` 共享 Finding schema，

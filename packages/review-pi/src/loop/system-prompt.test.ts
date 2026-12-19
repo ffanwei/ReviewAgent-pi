@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { PHASE_ORDER } from "../loop/phases.js";
-import { RECALL_SYSTEM_PROMPT, SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "./system-prompt.js";
+import { RECALL_NEUTRAL_SYSTEM_PROMPT, RECALL_SYSTEM_PROMPT, SCAN_SYSTEM_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "./system-prompt.js";
 
 // Zone A 系统提示：不再对 DSH 审计真源逐字节对照（ADR-0038）。
 //
@@ -64,4 +64,24 @@ test("C-13 promptMode：default 逐字节不变，recall 只替换范围句", ()
   expect(RECALL_SYSTEM_PROMPT).toContain("允许报告任何类型");
   expect(RECALL_SYSTEM_PROMPT).not.toContain("由本次变更引入或加重");
   expect(systemPromptFor("recall")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toBe(SYSTEM_PROMPT);
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toBe(RECALL_SYSTEM_PROMPT);
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toContain("允许报告任何类型");
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toContain("不要报测试缺失");
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toContain("风格");
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toContain("测试缺失");
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toContain("命名");
+  expect(RECALL_NEUTRAL_SYSTEM_PROMPT).not.toContain("格式");
+  expect(systemPromptFor("recall-neutral")).toBe(RECALL_NEUTRAL_SYSTEM_PROMPT);
+});
+
+test("confirmed 模式只附加严格确认纪律，default 字节不变", () => {
+  expect(SYSTEM_PROMPT).not.toContain("严格确认标准");
+  expect(systemPromptFor("confirmed")).toContain("严格确认标准");
+  expect(systemPromptFor("confirmed")).toContain("宁可漏报，不要猜测");
+  expect(systemPromptFor("confirmed")).not.toContain("verification 字段");
+  expect(systemPromptFor("confirmed-gated")).toContain("verification 字段");
+  expect(systemPromptFor("confirmed-gated")).toContain('status 必须为 "confirmed"');
+  expect(systemPromptFor("confirmed-gated")).not.toBe(systemPromptFor("confirmed"));
+  expect(systemPromptFor("confirmed-gated")).not.toBe(SYSTEM_PROMPT);
 });

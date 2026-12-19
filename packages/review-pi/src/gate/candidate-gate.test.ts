@@ -83,6 +83,48 @@ test("evidence 空或全空白被 NO_EVIDENCE 拦截（No Evidence, No Finding�
   }
 });
 
+test("confirmed-gated：缺少/未确认 verification 被拒，confirmed 才放行", () => {
+  const confirmed = {
+    ...VALID_CANDIDATE,
+    verification: { status: "confirmed", checked: ["src/Foo.java:42"], unknowns: [] },
+  };
+  const ok = applyCandidateGate({
+    candidates: [confirmed],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+    requireConfirmedVerification: true,
+  });
+  expect(ok.findings).toHaveLength(1);
+
+  for (const verification of [
+    undefined,
+    { status: "unverified", checked: ["src/Foo.java:42"], unknowns: [] },
+    { status: "confirmed", checked: [], unknowns: [] },
+    { status: "confirmed", checked: ["src/Foo.java:42"], unknowns: ["外部调用方未知"] },
+  ]) {
+    const out = applyCandidateGate({
+      candidates: [{ ...VALID_CANDIDATE, ...(verification ? { verification } : {}) }],
+      verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+      emittedIds: new Set(),
+      round: 1,
+      requireConfirmedVerification: true,
+    });
+    expect(out.findings).toHaveLength(0);
+    expect(out.rejections[0]?.stage).toBe("VERIFICATION_FAILED");
+    expect(out.rejections[0]?.reason).toContain("confirmed verification");
+  }
+
+  // 未开启该门时，额外字段不影响原有行为。
+  const legacy = applyCandidateGate({
+    candidates: [VALID_CANDIDATE],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+  });
+  expect(legacy.findings).toHaveLength(1);
+});
+
 test("无裁决或裁决不通过被 VERIFICATION_FAILED 拦截", () => {
   const missing = applyCandidateGate({
     candidates: [VALID_CANDIDATE],

@@ -46,6 +46,12 @@ export interface GateInput {
    * `fileText` 返回 null 表示不可核对（文件缺失 / side 非 head），fail-open。
    */
   readonly evidence?: EvidenceGateOptions;
+  /**
+   * 严格确认门（`promptMode=confirmed-gated`）：候选必须自带
+   * `verification.status="confirmed"` 且 `checked` 非空，否则拒绝。
+   * 缺省 false = 零行为变化。
+   */
+  readonly requireConfirmedVerification?: boolean;
 }
 
 export interface EvidenceGateOptions {
@@ -101,6 +107,7 @@ export function applyCandidateGate(input: GateInput): GateOutput {
       input.evidence !== undefined && grounding !== undefined
         ? { mode: input.evidence.mode, grounding }
         : undefined,
+      input.requireConfirmedVerification === true,
     );
     if (rejection !== undefined) {
       rejections.push(rejection);
@@ -173,6 +180,7 @@ function firstFailingStage(
   emittedRootKeys: ReadonlySet<string>,
   scope: DiffScope | undefined,
   evidence: { readonly mode: "warn" | "drop"; readonly grounding: EvidenceGroundingResult } | undefined,
+  requireConfirmedVerification: boolean,
 ): CandidateRejection | undefined {
   const schemaErrors = validateFinding(candidate);
   if (schemaErrors.length > 0) {
@@ -180,6 +188,13 @@ function firstFailingStage(
   }
   if (!hasEvidence(candidate)) {
     return { candidateId, stage: "NO_EVIDENCE", reason: "未引用证据（No Evidence, No Finding）" };
+  }
+  if (requireConfirmedVerification && !hasConfirmedVerification(candidate)) {
+    return {
+      candidateId,
+      stage: "VERIFICATION_FAILED",
+      reason: "候选缺少 confirmed verification 字段（status=confirmed、checked 非空、unknowns 为空）",
+    };
   }
   if (
     evidence !== undefined &&
@@ -250,6 +265,27 @@ function hasEvidence(candidate: unknown): boolean {
   return (
     Array.isArray(evidence) && evidence.some((entry) => typeof entry === "string" && entry.trim().length > 0)
   );
+}
+
+function hasConfirmedVerification(candidate: unknown): boolean {
+  if (typeof candidate !== "object" || candidate === null) {
+    return false;
+  }
+  const verification = (candidate as { verification?: unknown }).verification;
+  if (typeof verification !== "object" || verification === null || Array.isArray(verification)) {
+    return false;
+  }
+  const record = verification as Record<string, unknown>;
+  if (record.status !== "confirmed") {
+    return false;
+  }
+  if (
+    !Array.isArray(record.checked) ||
+    !record.checked.some((entry) => typeof entry === "string" && entry.trim().length > 0)
+  ) {
+    return false;
+  }
+  return record.unknowns === undefined || (Array.isArray(record.unknowns) && record.unknowns.length === 0);
 }
 
 function toFinding(candidate: unknown): Finding {

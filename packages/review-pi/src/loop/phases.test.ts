@@ -5,6 +5,7 @@ import {
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
   RECALL_PHASE_INSTRUCTIONS,
+  RECALL_NEUTRAL_PHASE_INSTRUCTIONS,
   SCAN_PHASE_INSTRUCTIONS,
   SCAN_PHASE_ORDER,
   buildPhaseInstruction,
@@ -130,5 +131,34 @@ test("C-13 promptMode：default 不变，recall 只改 Phase 5/6 的范围句", 
   // repo 模式不使用 MR recall 文案。
   expect(buildStageInstruction(4, false, "off", "repo", "recall")).toBe(
     SCAN_PHASE_INSTRUCTIONS[4],
+  );
+  expect(RECALL_NEUTRAL_PHASE_INSTRUCTIONS).toHaveLength(PHASE_INSTRUCTIONS.length);
+  expect(buildPhaseInstruction(4, false, "recall-neutral")).not.toContain("允许报告任何类型");
+  expect(buildPhaseInstruction(4, false, "recall-neutral")).not.toContain("测试缺失");
+  expect(buildPhaseInstruction(4, false, "recall-neutral")).not.toContain("仓库里本来存在");
+  expect(buildPhaseInstruction(5, false, "recall-neutral")).not.toContain(
+    "不是本次变更引入或加重",
+  );
+  expect(buildStageInstruction(4, false, "off", "diff", "recall-neutral")).toBe(
+    buildPhaseInstruction(4, false, "recall-neutral"),
+  );
+});
+
+test("confirmed promptMode：只改 Phase 5/6，default 其余阶段字节不变", () => {
+  for (let index = 0; index < PHASE_COUNT; index += 1) {
+    const confirmed = buildPhaseInstruction(index, false, "confirmed");
+    const original = PHASE_INSTRUCTIONS[index] ?? "";
+    if (index === 4 || index === 5) {
+      expect(confirmed).not.toBe(original);
+    } else {
+      expect(confirmed).toBe(original);
+    }
+  }
+  expect(buildPhaseInstruction(4, false, "confirmed")).toContain("严格确认标准");
+  expect(buildPhaseInstruction(5, false, "confirmed")).toContain("宁可漏报");
+  expect(buildPhaseInstruction(4, false, "confirmed-gated")).toContain("verification");
+  expect(buildPhaseInstruction(5, false, "confirmed-gated")).toContain("status 不是");
+  expect(buildPhaseInstruction(4, false, "confirmed-gated")).not.toBe(
+    buildPhaseInstruction(4, false, "confirmed"),
   );
 });

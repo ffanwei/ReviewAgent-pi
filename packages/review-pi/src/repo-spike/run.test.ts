@@ -4,8 +4,25 @@ import path from "node:path";
 import { afterAll, expect, test } from "vitest";
 
 import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
-import { runRepoSpike } from "./run.js";
+import { DEFAULT_LIMITS } from "../shared/config-limits.js";
+import { runRepoSpike, type RepoSpikeDeps } from "./run.js";
 import type { RepoSpikeOptions } from "./types.js";
+
+/**
+ * 本文件的用例测的是分组 / 合并 / 续跑 / 上报等机械行为，不是检视目标预设；
+ * 固定均衡口径，避免 recall 预设（补扫 / 补漏）改变请求数与提示词。
+ */
+const BALANCED_LIMITS = {
+  ...DEFAULT_LIMITS,
+  reviewPriority: { mr: "balanced" as const, repo: "balanced" as const },
+};
+
+function runBalanced(
+  options: RepoSpikeOptions,
+  deps: RepoSpikeDeps = {},
+): Promise<number> {
+  return runRepoSpike(options, { baseLimits: BALANCED_LIMITS, ...deps });
+}
 
 const dirs: string[] = [];
 
@@ -65,7 +82,7 @@ test("dry-run：枚举 + 分组 + 合成 diff，不触模型，写 plan", async 
   write(root, "src/a.ts", "export const a = 1;\n");
   write(root, "src/b.ts", "export const b = 2;\n");
 
-  const code = await runRepoSpike(
+  const code = await runBalanced(
     options(root, out, { dryRun: true }),
     { now: () => new Date("2026-11-24T00:00:00.000Z") },
   );
@@ -93,7 +110,7 @@ test("dry-run：大文件超过 maxGroupChars 但不超过 maxFileChars 时单�
   write(root, "src/a/small-two.ts", "b".repeat(1_000));
   write(root, "src/a/z-large.ts", "c".repeat(5_000));
 
-  const code = await runRepoSpike(
+  const code = await runBalanced(
     options(root, out, { dryRun: true, groupBy: "directory", maxGroupChars: 3_000 }),
     { now: () => new Date("2026-11-24T00:00:00.000Z") },
   );
@@ -122,7 +139,7 @@ test("repo 模式：模型消息是中性文件快照 + scan 提示，run.json s
     bodies.push(await request.clone().text());
     return script.fetch(input, init);
   };
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: captureFetch,
@@ -181,7 +198,7 @@ test("路径修复：候选 file 少数拼写错误 → 修正到真实送检文
       usage: ZERO,
     },
   ]);
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: script.fetch,
@@ -242,7 +259,7 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
     },
   ]);
   let reportedFindings: readonly { id: string }[] = [];
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: script.fetch,
@@ -280,7 +297,7 @@ test("真跑：每组一次 runReviewOutcome，findings 合并后写独立结果
   write(root, "src/b.ts", "export const b = 2;\n");
 
   const script = fakeFetch([...sixPhase(), ...sixPhase()]);
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: script.fetch,
@@ -332,7 +349,7 @@ test("resume：done 组不重新请求，job 完成", async () => {
     ...sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
     ...sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
   ]);
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: first.fetch,
@@ -350,7 +367,7 @@ test("resume：done 组不重新请求，job 完成", async () => {
   expect(job.spentTokens).toBeGreaterThan(0);
 
   const second = fakeFetch([]);
-  const resumeCode = await runRepoSpike(options(root, out, { resume: true }), {
+  const resumeCode = await runBalanced(options(root, out, { resume: true }), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: second.fetch,
@@ -369,7 +386,7 @@ test("预算：达到 maxTotalTokens 后停止派发，剩余组 not-reached；r
   const first = fakeFetch(
     sixPhaseWithUsage({ promptTokens: 10, completionTokens: 0, cacheReadTokens: 0 }),
   );
-  const code = await runRepoSpike(options(root, out, { groupConcurrency: 1, maxTotalTokens: 1 }), {
+  const code = await runBalanced(options(root, out, { groupConcurrency: 1, maxTotalTokens: 1 }), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: first.fetch,
@@ -392,7 +409,7 @@ test("预算：达到 maxTotalTokens 后停止派发，剩余组 not-reached；r
   expect(partial.coverage.files.some((file) => file.reason === "budget-exhausted")).toBe(true);
 
   const second = fakeFetch(sixPhase());
-  const resumeCode = await runRepoSpike(options(root, out, { resume: true, groupConcurrency: 1 }), {
+  const resumeCode = await runBalanced(options(root, out, { resume: true, groupConcurrency: 1 }), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: second.fetch,
@@ -414,7 +431,7 @@ test("resume：快照内容变化 → 拒绝续跑", async () => {
   write(root, "src/a.ts", "export const a = 1;\n");
 
   const first = fakeFetch(sixPhase());
-  await runRepoSpike(options(root, out), {
+  await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: first.fetch,
@@ -424,7 +441,7 @@ test("resume：快照内容变化 → 拒绝续跑", async () => {
   write(root, "src/a.ts", "export const a = 2;\n");
   const second = fakeFetch([]);
   await expect(
-    runRepoSpike(options(root, out, { resume: true }), {
+    runBalanced(options(root, out, { resume: true }), {
       apiKey: "test-key",
       baseUrl: "http://example.invalid",
       fetch: second.fetch,
@@ -447,7 +464,7 @@ test("临时错误：请求级重试在组内消化，不触发整组重跑", as
     }
     return script.fetch(input, init);
   };
-  const code = await runRepoSpike(options(root, out, { groupAttempts: 2 }), {
+  const code = await runBalanced(options(root, out, { groupAttempts: 2 }), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: flaky,
@@ -473,7 +490,7 @@ test("永久错误：不按 groupAttempts 重试", async () => {
       status: 401,
       headers: { "content-type": "application/json" },
     });
-  const code = await runRepoSpike(options(root, out, { groupAttempts: 3 }), {
+  const code = await runBalanced(options(root, out, { groupAttempts: 3 }), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: fetchImpl,
@@ -494,7 +511,7 @@ test("上报缝：每个 reviewed 组完成后回调一次，携带组文件与 
   write(root, "src/b.ts", "export const b = 2;\n");
 
   const calls: { index: number; key: string; files: readonly string[] }[] = [];
-  const code = await runRepoSpike(options(root, out, { groupBy: "files", maxFilesPerGroup: 1 }), {
+  const code = await runBalanced(options(root, out, { groupBy: "files", maxFilesPerGroup: 1 }), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: fakeFetch([...sixPhase(), ...sixPhase()]).fetch,
@@ -515,7 +532,7 @@ test("上报缝：回调抛错不影响检视结果与退出码", async () => {
   const out = tempDir("repo-spike-run-out-");
   write(root, "src/a.ts", "export const a = 1;\n");
 
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: fakeFetch(sixPhase()).fetch,
@@ -538,11 +555,11 @@ test("续跑：done 组不触发上报缝", async () => {
     fetch: fakeFetch(sixPhase()).fetch,
     now: () => new Date("2026-11-24T00:00:00.000Z"),
   } as const;
-  expect(await runRepoSpike(options(root, out), deps)).toBe(0);
+  expect(await runBalanced(options(root, out), deps)).toBe(0);
 
   let reportCalls = 0;
   expect(
-    await runRepoSpike(options(root, out, { resume: true }), {
+    await runBalanced(options(root, out, { resume: true }), {
       ...deps,
       onGroupReviewed: async () => {
         reportCalls += 1;
@@ -564,12 +581,12 @@ test("语言规则：repo 开关打开时只在 Phase 5 注入 <rules for>", asy
     bodies.push(await request.clone().text());
     return script.fetch(input, init);
   };
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: captureFetch,
     now: () => new Date("2026-11-24T00:00:00.000Z"),
-    languageRules: { mr: false, repo: true },
+    languageRules: { mr: false, repo: true, profile: "defect" },
   });
 
   expect(code).toBe(0);
@@ -592,7 +609,7 @@ test("语言规则：缺省关闭时 Phase 5 不注入规则", async () => {
     bodies.push(await request.clone().text());
     return script.fetch(input, init);
   };
-  const code = await runRepoSpike(options(root, out), {
+  const code = await runBalanced(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: captureFetch,
@@ -613,7 +630,7 @@ test("组墙钟预算耗尽：临时错误也不再整组重试", async () => {
   };
   const start = Date.parse("2026-11-24T00:00:00.000Z");
   let tick = 0;
-  const code = await runRepoSpike(
+  const code = await runBalanced(
     options(root, out, { groupAttempts: 3, groupTimeBudgetMs: 1 }),
     {
       apiKey: "test-key",

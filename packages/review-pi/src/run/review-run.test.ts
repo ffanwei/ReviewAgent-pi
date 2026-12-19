@@ -52,7 +52,8 @@ function sixPhaseRuntime(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
-      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off", maxRounds: 3 },
+      evidence: { ...DEFAULT_REVIEW_RUNTIME.limits.evidence, mode: "warn" },
     },
   };
 }
@@ -63,7 +64,8 @@ function runtimeWithoutScope(): ReviewRuntime {
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
       // 本文件按六阶段手写脚本；默认运行时已切 compact（ADR-0113），显式钉 off。
-      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off", maxRounds: 3 },
+      evidence: { ...DEFAULT_REVIEW_RUNTIME.limits.evidence, mode: "warn" },
       findingScope: { enabled: false, contextLines: 10 },
     },
   };
@@ -375,6 +377,7 @@ test("轮次上限：phase-6 恒 complete:false → 默认 3 轮后强制 comple
     fetch: script.fetch,
     runsRoot,
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -1102,6 +1105,7 @@ test("limits.findingScope：默认只保留 diff hunk ±10 行内的意见，关
     fetch: fakeFetch(corpus()).fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
   expect(filtered.record.baseline.findings.map((finding) => finding.id)).toEqual(["F001"]);
@@ -1305,7 +1309,7 @@ test("语言规则（ADR-0118）：MR 开关打开时只在 Phase 5 注入", asy
       ...base,
       limits: {
         ...base.limits,
-        languageRules: { mr: true, repo: false },
+        languageRules: { mr: true, repo: false, profile: "defect" },
       },
     },
     ruleSkillLoader: async () => [],
@@ -1316,4 +1320,37 @@ test("语言规则（ADR-0118）：MR 开关打开时只在 Phase 5 注入", asy
   expect(bodies[4]).toContain("<rules for=");
   expect(bodies[4]).toContain("ObjectArrayCodec.java");
   expect(bodies[4]).toContain("以下是与本次变更文件语言相关的缺陷检查清单。");
+});
+
+test("语言规则 profile=ocr：Phase 5 注入 OCR 全量清单", async () => {
+  const script = fakeFetch(sixPhaseNoToolCorpus());
+  const bodies: string[] = [];
+  const captureFetch: typeof script.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    bodies.push(await request.clone().text());
+    return script.fetch(input, init);
+  };
+  const base = sixPhaseRuntime();
+  await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: captureFetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime: {
+      ...base,
+      limits: {
+        ...base.limits,
+        languageRules: { mr: true, repo: false, profile: "ocr" },
+      },
+    },
+    ruleSkillLoader: async () => [],
+  });
+
+  expect(bodies).toHaveLength(6);
+  expect(bodies[4]).toContain("以下是与本次变更文件语言相关的完整检视清单。");
+  expect(bodies[4]).toContain("明显的笔误或拼写错误");
 });

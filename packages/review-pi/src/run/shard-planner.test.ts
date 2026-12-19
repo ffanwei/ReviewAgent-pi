@@ -51,6 +51,66 @@ describe("planShards：按文件块贪心装箱（绝不切 hunk）", () => {
     expect(plan.shards.map((shard) => shard.index)).toEqual([1, 2]);
   });
 
+  test("按文件数装箱：每片最多 N 个不同路径，拼回等于输入", () => {
+    const blocks = ["A", "B", "C", "D", "E"].map((name) => block(`src/${name}.java`));
+    const input = blocks.join("\n");
+    const plan = planShards(input, { ...LIMITS, maxFilesPerShard: 2 });
+    expect(plan.shards.map((shard) => shard.files)).toEqual([
+      ["src/A.java", "src/B.java"],
+      ["src/C.java", "src/D.java"],
+      ["src/E.java"],
+    ]);
+    expect(plan.shards.map((shard) => shard.diff).join("\n")).toBe(input);
+  });
+
+  test("文件数均衡：5 文件 / 每片 4 → 3+2（不是 4+1）", () => {
+    const blocks = ["A", "B", "C", "D", "E"].map((name) => block(`src/${name}.java`));
+    const input = blocks.join("\n");
+    const plan = planShards(input, { ...LIMITS, maxFilesPerShard: 4 });
+    expect(plan.shards.map((shard) => shard.files)).toEqual([
+      ["src/A.java", "src/B.java", "src/C.java"],
+      ["src/D.java", "src/E.java"],
+    ]);
+    expect(plan.shards.map((shard) => shard.diff).join("\n")).toBe(input);
+  });
+
+  test("文件数均衡：6 文件 / 每片 4 → 3+3", () => {
+    const blocks = ["A", "B", "C", "D", "E", "F"].map((name) => block(`src/${name}.java`));
+    const plan = planShards(blocks.join("\n"), { ...LIMITS, maxFilesPerShard: 4 });
+    expect(plan.shards.map((shard) => shard.files.length)).toEqual([3, 3]);
+  });
+
+  test("文件数均衡：10 文件 / 每片 4 → 4+3+3（不是 4+4+2）", () => {
+    const blocks = Array.from({ length: 10 }, (_, i) => block(`src/F${String(i)}.java`));
+    const plan = planShards(blocks.join("\n"), { ...LIMITS, maxFilesPerShard: 4 });
+    expect(plan.shards.map((shard) => shard.files.length)).toEqual([4, 3, 3]);
+  });
+
+  test("文件数均衡：9 文件 / 每片 4 → 3+3+3", () => {
+    const blocks = Array.from({ length: 9 }, (_, i) => block(`src/G${String(i)}.java`));
+    const plan = planShards(blocks.join("\n"), { ...LIMITS, maxFilesPerShard: 4 });
+    expect(plan.shards.map((shard) => shard.files.length)).toEqual([3, 3, 3]);
+  });
+
+  test("均衡装箱仍受字符上限约束：每片不超过预算（单块自身超预算除外）", () => {
+    const blocks = Array.from({ length: 6 }, (_, i) => block(`src/H${String(i)}.java`));
+    const budget = blocks[0]!.length + 1 + blocks[1]!.length;
+    const plan = planShards(blocks.join("\n"), { ...LIMITS, maxFilesPerShard: 4, maxShardChars: budget });
+    expect(plan.shards.map((shard) => shard.files.length)).toEqual([2, 2, 2]);
+    for (const shard of plan.shards) {
+      expect(shard.chars).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  test("同一路径的连续块不因文件数拆片", () => {
+    const input = [block("src/A.java"), block("src/A.java"), block("src/B.java")].join("\n");
+    const plan = planShards(input, { ...LIMITS, maxFilesPerShard: 1 });
+    expect(plan.shards.map((shard) => shard.files)).toEqual([
+      ["src/A.java", "src/A.java"],
+      ["src/B.java"],
+    ]);
+  });
+
   test("单片超预算：按整 hunk 截取（保留文件头 + 前缀完整 hunk），留痕可读", () => {
     const text = hunksBlock("src/Huge.java", 5, 200);
     const lines = text.split("\n");

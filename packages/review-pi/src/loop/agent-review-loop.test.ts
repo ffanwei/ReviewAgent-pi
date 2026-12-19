@@ -130,6 +130,7 @@ function scriptedLoop(
   phaseReplyRepair?: (input: { raw: string; phase: string }) => Promise<string | undefined>,
   phaseBrief?: (index: number) => string | undefined,
   usageScope?: UsageScope,
+  shard?: { readonly index: number; readonly total: number },
 ): ScriptedRun {
   const script = fakeFetch([...replies]);
   const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
@@ -142,7 +143,7 @@ function scriptedLoop(
       ...DEFAULT_REVIEW_RUNTIME,
       limits: {
         ...DEFAULT_REVIEW_RUNTIME.limits,
-        loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+        loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off", maxRounds: 3 },
       },
     };
   const singleAttempt: ReviewRuntime = {
@@ -163,6 +164,7 @@ function scriptedLoop(
       ...(phaseReplyRepair !== undefined ? { phaseReplyRepair } : {}),
       ...(phaseBrief !== undefined ? { phaseBrief } : {}),
       ...(usageScope !== undefined ? { usageScope } : {}),
+      ...(shard !== undefined ? { shard } : {}),
     });
   return { run, requestUrls: script.requests.map((request) => request.url) };
 }
@@ -171,7 +173,7 @@ function scriptedLoop(
 function runtimeWith(maxRounds: number): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
-    limits: { ...DEFAULT_REVIEW_RUNTIME.limits, loop: { maxRounds, phase5Sweep: false, stageCompression: "off" } },
+    limits: { ...DEFAULT_REVIEW_RUNTIME.limits, loop: { maxRounds, phase5Sweep: false, stageCompression: "off", phaseProfile: "full" } },
   };
 }
 
@@ -320,7 +322,7 @@ test("Phase 5 二次扫描：新增候选并入主候选，PhaseRecord 仍为六
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
-      loop: { maxRounds: 3, phase5Sweep: true, stageCompression: "off" },
+      loop: { maxRounds: 3, phase5Sweep: true, stageCompression: "off", phaseProfile: "full" },
     },
   };
   const replies = [
@@ -937,7 +939,19 @@ function compactRuntime(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
-      loop: { maxRounds: 1, phase5Sweep: false, stageCompression: "compact" },
+      loop: { maxRounds: 1, phase5Sweep: false, stageCompression: "compact", phaseProfile: "full" },
+    },
+  };
+}
+
+/** lite 分片运行时：阶段计划 lite，轮次 1。 */
+function liteRuntime(): ReviewRuntime {
+  const base = sixPhaseRuntime();
+  return {
+    ...base,
+    limits: {
+      ...base.limits,
+      loop: { ...base.limits.loop, phaseProfile: "lite", maxRounds: 1 },
     },
   };
 }
@@ -999,6 +1013,43 @@ test("阶段压缩：Phase 3 回复缺 neededContext 时不跳过 Phase 4（fail
 
   expect(outcome.audit.requests).toHaveLength(5);
   expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 0, 1, 1, 1, 1]);
+});
+
+test("lite：多片只跑 Phase 5/6，前四阶段记 skipped（单轮 2 请求）", async () => {
+  const replies = [textReply(phaseText(4), 0), textReply(phaseText(5), 1)];
+  const { run } = scriptedLoop(
+    replies,
+    INITIAL,
+    liteRuntime(),
+    undefined,
+    undefined,
+    undefined,
+    { index: 1, total: 2 },
+  );
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.audit.requests).toHaveLength(2);
+  expect(outcome.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(outcome.audit.phaseLog.map((entry) => entry.phase)).toEqual([
+    "Change Understanding",
+    "Risk Classification",
+    "Context Decision",
+    "Context Retrieval",
+    "Deep Reasoning",
+    "Evidence Verification",
+  ]);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([0, 0, 0, 0, 1, 1]);
+  expect(outcome.audit.phaseLog.slice(0, 4).every((entry) => entry.note?.includes("lite"))).toBe(true);
+});
+
+test("lite：单遍（无 shard）仍走六阶段", async () => {
+  const { run } = scriptedLoop(singleRoundScript(), INITIAL, liteRuntime());
+  const outcome = await run();
+
+  expect(outcome.audit.requests).toHaveLength(7);
+  expect(outcome.audit.phaseLog.map((entry) => entry.requestCount)).toEqual([1, 2, 1, 1, 1, 1]);
+  expect(outcome.audit.phaseLog.slice(0, 4).every((entry) => entry.note === undefined)).toBe(true);
 });
 
 test("检索预算：同文件读取超限后返回跳过文本，计数进审计", async () => {

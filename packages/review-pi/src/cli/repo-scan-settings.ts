@@ -15,7 +15,8 @@ export function resolveRepoScanSettings(
   args: RepoSpikeCliArgs,
   config: ResolvedConfig | undefined,
 ): RepoScanLimits {
-  const base = config?.limits.repoScan ?? DEFAULT_LIMITS.repoScan;
+  const base =
+    config?.repoLimits?.repoScan ?? config?.limits.repoScan ?? DEFAULT_LIMITS.repoScan;
   return {
     groupBy: args.groupBy ?? base.groupBy,
     maxFilesPerGroup: args.maxFilesPerGroup ?? base.maxFilesPerGroup,

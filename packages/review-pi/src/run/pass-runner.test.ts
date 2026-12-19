@@ -96,8 +96,7 @@ test("单遍：目录落在 run 根、无片标签、run 级审计值进入本�
   expect(built.files).toEqual(["a.ts"]);
 });
 
-test("repoSnapshotSide 原样传给单遍与分片输入（ADR-0109）", () => {
-  const side = {
+test("repoSnapshotSide 原样传给单遍与分片输入（ADR-0109）", () => {  const side = {
     side: "base" as const,
     headVotes: 0,
     baseVotes: 1,
@@ -111,6 +110,63 @@ test("repoSnapshotSide 原样传给单遍与分片输入（ADR-0109）", () => {
 
   expect(single.input.repoSnapshotSide).toBe(side);
   expect(sharded.input.repoSnapshotSide).toBe(side);
+});
+
+test("V4a：纯浅片只读工具面；混装片不降级", () => {
+  const runtime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        shallowToolProfile: "read-only" as const,
+      },
+    },
+  };
+  const ctx = context({ runtime });
+  const shallow = buildPass(
+    ctx,
+    { kind: "shard", shard: { ...SHARD, files: ["b.ts"] }, total: 3 },
+    ctx.startedAt,
+  );
+  expect(shallow.input.runtime.toolProfile).toBe("read-only");
+
+  const deepDiff = [
+    "diff --git a/c.ts b/c.ts",
+    "--- a/c.ts",
+    "+++ b/c.ts",
+    "@@ -1,1 +1,40 @@",
+    ...Array.from({ length: 40 }, (_, index) => `+const v${String(index)} = 1;`),
+    "",
+  ].join("\n");
+  const mixed = buildPass(
+    ctx,
+    {
+      kind: "shard",
+      shard: { ...SHARD, diff: `${SHARD_DIFF}\n${deepDiff}`, files: ["b.ts", "c.ts"] },
+      total: 3,
+    },
+    ctx.startedAt,
+  );
+  expect(mixed.input.runtime.toolProfile).toBeUndefined();
+});
+
+test("V4b：纯浅片每文件工具预算 8 次，混装片不收紧", () => {
+  const runtime = {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      split: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.split,
+        shallowToolMaxPerFile: 8,
+        shallowToolMaxCalls: 60,
+      },
+    },
+  };
+  const ctx = context({ runtime });
+  const built = buildPass(ctx, { kind: "shard", shard: SHARD, total: 3 }, ctx.startedAt);
+  expect(built.input.runtime.maxToolCalls).toBe(8);
+  expect(built.input.runtime.maxToolAttempts).toBe(18);
 });
 
 test("分片：目录在 shards/attempt-…/sNN、带片标签、run 级审计值缺席", () => {

@@ -61,6 +61,8 @@ const DEFAULT_PHASE5_SCOPE =
   "只报本次 diff 新增/修改行直接支撑、由本次变更引入或加重、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
 const RECALL_PHASE5_SCOPE =
   "只报本次 diff 新增/修改行直接支撑、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；search_code 的命中只能作为上下文，不能单独发起候选。";
+const NEUTRAL_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。";
 const DEFAULT_PHASE6_VERDICT =
   "若候选不是本次变更引入或加重、位置不在本遍 diff 的变更 hunk 内、或只有 search_code 上下文而没有 diff 证据，判 pass=false。";
 const RECALL_PHASE6_VERDICT =
@@ -81,6 +83,44 @@ export const RECALL_PHASE_INSTRUCTIONS: readonly string[] = PHASE_INSTRUCTIONS.m
     return instruction;
   },
 );
+
+/**
+ * recall-neutral：放宽来源限制，但 Phase 5 不列举任何问题类型；Phase 6 与
+ * recall 一样去掉「引入/加重」判定。
+ */
+export const RECALL_NEUTRAL_PHASE_INSTRUCTIONS: readonly string[] = PHASE_INSTRUCTIONS.map(
+  (instruction, index) => {
+    if (index === 4) {
+      return instruction.replace(DEFAULT_PHASE5_SCOPE, NEUTRAL_PHASE5_SCOPE);
+    }
+    if (index === 5) {
+      return instruction.replace(DEFAULT_PHASE6_VERDICT, RECALL_PHASE6_VERDICT);
+    }
+    return instruction;
+  },
+);
+
+/** A 臂：只改提示词，要求候选已确认且可执行。 */
+const CONFIRMED_PHASE5_NOTE = `严格确认标准（本次强制）：
+- 只输出已确认的缺陷：结论必须由本遍 diff 或本轮已读取的代码直接支撑；不能依赖“可能”“也许”、未知的外部系统/配置/调用方行为。关键前提无法确认时，放弃该候选。
+- 必须给出可触发的失败场景：什么输入或状态触发、产生什么错误结果；不能只写“存在风险”。
+- suggestion 必须给出明确、可照做的修改动作；只写“需要检查/注意”的候选不要输出。
+- 不报风格、命名、文档、测试缺失类建议；不报仓库原本存在、本次变更没有引入或加重的问题。
+- 宁可漏报，不要猜测；没有满足条件的候选时输出 {"candidates":[]}。`;
+
+/** B 臂：在 A 的严格标准上，要求候选自带可检查的 verification 字段。 */
+const VERIFIED_PHASE5_NOTE = `${CONFIRMED_PHASE5_NOTE}
+- 每条候选在十三个 Finding 字段之外，额外包含 verification：
+  {"verification":{"status":"confirmed","checked":["<已确认的具体事实/文件:行>"],"unknowns":[]}}
+  status 必须为 "confirmed"；checked 至少一条；unknowns 必须为空数组。缺少、status 非 confirmed、checked 为空或 unknowns 非空的候选会被 Phase 6 后的门禁拦截，不进入最终结果。`;
+
+const CONFIRMED_PHASE6_NOTE = `严格核验（本次强制）：
+若候选无法由本遍 diff 或本轮已读取的代码直接确认、没有具体可触发的失败场景、或 suggestion 没有可执行改法，判 pass=false。
+宁可漏报，不要放过猜测性候选。`;
+
+const VERIFIED_PHASE6_NOTE = `严格核验（本次强制）：
+除证据与 diff 范围外，逐条检查候选的 verification 字段：缺失、status 不是 "confirmed"、checked 为空、或 unknowns 非空，一律判 pass=false。
+宁可漏报，不要放过未确认候选。`;
 
 /**
  * 全仓扫描（repo 模式）的六阶段指令。
@@ -208,15 +248,29 @@ export function buildPhaseInstruction(
   skipTestFiles: boolean,
   promptMode: PromptMode = "default",
 ): string {
-  const source = promptMode === "recall" ? RECALL_PHASE_INSTRUCTIONS : PHASE_INSTRUCTIONS;
+  const source =
+    promptMode === "recall"
+      ? RECALL_PHASE_INSTRUCTIONS
+      : promptMode === "recall-neutral"
+        ? RECALL_NEUTRAL_PHASE_INSTRUCTIONS
+        : PHASE_INSTRUCTIONS;
   const instruction = source[index];
   if (instruction === undefined) {
     throw new Error(`missing phase instruction at index ${index}`);
   }
-  if (index !== CANDIDATES_PHASE_INDEX) {
-    return instruction;
+  let built =
+    index === CANDIDATES_PHASE_INDEX
+      ? `${instruction}\n\n${buildTestFilePhaseNote(skipTestFiles)}`
+      : instruction;
+  if (promptMode === "confirmed" || promptMode === "confirmed-gated") {
+    if (index === CANDIDATES_PHASE_INDEX) {
+      built += `\n\n${promptMode === "confirmed-gated" ? VERIFIED_PHASE5_NOTE : CONFIRMED_PHASE5_NOTE}`;
+    }
+    if (index === PHASE_COUNT - 1) {
+      built += `\n\n${promptMode === "confirmed-gated" ? VERIFIED_PHASE6_NOTE : CONFIRMED_PHASE6_NOTE}`;
+    }
   }
-  return `${instruction}\n\n${buildTestFilePhaseNote(skipTestFiles)}`;
+  return built;
 }
 
 /** 六阶段名（固定顺序；PhaseRecord.phase 与指令前缀一一对应，保持英文契约值） */

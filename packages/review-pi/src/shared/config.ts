@@ -22,11 +22,17 @@ import {
   optionalString,
   parseGlobList,
 } from "./config-schema.js";
-import { DEFAULT_LIMITS, parseLimits, type Limits } from "./config-limits.js";
+import {
+  DEFAULT_MR_LIMITS,
+  DEFAULT_REPO_LIMITS,
+  parseLimits,
+  parseRepoLimits,
+  type Limits,
+} from "./config-limits.js";
 import { DEFAULT_EXCLUDE_GLOBS } from "./scan-defaults.js";
 
 export { ConfigError, CONFIG_FILE_NAME, modelIdForGateway } from "./config-schema.js";
-export { DEFAULT_LIMITS } from "./config-limits.js";
+export { DEFAULT_LIMITS, DEFAULT_MR_LIMITS, DEFAULT_REPO_LIMITS } from "./config-limits.js";
 export type {
   ArchiveLimits,
   BoundaryLimits,
@@ -171,6 +177,12 @@ export interface ResolvedConfig {
   readonly model: ModelSettings;
   readonly codeintel: CodeIntelSettings;
   readonly limits: Limits;
+  /**
+   * 全仓检视生效的 limits（reviewPriority.repo 已应用）。缺省回退 limits。
+   * PR 与全仓共用同一份文件，但目标不同：同一组键可以按 surface 解析出不同
+   * 生效值（如 PR precision 只跑一轮、仓 recall 开补漏）。
+   */
+  readonly repoLimits?: Limits;
   /** MCP 上报（ADR-0037）：未配置 = null */
   readonly mcp: McpSettings | null;
   /** 生效配置文件绝对路径（缺省 home 路径或 --config 解析结果） */
@@ -181,6 +193,11 @@ export interface ResolvedConfig {
   readonly overridden: readonly string[];
   /** `sha256(canonicalJson(values)).slice(0, 12)`；values 为全量非秘密生效值 */
   readonly digest: string;
+}
+
+/** 全仓检视生效的 limits；旧调用方构造的 ResolvedConfig 没有 repoLimits 时回退 limits。 */
+export function repoLimitsOf(config: ResolvedConfig): Limits {
+  return config.repoLimits ?? config.limits;
 }
 
 /** 审计快照（只进审计文件；stdout 键集不变） */
@@ -445,6 +462,7 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
   }
 
   const limits = parseLimits(root.limits, warnings);
+  const repoLimits = parseRepoLimits(root.limits, []);
   const mcp = parseMcp(root.mcp, warnings);
   const codeintel = parseCodeIntel(root.codeintel, warnings);
 
@@ -454,6 +472,7 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
     model: { default: modelDefault.trim(), presentation: modelPresentation?.trim() ?? null },
     codeintel,
     limits,
+    repoLimits,
     mcp,
     path,
     exists,
@@ -486,7 +505,8 @@ function buildDefaults({
     reviewer: { apiKey: null, baseUrl: OFFICIAL_REVIEWER_BASE_URL, maxOutputTokens: null, contextWindow: null, stripModelPrefix: false, modelFallback: "off" },
     model: { default: DEFAULT_MODEL_ID, presentation: null },
     codeintel: DEFAULT_CODEINTEL,
-    limits: DEFAULT_LIMITS,
+    limits: DEFAULT_MR_LIMITS,
+    repoLimits: DEFAULT_REPO_LIMITS,
     mcp: null,
     path,
     exists: false,
@@ -875,18 +895,31 @@ ${excludeGlobLines}
   // 资源与行为护栏：轮次、超时、重试、并发、过滤阈值、MR 边界、分片、解压与截断。
   // 全部可调；取值超出允许范围会在装载期 fail fast。
   "limits": {
+    // 检视目标（ADR-0132）：precision = 准确率优先；balanced = 均衡；recall = 召回率优先。
+    // 缺省：PR / MR = precision，全仓 = recall。显式写 balanced 可恢复旧行为。
+    // 预设只改写下面标了「由 reviewPriority 接管」的键；显式写出的键优先——
+    // 需要单点覆盖时取消注释并写出自己的值。
+    "reviewPriority": { "mr": "precision", "repo": "recall" },
     // 提示词模式（C-13）：default = 现有产品提示词，逐字节不变；
-    // recall = 放宽 MR 的「引入/加重」与类型禁令，召回优先（precision 会下降）。
-    "promptMode": "default",
+    // recall = 放宽 MR 的「引入/加重」与类型禁令，并明确允许风格/测试/文档类；
+    // recall-neutral = 同样放宽来源，但不禁止也不主动提这些类型，避免 priming。
+    // 由 reviewPriority 接管：precision 用 default，recall 用 recall。
+    // "promptMode": "default",
     // 检视轮次（ADR-0046）：一轮 = 六阶段完整一遍（约 6 次模型请求）。
     // 最后一轮强制 complete：模型说「还要再审」也不再开新轮，本轮产出即最终结果；
     // 轮次上限是成本线，不是失败（不产生截断）。范围 1–20。
     // stageCompression：off（默认）= 六阶段各发一次请求；compact = 合并 Phase 1+2、Phase 1 不调工具、
     // Phase 3 无额外上下文需求时跳过 Phase 4（审计仍保留六阶段记录）。
+    // phaseProfile：full（默认）= 六阶段完整执行；lite = 仅在分片路径上只跑 Phase 5+6
+    // （Phase 1–4 记 requestCount=0 的 skipped 记录；单遍路径不受影响）。
     "loop": {
-      "maxRounds": 3,                    // 轮次上限（1–20）。
-      "phase5Sweep": false,              // Phase 5 补扫请求（F-06 实验开关，缺省关；开启会改变请求字节，需重录 replay）。
-      "stageCompression": "off"          // off = 六阶段各发一次；compact = 按上面规则合并 / 跳过阶段。
+      // maxRounds / phase5Sweep 由 reviewPriority 接管：precision = 1 / false，
+      // recall = 3 / true；显式写出即覆盖。
+      // "maxRounds": 3,                 // 轮次上限（1–20）。
+      // "phase5Sweep": false,           // Phase 5 补扫请求（F-06 实验开关）。
+      "stageCompression": "off",         // off = 六阶段各发一次；compact = 按上面规则合并 / 跳过阶段。
+      "phaseProfile": "full",            // full = 六阶段；lite = 分片路径只跑 Phase 5+6。
+      "reanchorDiff": "off"              // Phase 5 重贴 diff：off / full（完整 diff）/ index（文件+hunk 头）。
     },
     // 各阶段超时（毫秒）。
     "timeouts": {
@@ -922,11 +955,10 @@ ${excludeGlobLines}
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
     // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 0–1，缺省 0.3（保留 Medium / Low 长尾，ADR-0114 / ADR-0116）；0 = 不过滤。
-    "confidence": { "min": 0.3 },
-    // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
-    // （reviews_tips_zh.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
-    // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
-    "severity": { "min": "P3" },
+    // 由 reviewPriority 接管：precision min=0.5，recall min=0，balanced 0.3。
+    // "confidence": { "min": 0.3 },
+    // 由 reviewPriority 接管：precision min=P2，其余 P3。
+    // "severity": { "min": "P3" },
     // 测试文件是否跳过检视（缺省 false = 不跳过，ADR-0092）：
     // false = 测试文件与生产代码同等检视；
     // true  = 检视输入阶段按文件块整块剔除测试文件（不进 diff、不产 findings、
@@ -995,29 +1027,28 @@ ${excludeGlobLines}
       "excludeRegex": []
     },
     // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
-    // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
-    // 缺省关闭，避免改变既有测量面；开启后 MR 的 Phase 5 请求字节会变化，
-    // 需要重录 replay 并重跑基线。
-    "languageRules": { "mr": false, "repo": false },
+    // profile = defect（缺省）：只保留空值/边界/错误/并发/资源/性能/安全等缺陷导向条目；
+    //          ocr：OCR 全量语言清单的中文翻译，含拼写/命名/注释/测试覆盖等条目。
+    // MR 与全仓扫描独立开关；缺省关闭，避免改变既有测量面。
+    "languageRules": { "mr": false, "repo": false, "profile": "defect" },
     // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
     // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
     // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；
     // 关闭 = 同文件远处、甚至未改动文件里的意见也保留。
     // contextLines 取值 0–2000；0 = 只保留 hunk 内。
     "findingScope": { "enabled": true, "contextLines": 10 },
-    // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
-    // 候选豁免。缺省在中文 tips / MCP 上报中隐藏 P2/P3 且 category 属于
-    // 可维护/可读性/可测试性的意见；reviews_all / stdout 仍保留全量。
-    // severities 空数组 = 不过滤；categories 空数组 = 不按类别限制。
-    "genericReview": {
-      "suppress": {
-        "severities": ["P2", "P3"],      // 要抑制的严重级；空数组 = 不按严重级过滤。
-        "categories": ["可维护", "可读性", "可测试性"]  // 要抑制的类别；空数组 = 不按类别限制。
-      }
-    },
+    // 由 reviewPriority 接管：precision 压 P2/P3 + 可维护/可读性/可测试性；
+    // recall 不压；balanced 用缺省。需要单点覆盖时取消注释。
+    // "genericReview": {
+    //   "suppress": {
+    //     "severities": ["P2", "P3"],
+    //     "categories": ["可维护", "可读性", "可测试性"]
+    //   }
+    // },
     // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。
     // minMatchChars 是长代码片段的窗口匹配长度；整段逐字命中不受此限。
-    "evidence": { "mode": "warn", "minMatchChars": 30 },
+    // mode 由 reviewPriority 接管：precision = drop，其余 warn。
+    "evidence": { "minMatchChars": 30 },
     // MR 边界护栏：超界只告警（domainWarning）不拒检；null = 该维不设界。
     // maxDiffChars 是输入体积门：过滤后超限直接报错（不发模型请求），null = 关闭门禁。
     "boundary": {
@@ -1037,6 +1068,15 @@ ${excludeGlobLines}
       "maxShardChars": 120000,           // 单片字符目标（约 1900–3500 变更行；峰值上下文约 8 万 tokens）。
       "maxShards": 12,                   // 片数上限（成本护栏）；1000000/120000 最坏 9 片，12 片留余量。
       "contextSummaryChars": 8000,       // 每片附带的「其他文件变更摘要」字符上限（不是证据源）。
+      "maxFilesPerShard": null,          // 按文件数装箱：单片最多多少个不同路径；null = 关闭（缺省）。
+      "minFilesToSplit": 6,              // 文件数触发分片的最小文件数；字符触发不受此值影响。
+      "minChangedLines": 0,              // 文件数触发分片的最小变更行数（新增+删除）；0 = 只看文件数。
+      "groupDepthRouting": "off",        // off = 所有片同一阶段集；auto = 按片内行/文件深度逐片选 full 或 lite。
+      "groupDepthThreshold": 20,         // auto 的深度阈值（变更行/文件）：严格大于该值的片走完整六阶段。
+      "shallowToolProfile": "full",      // full = 全工具；read-only = 纯浅片只留 get_diff/get_file（V4a）。
+      "shallowToolDepth": 20,            // 纯浅片判定：片内每个文件的变更行数都 ≤ 该值。
+      "shallowToolMaxPerFile": 0,        // 纯浅片每文件工具预算；0 = 关闭（V4b 设 8）。
+      "shallowToolMaxCalls": 60,         // 纯浅片工具总预算上限（配合每文件预算）。
       "concurrency": 1                   // 同一次 review 内并行片数（1 = 串行旧行为；1–8）。
     },
     // 规则包 zip 解压前的审计上限。
@@ -1061,7 +1101,10 @@ ${excludeGlobLines}
       "maxReadsPerFile": 0,              // 同一文件一次检视内最多 get_file 次数（0 = 不限）。
       "maxConsecutiveEmptySearches": 0,  // 连续空 search_code 达到上限后停止搜索（0 = 不限）。
       "maxReadCharsPerRun": 0,           // 一次检视 get_file 结果字符总量上限（0 = 不限）。
-      "diffOnly": false                  // true = 不向模型暴露任何工具，只看 prompt 里的 diff（消融用）。
+      // diffOnly 是独立路由开关，不由 reviewPriority 预设：true 时不暴露任何工具。
+      // 纯 diff 在带 GT 的测评集上 P 更高，但干净 PR 的 FP/PR 未测；先过 clean-PR
+      // 误报测试再作为 2–10 文件的默认。
+      // "diffOnly": false
     },
     // 思维链控制（ADR-0131）：按调用类别开关。categories 为 off 的类别，
     // 命中 off 映射（模型 id 前缀：/ 分段、最长匹配）时把字段直接并入请求体；
@@ -1087,9 +1130,9 @@ ${excludeGlobLines}
     // 因上限未发出的缺口保持 not-reached(cause=budget)。
     "coverage": {
       "repair": {
-        "enabled": false,                // 是否启用补漏（缺省 false = 与 F-01a 行为完全一致）。
-        "maxRequests": 8,                // 每个 pass 最多发多少个补漏请求。
-        "maxChars": 24000,               // 单请求附带的 hunk 字符上限。
+        // enabled / maxRequests / maxChars 由 reviewPriority 接管：
+        // precision = false / 8 / 24000，recall = true / 12 / 32000。
+        // 显式写出即覆盖。
         "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
       }
     }

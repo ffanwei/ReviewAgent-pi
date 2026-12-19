@@ -23,6 +23,7 @@ import {
 } from "../repo-spike/history-invalidation.js";
 import type { RepoReviewedBatch } from "../repo-spike/types.js";
 import type { ResolvedConfig } from "../shared/config.js";
+import { repoLimitsOf } from "../shared/config.js";
 import { modelIdForGateway } from "../shared/config-schema.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import { resolveTasksRoot, taskDirPath } from "../shared/tasks-dir.js";
@@ -126,6 +127,7 @@ export async function runRepoSpikeCommand(
     throw new Error("repo-review: missing user config (run `review-pi config init` or pass --config)");
   }
   const endpoint = resolveReviewerEndpoint(config);
+  const repoLimits = repoLimitsOf(config);
   const rawModel = config.model.default.trim();
   const modelId =
     rawModel.length > 0
@@ -236,8 +238,9 @@ export async function runRepoSpikeCommand(
       ...(modelId !== undefined ? { modelId } : {}),
       fetch: globalThis.fetch,
       now: () => new Date(),
-      languageRules: config.limits.languageRules,
-      genericReview: config.limits.genericReview,
+      languageRules: repoLimits.languageRules,
+      genericReview: repoLimits.genericReview,
+      baseLimits: repoLimits,
       ...(onGroupReviewed !== undefined ? { onGroupReviewed } : {}),
     });
     if (invalidation !== undefined) {

@@ -1,10 +1,10 @@
 import {
   DEFAULT_CODEINTEL,
-  DEFAULT_LIMITS,
   type CodeIntelSettings,
   type Limits,
   type ResolvedConfig,
 } from "./config.js";
+import { DEFAULT_MR_LIMITS } from "./config-limits.js";
 
 /**
  * 检视运行时值对象（ADR-0025）：CLI 从用户级配置快照取出的**不可变子集**，
@@ -16,8 +16,9 @@ import {
  * - `maxOutputTokens`：`reviewer.maxOutputTokens`（null = 按接入点自动判档）；
  * - `contextWindow`：`reviewer.contextWindow`（null = 用内核模型目录画像）。
  *
- * 缺省值 `DEFAULT_REVIEW_RUNTIME` = 今天的缺省行为（零漂移），供测试与内核
- * 直调形态使用；CLI 真跑恒传 `reviewRuntimeOf(config)`。
+ * 缺省值 `DEFAULT_REVIEW_RUNTIME` = PR 侧的生效缺省（`reviewPriority.mr=precision`
+ * 已应用：单轮 / 证据 drop / 补漏关）；全仓缺省用 `DEFAULT_REPO_LIMITS`。
+ * CLI 真跑恒传 `reviewRuntimeOf(config)`。
  */
 export interface ReviewRuntime {
   readonly limits: Limits;
@@ -39,10 +40,16 @@ export interface ReviewRuntime {
    * 拒绝的读取，靠 skipped 调用空转。全仓扫描需要这一层封顶。
    */
   readonly maxToolAttempts?: number;
+  /**
+   * 本次 pass 的工具面（V4a）：缺省 `full`；`read-only` 只暴露
+   * `review.get_diff` / `review.get_file`。由 pass-runner 按片覆盖，
+   * 不来自用户配置。
+   */
+  readonly toolProfile?: "full" | "read-only";
 }
 
 export const DEFAULT_REVIEW_RUNTIME: ReviewRuntime = Object.freeze({
-  limits: DEFAULT_LIMITS,
+  limits: DEFAULT_MR_LIMITS,
   codeintel: DEFAULT_CODEINTEL,
   maxOutputTokens: null,
   contextWindow: null,

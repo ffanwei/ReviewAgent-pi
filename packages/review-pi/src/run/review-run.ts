@@ -40,7 +40,7 @@ import { summarizeSeverityFilter } from "../shared/severity-filter.js";
 import { summarizeTipsFilter } from "../shared/tips-filter.js";
 import { mergeGenericReviewSuppressions } from "../shared/generic-review-policy.js";
 import { guardMrBoundary, type MrBoundaryDecision } from "./mr-boundary-guard.js";
-import { diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
+import { countChangedLines, diffTooLargeError, filterDiffForReview, listChangedFilePaths, MrDiffTooLargeError, NoReviewableFilesError, toMrFilterRecord } from "./mr-input.js";
 import {
   detectRepoSnapshotSide,
   type RepoSnapshotSideRecord,
@@ -509,13 +509,29 @@ export async function runReview(input: ReviewRunInput): Promise<ReviewRunResult>
 
 /** 规划分片：关闭 / 未超预算时返回 null（单遍路径，零变更） */
 function planReviewShards(diff: string, split: SplitLimits): readonly Shard[] | null {
-  if (!split.enabled || diff.length <= split.maxShardChars) {
+  if (!split.enabled) {
+    return null;
+  }
+  const exceedsChars = diff.length > split.maxShardChars;
+  let exceedsFiles = false;
+  if (split.maxFilesPerShard !== null) {
+    const fileCount = listChangedFilePaths(diff).length;
+    // 变更行数门控（0 = 关闭）：避免「文件多但 diff 很小」的 MR 被切碎。
+    const bigEnough =
+      split.minChangedLines <= 0 || countChangedLines(diff) >= split.minChangedLines;
+    exceedsFiles =
+      bigEnough &&
+      fileCount >= split.minFilesToSplit &&
+      fileCount > split.maxFilesPerShard;
+  }
+  if (!exceedsChars && !exceedsFiles) {
     return null;
   }
   const plan: ShardPlan = planShards(diff, {
     maxShardChars: split.maxShardChars,
     maxShards: split.maxShards,
     contextSummaryChars: split.contextSummaryChars,
+    maxFilesPerShard: split.maxFilesPerShard,
   });
   if (plan.shards.length > 1) {
     return plan.shards;

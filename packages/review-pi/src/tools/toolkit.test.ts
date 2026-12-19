@@ -677,3 +677,22 @@ test("diffOnly=true：schema 面为空（请求里无 tools），任何工具调
     /unknown tool/,
   );
 });
+
+test("toolProfile=read-only：只暴露 get_diff/get_file，其他工具不可见", async () => {
+  const tk = buildReviewToolkit({
+    repoPath: SAMPLE,
+    diff: SAMPLE_DIFF,
+    ledgerMode: "inert",
+    toolProfile: "read-only",
+  });
+  expect(tk.schemas.map((schema) => schema.name)).toEqual([
+    "review.get_diff",
+    "review.get_file",
+  ]);
+  await expect(tk.executeTool("review.search_code", { query: "getBase" })).rejects.toThrow(
+    /unknown tool/,
+  );
+  await expect(
+    tk.executeTool("review.get_file", { path: "src/main/java/com/example/Beta.java" }),
+  ).resolves.toBeTruthy();
+});

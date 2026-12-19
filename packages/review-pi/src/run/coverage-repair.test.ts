@@ -9,11 +9,16 @@ import {
   extractDiffHunks,
   parseCoverageRepairReply,
   planCoverageRepairUnits,
+  RECALL_NEUTRAL_REPAIR_SYSTEM_PROMPT,
   RECALL_REPAIR_SYSTEM_PROMPT,
   REPAIR_SYSTEM_PROMPT,
   repairCoverageGaps,
 } from "./coverage-repair.js";
-import { parseVerifierReply, RECALL_VERIFIER_SYSTEM_PROMPT } from "./coverage-repair-verify.js";
+import {
+  parseVerifierReply,
+  RECALL_NEUTRAL_VERIFIER_SYSTEM_PROMPT,
+  RECALL_VERIFIER_SYSTEM_PROMPT,
+} from "./coverage-repair-verify.js";
 
 const NO_WAIT: RetryPolicy = {
   maxAttempts: 1,
@@ -345,6 +350,32 @@ describe("repairCoverageGaps", () => {
     expect(verifier.response_format?.type).toBe("json_schema");
     expect(verifier.response_format?.json_schema?.name).toBe("coverage_repair_verdicts");
     expect(verifier.messages?.[0]?.content ?? "").toContain("证伪");
+  });
+
+  test("同一 hunk 重复 no-issue 且理由不同 → 以第一条为准，不抛错", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    const fetch: FetchFunction = async () => {
+      return completion(
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "第一条理由", evidence: ["+const b = 2;"] },
+            { kind: "no-issue", hunk: 1, reason: "第二条不同的理由", evidence: ["+const b = 2;"] },
+          ],
+        }),
+      );
+    };
+
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[0]?.status).toBe("no-issue");
+    expect(a?.hunks[0]?.reason).toBe("第一条理由");
   });
 
   test("通用建议类抑制：P3 可维护候选进全量真源，但不进呈现层", async () => {
@@ -702,4 +733,8 @@ test("C-13 promptMode：recall 补漏提示放开类型，默认提示不变", (
     "hunk 是纯格式 / 注释 / 重命名 / 等价重构",
   );
   expect(RECALL_VERIFIER_SYSTEM_PROMPT).toContain("不因为问题类型");
+  expect(RECALL_NEUTRAL_REPAIR_SYSTEM_PROMPT).not.toContain("允许报告任何类型");
+  expect(RECALL_NEUTRAL_REPAIR_SYSTEM_PROMPT).not.toContain("纯格式");
+  expect(RECALL_NEUTRAL_REPAIR_SYSTEM_PROMPT).not.toContain("风格");
+  expect(RECALL_NEUTRAL_VERIFIER_SYSTEM_PROMPT).not.toContain("问题类型");
 });

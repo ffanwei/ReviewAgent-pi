@@ -164,6 +164,17 @@ export const RECALL_REPAIR_SYSTEM_PROMPT = REPAIR_SYSTEM_PROMPT
     '"reason":"仅新增常量并只被同文件引用，无副作用","evidence":["+const LIMIT = 10;"]',
   );
 
+/** recall-neutral：不禁止也不列举问题类型，仅保留中性的 no-issue 判定。 */
+export const RECALL_NEUTRAL_REPAIR_SYSTEM_PROMPT = REPAIR_SYSTEM_PROMPT
+  .replace(
+    "- hunk 是纯格式 / 注释 / 重命名 / 等价重构，或你能正面证明所有新增路径都安全；",
+    "- 你能正面证明该 hunk 没有任何可报告的问题；",
+  )
+  .replace(
+    '"reason":"纯格式化，行为不变","evidence":["仅调整缩进，无 token 变化"]',
+    '"reason":"仅新增常量并只被同文件引用，无副作用","evidence":["+const LIMIT = 10;"]',
+  );
+
 /** 从 diff 提取每个文件内的 hunk 正文；hunk 序号与账本一致（1-based，含多块累计） */
 export function extractDiffHunks(diff: string): ReadonlyMap<string, readonly CoverageRepairHunk[]> {
   const byFile = new Map<string, CoverageRepairHunk[]>();
@@ -465,7 +476,11 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   const llm: CoverageRepairLlm =
     thinking === undefined ? input.llm : { ...input.llm, wireExtras: thinking };
   const systemPrompt =
-    input.promptMode === "recall" ? RECALL_REPAIR_SYSTEM_PROMPT : REPAIR_SYSTEM_PROMPT;
+    input.promptMode === "recall"
+      ? RECALL_REPAIR_SYSTEM_PROMPT
+      : input.promptMode === "recall-neutral"
+        ? RECALL_NEUTRAL_REPAIR_SYSTEM_PROMPT
+        : REPAIR_SYSTEM_PROMPT;
 
   for (const unit of plan.units) {
     hunksSent += unit.hunks.length;
@@ -564,9 +579,20 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   const findings = gate.findings;
   ledger = backfillCandidates(ledger, findings, "repair");
 
-  const applicableClaims = claims.filter(
-    (claim) => hunkStatus(ledger, claim.file, claim.hunkIndex) === "not-reached",
-  );
+  // 同一 hunk 在一次回执里可能出现多条 no-issue（模型重复/自相矛盾）。
+  // 以第一条为准，避免 markNoIssue 因「同一 hunk 不同理由」直接抛错把整次 review 打挂。
+  const seenClaims = new Set<string>();
+  const applicableClaims = claims.filter((claim) => {
+    const key = `${claim.file}#${String(claim.hunkIndex)}`;
+    if (seenClaims.has(key)) {
+      return false;
+    }
+    if (hunkStatus(ledger, claim.file, claim.hunkIndex) !== "not-reached") {
+      return false;
+    }
+    seenClaims.add(key);
+    return true;
+  });
   ledger = markNoIssue(ledger, applicableClaims);
   if (plan.skipped.length > 0) {
     ledger = markNotReached(

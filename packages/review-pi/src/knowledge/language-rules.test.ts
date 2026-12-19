@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   astLanguageOf,
   buildLanguageRulesText,
+  ocrRuleDocFor,
 } from "./language-rules.js";
 
 describe("astLanguageOf：扩展名 → AST 语言", () => {
@@ -56,5 +57,37 @@ describe("buildLanguageRulesText：按文件分组", () => {
     const text = buildLanguageRulesText(["native/a.h"], "repo");
     expect(text).toContain('<rules for="native/a.h">');
     expect(text).toContain("#### 资源与所有权");
+  });
+});
+
+describe("profile=ocr：复用 OCR 全量清单", () => {
+  test("按 OCR path_rule_map 解析语言与文件类型", () => {
+    expect(ocrRuleDocFor("src/lib.rs")).toBe("rust");
+    expect(ocrRuleDocFor("app/Models/User.php")).toBe("php");
+    expect(ocrRuleDocFor("web/src/App.svelte")).toBe("default");
+    expect(ocrRuleDocFor("pom.xml")).toBe("pom_xml");
+    expect(ocrRuleDocFor("package.json")).toBe("package_json");
+    expect(ocrRuleDocFor(".github/workflows/ci.yml")).toBe("github_workflows");
+    expect(ocrRuleDocFor("README.md")).toBe("default");
+  });
+
+  test("混合语言按文档分块，未命中文件回落 default", () => {
+    const text = buildLanguageRulesText(
+      ["src/lib.rs", "web/b.ts", "web/a.ts", "README.md"],
+      "mr",
+      "ocr",
+    );
+    expect(text).toBeDefined();
+    expect(text).toContain("完整检视清单");
+    expect(text).not.toContain("不要为了覆盖清单而报风格、命名、拼写、注释类问题");
+    expect(text).toContain('<rules for="src/lib.rs">');
+    expect(text).toContain('<rules for="web/a.ts, web/b.ts">');
+    expect(text).toContain('<rules for="README.md">');
+    expect(text).toContain("unwrap()");
+    expect(text).toContain("测试");
+  });
+
+  test("空文件集合不注入空段", () => {
+    expect(buildLanguageRulesText([], "mr", "ocr")).toBeUndefined();
   });
 });

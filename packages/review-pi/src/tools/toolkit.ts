@@ -82,6 +82,11 @@ export interface ReviewToolkitOptions {
    */
   readonly ledger?: ContextLedger;
   /**
+   * 工具面（V4a）：`full`（缺省）暴露全部可见工具；`read-only` 只暴露
+   * `review.get_diff` / `review.get_file`。与 diffOnly 不同，保留只读读取能力。
+   */
+  readonly toolProfile?: "full" | "read-only";
+  /**
    * 只看 diff 消融（`limits.retrieval.diffOnly`）：true 时不暴露任何工具
    * （schema 面为空，请求里没有 tools），模型只能依据 prompt 里的 diff 判断。
    * 不是「工具被预算拦掉」——避免模型把轮次花在被 gate 拒绝的调用上。
@@ -111,7 +116,10 @@ export interface ReviewToolkit {
 export function buildReviewToolkit(options: ReviewToolkitOptions): ReviewToolkit {
   const runtime = options.runtime ?? DEFAULT_REVIEW_RUNTIME;
   const micro = runtime.limits.micro;
-  const schemas = options.diffOnly === true ? [] : visibleToolSchemas(options.knowledge);
+  const schemas =
+    options.diffOnly === true
+      ? []
+      : visibleToolSchemas(options.knowledge, options.toolProfile ?? "full");
   const visibleNames = new Set(schemas.map((schema) => schema.name));
   const handlers = reviewToolHandlers();
   const repoPromise = memoizedRepo(options, runtime);
@@ -158,8 +166,18 @@ export function buildReviewToolkit(options: ReviewToolkitOptions): ReviewToolkit
  * 保留注册表与执行器本身（静态注册表仍是 8 项），只在 toolkit 投影处隐藏；
  * 需要该能力的 run 注入非空语料即可恢复。
  */
-function visibleToolSchemas(knowledge?: KnowledgeCorpus): readonly ToolSchema[] {
+function visibleToolSchemas(
+  knowledge?: KnowledgeCorpus,
+  toolProfile: "full" | "read-only" = "full",
+): readonly ToolSchema[] {
   const hidden = new Set<string>();
+  if (toolProfile === "read-only") {
+    for (const name of REVIEW_TOOL_ORDER) {
+      if (name !== "review.get_diff" && name !== "review.get_file") {
+        hidden.add(name);
+      }
+    }
+  }
   if ((knowledge?.rules?.length ?? 0) === 0) {
     hidden.add("review.search_rule");
   }
