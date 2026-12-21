@@ -219,7 +219,7 @@ _Avoid_: 多语言检视（检视本来就全语言）、语言包（实际是�
 ### 产物
 
 **统一检视会话（Unified Review Session）**:
-一次逻辑检视调用的单文件事件流：`<tasks 根>/<taskId>/runs/session-<aggRunId>.jsonl`（JSONL，首行 `meta`、`session` 头、逐事件 `event`、末尾 `snapshot` + `run.end`）。包含主/Skill/分片/REPO group 子会话的原生消息、LLM 请求/重试/响应、工具调用、one-shot、MCP 业务调用、过滤/门控/覆盖率事件、并发 span 与最终结果；是默认唯一会话产物（旧 OpenCode 兼容 / trace / cwd 索引 / 独立原生转录由 `limits.sessionArtifacts` 默认关闭）。`run.json.sessionFile` 指向它。ADR-0156。
+一次逻辑检视调用的单文件事件流：`<tasks 根>/<taskId>/runs/session-<aggRunId>.jsonl`（JSONL，首行 `meta`、`session` 头、逐事件 `event`、末尾 `snapshot` + `run.end`）。包含主/Skill/分片/REPO group 子会话的原生消息、LLM 请求/重试/响应、工具调用、one-shot、MCP 业务调用、过滤/门控/覆盖率事件、并发 span 与最终结果；是默认唯一会话产物（旧 OpenCode 兼容 / trace / cwd 索引 / 独立原生转录由 `limits.sessionArtifacts` 默认关闭）。`run.json.sessionFile` 指向它。`review-pi export` 缺省/`--jsonl` 返回这份单文件；`--html` 生成内嵌原始 JSONL 的单文件离线回放页 `<taskId>_session.html`（页面可原样导出 `<taskId>_session.jsonl`）。ADR-0156。
 _Avoid_: 路由会话键（`X-Session-Id`，完全无关）、Session 索引（仅寻址）
 
 **检视转录（Review Transcript）**:
@@ -239,7 +239,7 @@ _Avoid_: 输出目录（泛指；本仓改称任务目录，旧 `--out` 已随 A
 _Avoid_: runId（那是首次模型请求时刻的产物 id，迟到且只属本地）、远程任务 id（暗示另有一个 id 要传）
 
 **Session 索引（Session Index）**:
-`review` 成功后写在**进程 cwd** 的隐藏文件 `.review-pi-session.json`：只含本次 run 的寻址信息（`taskId` / 绝对 `tasksDir` / `runId` / 主与 skill 转录的绝对路径），不含检视内容与秘密；每次成功 run 整份覆盖，失败 run 不写（ADR-0036）。**version 2**：主转录是数组 `mains[]`（分片时按 `s01 → s02 → …`，单遍长度为 1），读取端兼容 v1 的单个 `main`。由 `review-pi export` 消费：缺省读它并在**一行**内打印路径（逗号 + 空格分隔；分片按 `s01 主 → s01 skill → s02 主 → …` 顺序），`--taskId` 改为从 `<tasks 根>/<id>` 的 `run.json` 反推（分片读 `shards[].transcriptFile`），`--path <dir>` 平铺复制到目标目录。该命令不依赖配置（cwd 索引路径零配置读取；`--taskId` 反推时 best-effort 读取配置 `tasksDir`，缺文件 / 解析失败即按缺省根，ADR-0137）、不需要 key、不调模型。ADR-0027 的「cwd 只留 `review-result.json`」由此局部修订。ADR-0072 后 `export` **缺省返回 OpenCode 兼容版**（同 run 的 `<runs>/opencode/session-*.json`），`--native` 切回 pi 原生转录。
+`review` 成功后写在**进程 cwd** 的隐藏文件 `.review-pi-session.json`：只含本次 run 的寻址信息（`taskId` / 绝对 `tasksDir` / `runId` / 主与 skill 转录的绝对路径），不含检视内容与秘密；每次成功 run 整份覆盖，失败 run 不写（ADR-0036）。**version 2**：主转录是数组 `mains[]`（分片时按 `s01 → s02 → …`，单遍长度为 1），读取端兼容 v1 的单个 `main`。由 `review-pi export` 消费：缺省读它并返回统一检视会话 JSONL（`run.json.sessionFile`，单行一个路径）；`--jsonl` 显式要求统一 JSONL（无统一会话即报错，不回退旧格式）；`--html` 生成内嵌原始 JSONL 的单文件离线回放页 `runs/<taskId>_session.html`（页面导出 `<taskId>_session.jsonl`）；`--path <dir>` 把统一 JSONL 复制为 `<taskId>_session.jsonl`（旧表示保留原文件名）；`--taskId` 改为从 `<tasks 根>/<id>` 的 `run.json` 反推。该命令不依赖配置（cwd 索引路径零配置读取；`--taskId` 反推时 best-effort 读取配置 `tasksDir`，缺文件 / 解析失败即按缺省根，ADR-0137）、不需要 key、不调模型。ADR-0027 的「cwd 只留 `review-result.json`」由此局部修订。旧 run 无统一会话时缺省回退 OpenCode 兼容版；`--native` / `--opencode` 保留旧多文件导出，与 `--jsonl` / `--html` 互斥。
 _Avoid_: 会话记录（那是转录本身）、配置文件（索引只存路径）、缓存（它不加速任何东西）
 
 ### 离线回放

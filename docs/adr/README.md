@@ -85,7 +85,7 @@
 | [ADR-0069](0069-configurable-diff-exclude-globs.md) | 配置驱动的 diff 跳过 `limits.mrFilter.excludeGlobs`（新增 `exclude` 原因；被跳文件仍补空意见） |
 | [ADR-0070](0070-single-file-truncation-and-tighter-diff-limits.md) | 大 MR 缺省阈值收紧（200k/80k/6 + 四条 `excludeGlobs`）；单文件超预算改为整 hunk 截取并留痕（不再报错） |
 | [ADR-0071](0071-recalibrate-large-mr-defaults-for-128k.md) | 按 128k 上下文重标定大 MR 缺省阈值（分片 / 边界 / 单文件截取） |
-| [ADR-0072](0072-opencode-compatible-session-export.md) | `export` 缺省返回 OpenCode 兼容会话；`--native` 切回 pi 原生转录 |
+| [ADR-0072](0072-opencode-compatible-session-export.md) | `export` 缺省返回 OpenCode 兼容会话；`--native` 切回 pi 原生转录（2026-12-21 已由 ADR-0156 修订：缺省改为统一 JSONL，新增 `--jsonl` / `--html`） |
 | [ADR-0073](0073-lifecycle-session-recording.md) | 会话生命周期留痕：one-shot 与 MCP 业务调用拼成 OpenCode 时间线 |
 | [ADR-0074](0074-opencode-trace-export.md) | OpenCode 兼容的 trace 导出 |
 | [ADR-0075](0075-diff-too-large-skip-with-report.md) | diff 超字节门禁时跳过检视，仍上报空意见与固定总结（exit 0） |
@@ -167,7 +167,7 @@
 | [ADR-0153](0153-skill-only-review-mode.md) | Skill-only 检视模式：`--skill-only` 跳过通用 Phase 1–5 只跑用户 Skill；`review.submit_candidates` 输出契约、Skill 口径 Phase 6、失败语义与审计（索引行 2026-12-18 补记，合入时遗漏） |
 | [ADR-0154](0154-skill-session-timeout-default-3000s.md) | 规则 Skill 会话缺省总超时 1200 s → 3000 s（高峰会话级失败复盘）；删死常量 `SKILL_PASS_TIMEOUT_MS`；组硬限 / `mrHardMs` / 单请求超时不连带调整；单请求级放宽以生产 Overlay 交付 |
 | [ADR-0155](0155-review-priority-switch.md) | 检视优先级开关：`limits.reviewPriority.{mr,repo}` 三档 `precision / balanced / recall`；MR 缺省 precision、Repo 缺省 balanced；MR recall 保持 C-13 实测臂（不加 A3）；Repo balanced/recall 的 scan Phase 6 只去定性判据（合入时 0153 → 0155 改号，0153 已被 skill-only 占用） |
-| [ADR-0156](0156-unified-review-session.md) | 统一检视会话：一次逻辑检视一个 `runs/session-<aggRunId>.jsonl`（JSONL 事件流 + snapshot），`limits.sessionArtifacts` 默认关闭旧 OpenCode 兼容 / trace / cwd 索引 / 独立原生转录，`run.json.sessionFile` 为入口 |
+| [ADR-0156](0156-unified-review-session.md) | 统一检视会话：一次逻辑检视一个 `runs/session-<aggRunId>.jsonl`（JSONL 事件流 + snapshot），`limits.sessionArtifacts` 默认关闭旧 OpenCode 兼容 / trace / cwd 索引 / 独立原生转录，`run.json.sessionFile` 为入口；`export` 缺省/`--jsonl` 导出统一 JSONL，`--html` 生成 `<taskId>_session.html` 单文件回放页 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

@@ -289,6 +289,8 @@
 
 ### 6.4 「回放」视图的最终结果（PR 样本）
 
+> **当前实现（2026-12-21）**：卡片标题为「最终结果 · 门控处理后」，范围按 `units` 动态显示 `N 片 / N 组`，摘要展示最终 findings、呈现 tips、呈现层抑制、证据核对（模式与丢弃数按真实数据），不再混入模型/工具/Skill 调用指标；`finalResult` 从 `snapshot` 派生，页面无外部 `pr-final-result.json` 依赖。以下 PR 样本数值用于口径说明。
+
 08 类回放视图在时间线结尾必须展示“通过门禁后最终发现了什么”，不要只停在最后一条 `event`。PR 样本的权威终点数据是倒数第二行 `snapshot`（最后一行只是 `run.end`）：
 
 | 指标 | 数值 | 来源 |
@@ -355,5 +357,5 @@
 
 - 统一会话实现：`packages/review-pi/src/observability/session-record.ts`（`UnifiedSessionCollector`、事件/span/JSONL 追加写、`meta`/`snapshot`/`run.end`）。
 - 决策文档：`docs/adr/0156-unified-review-session.md`。
-- 入口字段：`run.json.sessionFile` 指向 `runs/session-<aggRunId>.jsonl`；`review-pi export` 默认返回统一会话路径（`--native` / `--opencode` 为旧兼容形态）。
+- 入口字段：`run.json.sessionFile` 指向 `runs/session-<aggRunId>.jsonl`；`review-pi export` 缺省/`--jsonl` 返回统一会话单文件路径；`--html` 生成内嵌原始 JSONL 的单文件回放页 `runs/<taskId>_session.html`（页面可原样导出 `<taskId>_session.jsonl`）；`--path` 复制统一 JSONL 时命名为 `<taskId>_session.jsonl`；`--native` / `--opencode` 为旧兼容形态。
 - 默认开关：`limits.sessionArtifacts`（`opencodeCompat` / `opencodeTrace` / `cwdIndex` / `legacyNativeTranscripts`）默认全 `false`，统一 JSONL 始终生成。

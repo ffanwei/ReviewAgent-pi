@@ -4,6 +4,8 @@
 范围：仅 `08-replay-compare.html` 及其 `_build/normalize.js` / `_build/runtime.js` / `_build/build-data.js` 数据链路；其他 01–07 候选方案不在本轮范围。
 数据源：`D:\Project\ReviewAgent-pi\.claude\worktrees\exp-session-swimlane\design\ui\swimlane\`（PR 2 片会话、Repo 2 组会话、`pr-final-result.json`）。
 
+> **实现状态更新（2026-12-21）**：本文第 0–5 节保留 2026-12-19 的分析结论与改进建议；当前 08 页面及仓库模板已补上：原始 JSONL 无损内嵌（gzip+base64）与按事件查看/导出、`finalResult` 从 `snapshot` 派生、门控 input/output JSON、最终结果回放终点与帮助说明、动态单位与门控模式文案、展开泳道时左侧会话名常显。仓库内模板 `packages/review-pi/assets/session-replay.html` 随 `review-pi export --html` 生成 `runs/<taskId>_session.html`。仍待完成：全局原始 JSONL 行浏览器/搜索、React 迁移、MCP/one-shot/失败路径样本覆盖。
+
 ## 0. 结论先行
 
 08 已经是一个可用的「回放骨架」：能切换 PR 分片 / Repo 分组、回放各泳道、展开主会话与两条 Skill 子会话、查看 LLM 请求摘要/响应/工具入参结果、查看部分门控事件与最终发现，并能打开/拖入外部 JSONL。

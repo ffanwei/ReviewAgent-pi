@@ -49,3 +49,12 @@ OpenCode 兼容、trace、cwd 索引属于派生副本，默认全部落盘造�
 - `DEFAULT_REVIEW_RUNTIME`（内核直调/测试）保留旧产物开关开启以维持既有测试语义，
   CLI 生产缺省通过 `reviewRuntimeOf(config)` 使用全关开关。
 - 前端泳道页面直接消费 `session-<aggRunId>.jsonl` 的 `seq`/`ts`/`span`/`sessionId`。
+
+
+## 补充（2026-12-21）：导出格式与单文件回放页
+
+- `review-pi export` 缺省返回统一 JSONL（单文件一个路径）；`--jsonl` 显式要求统一 JSONL，缺失即报错，不回退旧格式。
+- 新增 `--html`：把统一 JSONL 包装成单文件离线回放页 `runs/<taskId>_session.html`（内嵌 gzip+base64 原始 JSONL；页面可查看原始 JSON 行并原样导出 `<taskId>_session.jsonl`）。`--path <dir>` 改写目标目录。
+- 统一 JSONL 通过 `--path` 复制时命名为 `<taskId>_session.jsonl`；旧 `--native` / `--opencode` 保留原文件名与多文件形态。
+- `--jsonl` / `--html` 互斥，且与 `--native` / `--opencode` / `--trace` 互斥；旧旗标保留兼容。
+- 回放模板 `packages/review-pi/assets/session-replay.html` 随包发布；数据完整性以原始 JSONL 为准，页面规范化视图不丢原始数据。
