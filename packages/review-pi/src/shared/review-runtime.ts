@@ -59,8 +59,20 @@ export interface ReviewRuntime {
   readonly maxToolAttempts?: number;
 }
 
+/**
+ * 直接内核调用 / 测试的缺省运行时：保留旧 session 产物（legacy 开关全开），
+ * 与 CLI 生产缺省（`limits.sessionArtifacts` 全关、只写统一 JSONL）区分开。
+ */
 export const DEFAULT_REVIEW_RUNTIME: ReviewRuntime = Object.freeze({
-  limits: DEFAULT_LIMITS,
+  limits: {
+    ...DEFAULT_LIMITS,
+    sessionArtifacts: {
+      opencodeCompat: true,
+      opencodeTrace: true,
+      cwdIndex: true,
+      legacyNativeTranscripts: true,
+    },
+  },
   codeintel: DEFAULT_CODEINTEL,
   maxOutputTokens: null,
   contextWindow: null,

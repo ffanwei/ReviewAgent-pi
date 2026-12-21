@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { FetchFunction } from "@earendil-works/pi-ai";
 import { buildAuditFileContent, writeAuditFile } from "../audit/audit-writer.js";
+import { activeSessionFile, sessionAttachRunId, sessionEmit } from "../observability/session-record.js";
 import type { CoverageLedger } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LlmUsage } from "../contracts/llm.js";
@@ -187,6 +188,9 @@ export interface ReviewRunInput {
    * 缺省 false = 现状。
    */
   readonly skillOnly?: boolean;
+  /** 统一检视会话：Repo 组标识（slug）与重试 attempt；MR / 直调缺省缺席。 */
+  readonly sessionGroup?: string;
+  readonly sessionAttempt?: number;
   /**
    * 检视范围正则（ADR-0078）：CLI 与配置在 main 侧已合并成「每个维度一条」。
    * 缺省 = 不筛（逐字节保持旧行为）。
@@ -470,6 +474,10 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   // 1) 预过滤噪声文件（lockfile / 生成物 / minified / 二进制），整块剔除、
   //    绝不切 hunk；2) 过滤后再过体积门（超限返回 skipped，不把注定失败的
   //    请求发给模型）。过滤清单经审计尾键 `mrFilter` 与 stderr 一行留痕。
+  const sessionScopeFields = {
+    ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
+  };
   const filtered = filterDiffForReview(input.diff, {
     skipTestFiles: runtime.limits.testFiles.skip,
     excludeGlobs: runtime.limits.mrFilter.excludeGlobs,
@@ -480,6 +488,20 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
       ? { excludeFilter: input.diffPathFilters.exclude }
       : {}),
   });
+  if (filtered.dropped.length > 0) {
+    for (const dropped of filtered.dropped) {
+      sessionEmit("filter.file", { reason: dropped.reason }, { path: dropped.path, ...sessionScopeFields });
+    }
+    sessionEmit(
+      "filter.summary",
+      {
+        droppedFiles: filtered.dropped.length,
+        droppedChars: filtered.droppedChars,
+        ...(filtered.filters !== undefined ? { filters: filtered.filters } : {}),
+      },
+      sessionScopeFields,
+    );
+  }
   // ADR-0078：输入本来有文件块、但被范围规则全部剔除 → 跳过检视（CLI 上报空意见 +
   // 固定总结）。输入本身解析不出文件块时保持既有边界护栏行为，不在此拦截。
   const hadFileBlocks = listChangedFilePaths(input.diff).length > 0;
@@ -591,6 +613,19 @@ function prepareReview(input: ReviewRunInput): PrepareReviewOutcome {
   // MR 边界护栏（#12）：度量对象是**过滤后**的 diff。分片模式下它是整份 MR
   // 的属性，只度量 / 记账一次（每片审计不重复记）。
   const boundary = guardMrBoundary(diff, runtime.limits.boundary);
+  sessionEmit(
+    "shard.plan",
+    {
+      mode: shards === null ? "single" : "sharded",
+      shardTotal: shards === null ? 1 : shards.length,
+      ...(shards !== null
+        ? { shards: shards.map((shard) => ({ index: shard.index, files: shard.files.length, chars: shard.chars })) }
+        : {}),
+      lite: liteDecision.lite,
+      ...(boundary.degraded ? { boundary: boundary.mrBoundary } : {}),
+    },
+    { phase: "input", ...sessionScopeFields },
+  );
   return {
     kind: "ready",
     startedAt,
@@ -790,6 +825,22 @@ async function executeReview(
     startedAt: startedAt.toISOString(),
     ...(shards !== null ? { shards: { total: shardTotal } } : {}),
   });
+  sessionEmit(
+    "run.start",
+    {
+      caseId: input.caseId,
+      model: modelId,
+      startedAt: startedAt.toISOString(),
+      ...(shards !== null ? { shardTotal } : {}),
+      lite,
+      ...(liteTrigger !== undefined ? { liteTrigger } : {}),
+      ...(input.skillOnly === true ? { skillOnly: true } : {}),
+    },
+    {
+      ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
+      ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
+    },
+  );
 
   try {
     // 侧别判定在首遍之前（旁路观测，永不抛错）：模型看到什么内容取决于它，
@@ -1020,6 +1071,7 @@ async function executeSinglePass(
     // 域外显式降级标注（#12）：界内省键（边界内与无护栏时逐字节一致）
     ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
   };
+  const sessionFile = activeSessionFile();
   const record = buildRunRecord({
     source: context.source ?? "mr",
     caseId: context.caseId,
@@ -1027,6 +1079,7 @@ async function executeSinglePass(
     model: context.modelId,
     completedAt: pass.finishedAt,
     result,
+    ...(sessionFile !== undefined ? { sessionFile } : {}),
     ...(context.modelFallback !== undefined
       ? { modelFallback: context.modelFallback }
       : {}),
@@ -1278,7 +1331,7 @@ async function aggregateShards(
     }
     // 聚合 skillPassLog：把片内 basename 重写成 runs 目录相对路径，
     // 这样 export / session 索引能直接寻址到 shards/sNN/run-… 下的转录
-    const passRunDir = path.dirname(pass.transcriptPath);
+    const passRunDir = pass.transcriptPath !== "" ? path.dirname(pass.transcriptPath) : context.runsDir;
     for (const entry of pass.audit.skillPassLog ?? []) {
       skillPassLog.push({
         ...entry,
@@ -1330,6 +1383,7 @@ async function aggregateShards(
     // 防御：分片路径至少一片（planReviewShards 保证非空）
     throw new Error("internal: sharded review produced no shard results");
   }
+  sessionAttachRunId(aggRunId);
 
   const timings: ReviewTimings = {
     auditStartedAt: context.startedAt.getTime(),
@@ -1500,11 +1554,14 @@ async function aggregateShards(
       usage: pass.usage,
       rounds: pass.rounds,
       toolCalls: pass.toolCalls,
-      transcriptFile: relativePosix(context.runsDir, pass.transcriptPath),
+      ...(pass.transcriptPath !== ""
+        ? { transcriptFile: relativePosix(context.runsDir, pass.transcriptPath) }
+        : {}),
       auditFile: relativePosix(context.auditRoot, pass.auditPath),
       ...(context.boundary.degraded ? { domainWarning: context.boundary.domainWarning } : {}),
     };
   });
+  const sessionFile = activeSessionFile();
   const record = buildRunRecord({
     source: context.source ?? "mr",
     caseId: context.caseId,
@@ -1512,6 +1569,7 @@ async function aggregateShards(
     model: context.modelId,
     completedAt: finishedAt,
     result,
+    ...(sessionFile !== undefined ? { sessionFile } : {}),
     shards: shardRecords,
     ...(context.modelFallback !== undefined
       ? { modelFallback: context.modelFallback }

@@ -55,6 +55,17 @@ import {
   createRequestTimelineWriter,
   setRequestTimelineSink,
 } from "../observability/request-timeline.js";
+import {
+  SESSION_RECORD_KIND,
+  SESSION_RECORD_SCHEMA_VERSION,
+  UnifiedSessionCollector,
+  sessionAttachRunId,
+  sessionEmit,
+  sessionEndSpan,
+  sessionRunIdFromDate,
+  sessionStartSpan,
+  setSessionRecordSink,
+} from "../observability/session-record.js";
 import { buildMrRunStats, writeRunStatsFile, type RunStats } from "../observability/run-stats.js";
 import {
   createMcpReporter,
@@ -224,6 +235,31 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     throw new Error(`--repo is not a directory: ${repoPath}`);
   }
   const mrPath = resolve(args.mr);
+  const sessionConfigSnap = configSnapshot(config, { home: homeDirectory() });
+  const sessionCollector = new UnifiedSessionCollector({
+    runsDir: runDirPath(runsRoot),
+    meta: {
+      kind: SESSION_RECORD_KIND,
+      schemaVersion: SESSION_RECORD_SCHEMA_VERSION,
+      generatedBy: {
+        name: "review-pi",
+        version: REVIEW_PI_VERSION,
+        node: process.version,
+        os: process.platform,
+      },
+      taskId: args.taskId,
+      caseId: args.caseId,
+      source: "mr",
+      command: "review",
+      repo: { path: repoPath, cwd: process.cwd() },
+      model: { id: modelId, baseUrl: endpoint.baseUrl },
+      config: sessionConfigSnap as unknown as Record<string, unknown>,
+      startedAt: stageClock.commandStartedAt,
+    },
+  });
+  setSessionRecordSink(sessionCollector);
+  let sessionStatus: "succeeded" | "failed" | "skipped" | "aborted" = "failed";
+  let sessionError: unknown;
 
   // 传入参数回显（stderr，ADR-0043）：开跑前先报一遍本次生效参数——相对路径已按
   // cwd 解析，缺省值（model / config / tasks 根 / progress）已落成生效值并标注来源。
@@ -269,6 +305,22 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         onTaskCall: (trace) => {
           mcpCallLog.record(trace);
           lifecycleCollector.recordTask(trace);
+          sessionEmit(
+            "mcp.call",
+            { tool: trace.tool, arguments: trace.arguments },
+            { site: "mcp", ts: trace.startedAt },
+          );
+          sessionEmit(
+            "mcp.result",
+            {
+              tool: trace.tool,
+              ok: trace.ok,
+              ...(trace.reason !== undefined ? { reason: trace.reason } : {}),
+              ...(trace.responseText !== undefined ? { responseText: trace.responseText } : {}),
+              durationMs: trace.durationMs,
+            },
+            { site: "mcp", ts: trace.startedAt + trace.durationMs },
+          );
         },
       });
     } catch (error) {
@@ -417,7 +469,31 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
   let postPassTimeline: ReturnType<typeof createRequestTimelineWriter> | null = null;
 
   try {
-    setOneShotLifecycleSink((event) => lifecycleCollector.recordOneShot(event));
+    setOneShotLifecycleSink((event) => {
+      lifecycleCollector.recordOneShot(event);
+      const purpose = event.purpose ?? "one-shot";
+      sessionEmit(
+        "llm.request",
+        {
+          purpose,
+          system: event.system,
+          user: event.user,
+          fullRequest: true,
+        },
+        { site: "one-shot", phase: purpose, ts: event.startedAt },
+      );
+      sessionEmit(
+        "llm.response",
+        {
+          purpose,
+          ...(event.response !== undefined ? { response: event.response } : {}),
+          ...(event.error !== undefined ? { error: event.error } : {}),
+          ...(event.usage !== undefined ? { usage: event.usage } : {}),
+          durationMs: Math.max(0, Date.now() - event.startedAt),
+        },
+        { site: "one-shot", phase: purpose, ts: Date.now() },
+      );
+    });
     // 输入形态（ADR-0029）：JSON 在装载期补文件头转成统一 diff，之后与 --mr-diff 同一条路径
     const mrText = await readFile(mrPath, "utf8");
     const diff = args.mrFormat === "json" ? mrJsonToUnifiedDiff(mrText, "--mr-json") : mrText;
@@ -432,7 +508,109 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     // `--no-progress` 显式静音（批跑收日志用）。静音时仍保留收尾摘要一行
     // （stderr，可 grep），不出现阶段/请求/工具事件行。
     const progress = startProgress(args, modelId);
+    const progressToolSpans = new Map<string, string | undefined>();
+    const progressSkillSpans = new Map<string, string | undefined>();
     const onProgress: RunProgressSink = (event) => {
+      // 统一检视会话：把已有进度事件投影为事件/span（精确时间来自进度发射点）。
+      const progressSessionId =
+        sessionCollector.runId() !== undefined ? `session-${sessionCollector.runId()!}` : undefined;
+      if (event.kind === "phase") {
+        sessionEmit(
+          "phase.start",
+          { index: event.index, total: event.total },
+          {
+            sessionId: progressSessionId,
+            round: event.round,
+            phase: event.phase,
+            ...(event.shard !== undefined ? { shard: event.shard.index } : {}),
+          },
+        );
+      } else if (event.kind === "tool") {
+        const key = `${event.shard?.index ?? 0}:${event.name}`;
+        if (event.state === "start") {
+          const spanId = sessionStartSpan(
+            "tool",
+            {
+              sessionId: progressSessionId,
+              ...(event.shard !== undefined ? { shard: event.shard.index } : {}),
+            },
+            { name: event.name },
+          );
+          progressToolSpans.set(key, spanId);
+          sessionEmit(
+            "tool.call",
+            { name: event.name },
+            {
+              sessionId: progressSessionId,
+              spanId,
+              ...(event.shard !== undefined ? { shard: event.shard.index } : {}),
+            },
+          );
+        } else {
+          const spanId = progressToolSpans.get(key);
+          progressToolSpans.delete(key);
+          sessionEmit(
+            "tool.result",
+            {
+              name: event.name,
+              argumentsSummary: event.argumentsSummary,
+              durationMs: event.durationMs,
+              ok: event.ok,
+              ...(event.detail !== undefined ? { detail: event.detail } : {}),
+              resultChars: event.resultChars,
+              resultLines: event.resultLines,
+            },
+            {
+              sessionId: progressSessionId,
+              spanId,
+              ...(event.shard !== undefined ? { shard: event.shard.index } : {}),
+            },
+          );
+          if (spanId !== undefined) {
+            sessionEndSpan(spanId, { status: event.ok ? "ok" : "error" });
+          }
+        }
+      } else if (event.kind === "skill") {
+        const key = `${event.shard?.index ?? 0}:${event.skill}:${event.round}`;
+        if (event.state === "start") {
+          const spanId = sessionStartSpan(
+            "skill",
+            {
+              sessionId: progressSessionId,
+              ...(event.shard !== undefined ? { shard: event.shard.index } : {}),
+              skill: event.skill,
+              round: event.round,
+            },
+            { skill: event.skill, ...(event.skillKind !== undefined ? { skillKind: event.skillKind } : {}) },
+          );
+          progressSkillSpans.set(key, spanId);
+          sessionEmit(
+            "skill.start",
+            { skill: event.skill, skillKind: event.skillKind, round: event.round },
+            { sessionId: progressSessionId, spanId, skill: event.skill, round: event.round },
+          );
+        } else {
+          const spanId = progressSkillSpans.get(key);
+          progressSkillSpans.delete(key);
+          sessionEmit(
+            "skill.end",
+            {
+              skill: event.skill,
+              skillKind: event.skillKind,
+              round: event.round,
+              durationMs: event.durationMs,
+              status: event.status,
+              requestCount: event.requestCount,
+              toolCallCount: event.toolCallCount,
+              ...(event.detail !== undefined ? { detail: event.detail } : {}),
+            },
+            { sessionId: progressSessionId, spanId, skill: event.skill, round: event.round },
+          );
+          if (spanId !== undefined) {
+            sessionEndSpan(spanId, { status: event.status, durationMs: event.durationMs });
+          }
+        }
+      }
       // 阶段账本打点（收尾打印用）：只读事件与时钟，不改变事件消费顺序。
       if (event.kind === "phase") {
         stageClock.phaseSpans.push({
@@ -506,7 +684,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         baseUrl: endpoint.baseUrl,
         modelId,
         runtime: reviewRuntimeOf(config),
-        config: configSnapshot(config, { home: homeDirectory() }),
+        config: sessionConfigSnap,
         tipsConfidenceMin: config.limits.confidence.min,
         tipsSeverityMin: config.limits.severity.min,
         fetch: globalThis.fetch,
@@ -538,6 +716,9 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     // ADR-0083：预期内跳过以数据返回，交付收口到 deliverSkip。
     // 仍保证平台收到「至少一次空意见上报 + 固定总结」（有始有终）。
     if (outcome.kind === "skipped") {
+      sessionStatus = "skipped";
+      sessionAttachRunId(sessionRunIdFromDate(new Date(startedAt)));
+      sessionEmit("skip", outcome.skip, { phase: "input" });
       progress?.dispose();
       stageClock.auditMs = Date.now() - startedAt;
       process.stderr.write(`review-pi: ${outcome.skip.message}（跳过检视）\n`);
@@ -594,7 +775,32 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       mode: "a",
       runId,
     });
-    setRequestTimelineSink(postPassTimeline.sink);
+    setRequestTimelineSink((entry) => {
+      postPassTimeline!.sink(entry);
+      if (entry.kind === "attempt") {
+        sessionEmit(
+          "llm.attempt",
+          {
+            attempt: entry.attempt,
+            sentAt: entry.sentAt,
+            headersAt: entry.headersAt,
+            status: entry.status,
+            durationMs: entry.durationMs,
+            error: entry.error,
+            replay: entry.replay,
+          },
+          {
+            site: entry.site,
+            requestId: entry.requestId,
+            attemptNo: entry.attempt,
+            replay: entry.replay,
+            ...(entry.round !== undefined ? { round: entry.round } : {}),
+            ...(entry.phase !== undefined ? { phase: entry.phase } : {}),
+            ts: entry.sentAt,
+          },
+        );
+      }
+    });
     // ADR-0088：trace 消费写者记录的 转录/审计 对；单遍用 baseline 的记录路径，
     // 分片用 shards[]。不再从转录路径反推审计路径。
     const lifecycleArtifacts =
@@ -607,11 +813,17 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
               auditPath: record.baseline.auditPath,
             },
           ]
-        : record.shards.map((shard) => ({
-            transcriptPath: resolve(runDirPath(runsRoot), shard.transcriptFile),
-            // `ShardRecord.auditFile` 相对审计根（`<task>/audit`），不是 runs 根。
-            auditPath: resolve(auditDirPath(runsRoot), shard.auditFile),
-          }));
+        : record.shards.flatMap((shard) =>
+            shard.transcriptFile === undefined
+              ? []
+              : [
+                  {
+                    transcriptPath: resolve(runDirPath(runsRoot), shard.transcriptFile),
+                    // `ShardRecord.auditFile` 相对审计根（`<task>/audit`），不是 runs 根。
+                    auditPath: resolve(auditDirPath(runsRoot), shard.auditFile),
+                  },
+                ],
+          );
     lifecycleRun = { runId, transcriptPaths, artifacts: lifecycleArtifacts };
     stageClock.auditMs = (stageClock.auditEndedAt ?? Date.now()) - startedAt;
     // 收尾一次性调用（总结）继续写同一本任务账：scope 与 pass 分开，便于定位。
@@ -628,6 +840,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
       limits: {
         confidenceMin: config.limits.confidence.min,
         severityMin: config.limits.severity.min,
+        sessionArtifacts: config.limits.sessionArtifacts,
       },
       mcp: {
         ...(taskLifecycle !== undefined ? { task: taskLifecycle } : {}),
@@ -678,6 +891,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     }
 
     await writeStdout(delivery.stdoutDocument);
+    sessionStatus = "succeeded";
     const shardPartial =
       reviewed.record.shards?.some((shard) => !shard.complete || shard.truncated) ?? false;
     statsSource = {
@@ -689,6 +903,8 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
     return 0;
   } catch (error) {
     statsFailure = true;
+    sessionStatus = error instanceof Error && error.name === "AbortError" ? "aborted" : "failed";
+    sessionError = error;
     throw error;
   } finally {
     // 收尾（ADR-0081 第 9 步）：第二段沉降 → endTask → mcp.json → lifecycle →
@@ -714,6 +930,7 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
             },
           }
         : {}),
+      sessionArtifacts: config.limits.sessionArtifacts,
       log: (line) => process.stderr.write(line),
       clock: deliveryClock,
     });
@@ -811,7 +1028,87 @@ async function runReviewCommand(args: ReviewCliArgs, config: ResolvedConfig): Pr
         );
       }
     }
+    // 统一检视会话：snapshot + run.end；失败/跳过也保留已写入的 JSONL。
+    try {
+      const snapshot = await buildSessionSnapshot({
+        runsDir: runDirPath(runsRoot),
+        statsSource,
+        status: sessionStatus,
+        skipReason: statsSource?.kind === "skipped" ? statsSource.skipReason : undefined,
+      });
+      sessionCollector.finalize({
+        status: sessionStatus === "succeeded" ? "succeeded" : sessionStatus,
+        ...(sessionError !== undefined ? { error: sessionError } : {}),
+        snapshot,
+        finishedAt: Date.now(),
+      });
+    } catch (error) {
+      process.stderr.write(
+        `review-pi: 统一检视会话收尾失败（${describeReportFailure(error)}），继续\n`,
+      );
+    } finally {
+      setSessionRecordSink(null);
+    }
   }
+}
+
+async function readJsonFile(pathValue: string): Promise<unknown | undefined> {
+  try {
+    const raw = await readFile(pathValue, "utf8");
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 构建统一会话的 snapshot 行（最终 findings/tips/coverage/usage/outputs）。 */
+async function buildSessionSnapshot(input: {
+  readonly runsDir: string;
+  readonly statsSource:
+    | { readonly kind: "skipped"; readonly skipReason: string }
+    | { readonly kind: "reviewed"; readonly reviewed: ReviewRunResult; readonly status: "ok" | "partial" }
+    | undefined;
+  readonly status: string;
+  readonly skipReason?: string | undefined;
+}): Promise<Record<string, unknown>> {
+  if (input.statsSource?.kind !== "reviewed") {
+    return {
+      status: input.status,
+      ...(input.skipReason !== undefined ? { skipReason: input.skipReason } : {}),
+    };
+  }
+  const { reviewed } = input.statsSource;
+  const record = reviewed.record;
+  const coverageFiles = reviewed.coverage?.files ?? [];
+  const reviewsAll = await readJsonFile(resolve(input.runsDir, "reviews_all.json"));
+  const reviewsEval = await readJsonFile(resolve(input.runsDir, "reviews_eval.json"));
+  return {
+    findings: record.baseline.findings,
+    ...(reviewsAll !== undefined ? { reviewsAll } : {}),
+    ...(reviewsEval !== undefined ? { reviewsEval } : {}),
+    tips: reviewsEval ?? null,
+    coverage: {
+      files: coverageFiles,
+      ...(record.baseline.audit.coverageSummary !== undefined
+        ? { summary: record.baseline.audit.coverageSummary }
+        : {}),
+    },
+    usage: record.baseline.usage,
+    counts: {
+      findings: record.baseline.findings.length,
+      rounds: record.baseline.rounds,
+      toolCalls: record.baseline.toolCalls,
+      modelCalls: reviewed.modelCalls,
+      skillCalls: reviewed.skillBashCalls,
+    },
+    files: coverageFiles,
+    outputs: {
+      runRecord: reviewed.recordPath ?? "",
+      auditPath: reviewed.auditPath ?? "",
+      reviewsPath: reviewed.reviewsPath ?? "",
+      sessionFile: record.sessionFile ?? "",
+    },
+  };
 }
 
 

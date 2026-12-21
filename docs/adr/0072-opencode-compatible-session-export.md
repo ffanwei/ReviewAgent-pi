@@ -3,6 +3,7 @@
 **状态**：已接受（2026-11-11，随代码落地）
 **关联**：ADR-0013（检视转录 `{info,messages,view}` 与原生真源）、ADR-0015（`view` 定形投影与时间/id 对齐）、ADR-0036（cwd session 索引与 `review-pi export`）、ADR-0014（skill 会话独立转录）、ADR-0039（分片）
 **局部修订**：ADR-0036 决策 3/4——`review-pi export` 缺省产物由「pi 原生转录」改为「OpenCode 兼容版」，新增 `--native` 切换回原生，`--path` 只负责复制所选表示。
+**后续修订（2026-12-21，ADR-0156）**：`review-pi export` 缺省改为返回统一检视会话 JSONL；新增 `--jsonl`（显式统一 JSONL）与 `--html`（内嵌原始 JSONL 的 `<taskId>_session.html` 回放页）；`--native` / `--opencode` 保留为旧形态兼容。
 **跨仓**：本 ADR 为本仓 pi 线序列 0072；引用 DSH 兄弟仓决策须写全限定语「DSH 线 ADR-XXXX」。
 
 ## Context

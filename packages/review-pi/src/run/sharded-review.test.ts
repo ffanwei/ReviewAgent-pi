@@ -119,6 +119,12 @@ function splitRuntime(
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_LIMITS,
+      sessionArtifacts: {
+        opencodeCompat: true,
+        opencodeTrace: true,
+        cwdIndex: true,
+        legacyNativeTranscripts: true,
+      },
       // 分片用例只关心「哪一片、发了几次」，不关心重试：固定单次尝试，
       // 否则失败片的请求会被重试放大（ADR-0051 的行为另有专测覆盖）。
       retry: { ...DEFAULT_LIMITS.retry, maxAttempts: 1, reviewTurnAttempts: 1 },
@@ -683,7 +689,7 @@ test("F-03 并行分片：findings / usage 与串行一致，片级时间线不�
       const file = path.join(
         root,
         "runs",
-        path.dirname(shard.transcriptFile),
+        path.dirname(shard.transcriptFile ?? ""),
         "request-timeline.jsonl",
       );
       return readFileSync(file, "utf8")

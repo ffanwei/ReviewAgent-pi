@@ -49,6 +49,13 @@ export interface ExportSessionsInput {
   readonly destPath?: string;
   /** 表示切换（ADR-0072）：true = 返回 pi 原生转录；缺席 = OpenCode 兼容版 */
   readonly native?: boolean;
+  /** 显式请求旧 OpenCode 兼容版（`--opencode`）：true 时跳过统一会话直接走兼容产物 */
+  readonly opencode?: boolean;
+  /**
+   * 显式要求统一检视会话 JSONL（`export --jsonl`）：true 时没有统一会话即报错，
+   * 不回退旧 OpenCode / 原生转录；缺省 false 保持旧 run 的回退兼容。
+   */
+  readonly requireUnified?: boolean;
 }
 
 export interface ExportSessionsResult {
@@ -61,6 +68,25 @@ export interface ExportSessionsResult {
 }
 
 export async function exportSessions(input: ExportSessionsInput): Promise<ExportSessionsResult> {
+  if (input.native !== true && input.opencode !== true) {
+    const unified = await resolveUnifiedSessionFile(input);
+    if (unified === undefined && input.requireUnified === true) {
+      throw new Error(unifiedSessionMissingMessage());
+    }
+    if (unified !== undefined) {
+      if (input.destPath === undefined) {
+        return { sources: [unified], returned: [unified] };
+      }
+      const copiedTo = resolve(input.cwd, input.destPath);
+      await mkdir(copiedTo, { recursive: true });
+      const targetName = await unifiedCopyName(unified, input.taskId);
+      const target = join(copiedTo, targetName);
+      if (resolve(target) !== unified) {
+        await copyFile(unified, target);
+      }
+      return { sources: [unified], returned: [target], copiedTo };
+    }
+  }
   const sessions =
     input.taskId === undefined
       ? sessionsFromIndex(await readSessionIndex(input.cwd))
@@ -96,6 +122,46 @@ export async function exportSessions(input: ExportSessionsInput): Promise<Export
     await writeCompatManifest(copiedTo, sources);
   }
   return { sources, returned, copiedTo };
+}
+
+/** 统一检视会话文件（`run.json.sessionFile`）：存在即优先作为缺省导出表示。 */
+export async function resolveUnifiedSessionFile(
+  input: ExportSessionsInput,
+): Promise<string | undefined> {
+  let runsDir: string | undefined;
+  if (input.taskId !== undefined) {
+    const index = await tryReadSessionIndex(input.cwd).catch(() => undefined);
+    const tasksRoot =
+      index?.tasksDir ??
+      resolveTasksRoot({
+        cwd: input.cwd,
+        ...(input.tasksDir !== undefined ? { tasksDir: input.tasksDir } : {}),
+        configTasksDir: input.configTasksDir ?? null,
+      });
+    runsDir = runDirPath(taskDirPath(tasksRoot, input.taskId));
+  } else {
+    try {
+      const index = await readSessionIndex(input.cwd);
+      runsDir = runDirPath(taskDirPath(index.tasksDir, index.taskId));
+    } catch {
+      return undefined;
+    }
+  }
+  const record = await tryReadJson(join(runsDir, "run.json"));
+  const sessionFile = stringOf((record as Record<string, unknown> | undefined)?.["sessionFile"]);
+  if (sessionFile === undefined) {
+    return undefined;
+  }
+  const file = resolve(runsDir, sessionFile);
+  return (await isFile(file)) ? file : undefined;
+}
+
+/** 统一检视会话缺失时的统一人话错误（`--jsonl` / `--html` 显式要求时使用） */
+export function unifiedSessionMissingMessage(): string {
+  return (
+    "该 run 没有统一检视会话 JSONL（run.json 缺少 sessionFile，或 runs/session-<runId>.jsonl 不存在）；" +
+    "请用升级后的 review-pi 重新运行检视，或改用 --native 导出旧格式。"
+  );
 }
 
 /** 原生转录路径 → 同目录 `opencode/` 子目录下的兼容版路径 */
@@ -484,4 +550,56 @@ async function assertSessionsExist(files: readonly string[]): Promise<void> {
   if (missing.length > 0) {
     throw new Error(`session 文件不存在：\n${missing.join("\n")}`);
   }
+}
+
+/** 统一 JSONL 复制到 `--path` 时的文件名：`<taskId>_session.jsonl`，取不到 taskId 则保留原文件名 */
+async function unifiedCopyName(unified: string, fallbackTaskId: string | undefined): Promise<string> {
+  try {
+    const rawText = await readFile(unified, "utf8");
+    const taskId = taskIdOfUnifiedSession(rawText, unified, fallbackTaskId);
+    if (taskId !== undefined) {
+      return `${taskId}_session.jsonl`;
+    }
+  } catch {
+    // 读取失败时保留原文件名，后续 copyFile 会给出真实错误。
+  }
+  return basename(unified);
+}
+
+/** 从统一会话 meta 行 / 调用参数 / 任务目录布局取 taskId（用于导出文件名） */
+export function taskIdOfUnifiedSession(
+  rawText: string,
+  source: string,
+  fallback?: string,
+): string | undefined {
+  const firstLine = rawText.split(/\r?\n/, 1)[0] ?? "";
+  if (firstLine.trim() !== "") {
+    try {
+      const parsed = JSON.parse(firstLine) as { type?: unknown; taskId?: unknown };
+      if (
+        parsed.type === "meta" &&
+        typeof parsed.taskId === "string" &&
+        parsed.taskId.trim() !== ""
+      ) {
+        return sanitizeTaskId(parsed.taskId);
+      }
+    } catch {
+      // 坏 meta 行不阻断导出；继续按调用参数 / 目录兜底。
+    }
+  }
+  if (fallback !== undefined && fallback.trim() !== "") {
+    return sanitizeTaskId(fallback);
+  }
+  // tasks/<taskId>/runs/session-<runId>.jsonl
+  if (basename(dirname(source)) === "runs") {
+    const parent = basename(dirname(dirname(source)));
+    if (parent !== "" && parent !== "." && parent !== "..") {
+      return sanitizeTaskId(parent);
+    }
+  }
+  return undefined;
+}
+
+function sanitizeTaskId(taskId: string): string {
+  return taskId.trim().replace(/[\\/:*?"<>|]/g, "_");
 }

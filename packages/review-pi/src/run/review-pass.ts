@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { FetchFunction } from "@earendil-works/pi-ai";
 import { buildAuditFileContent, buildRunId, writeAuditFile } from "../audit/audit-writer.js";
+import { sessionAddTranscript, sessionAttachRunId, sessionEmit } from "../observability/session-record.js";
 import type { CoverageLedger, NotReachedCause } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
 import type { LedgerEntry } from "../contracts/ledger.js";
@@ -131,6 +132,9 @@ export interface ReviewPassInput {
    * 以初始上下文为种子 + submit 契约；保留一次 Skill 口径 Phase 6。缺省 false。
    */
   readonly skillOnly?: boolean;
+  /** 统一检视会话：Repo 组 slug / attempt（MR / 直调缺省缺席）。 */
+  readonly sessionGroup?: string;
+  readonly sessionAttempt?: number;
   /** repo 模式的文件快照；在场时初始消息不走 `buildInitialUserMessage`。 */
   readonly fileSnapshot?: readonly RepoSnapshotFile[];
   readonly apiKey: string;
@@ -235,6 +239,10 @@ export interface ReviewPassResult {
 export async function runReviewPass(input: ReviewPassInput): Promise<ReviewPassResult> {
   // 覆盖分母先于任何模型请求冻结（F-01a）：从本遍 diff 确定性派生；
   // 分片时把 ADR-0070 截取丢弃的 hunk 接回分母，标 not-reached(truncated)。
+  const sessionScope = {
+    ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
+  };
   const coverage = buildCoverageLedger(
     input.diff,
     input.shardTruncation !== undefined
@@ -247,7 +255,37 @@ export async function runReviewPass(input: ReviewPassInput): Promise<ReviewPassR
   // 失败现场会静默丢失。
   await mkdir(input.runDir, { recursive: true });
   const timeline = createRequestTimelineWriter(input.runDir);
-  setRequestTimelineSink(timeline.sink);
+  setRequestTimelineSink((entry) => {
+    timeline.sink(entry);
+    if (entry.kind === "attempt") {
+      sessionEmit(
+        "llm.attempt",
+        {
+          attempt: entry.attempt,
+          sentAt: entry.sentAt,
+          headersAt: entry.headersAt,
+          status: entry.status,
+          durationMs: entry.durationMs,
+          error: entry.error,
+          replay: entry.replay,
+          ...(entry.overflowRetry !== undefined ? { overflowRetry: entry.overflowRetry } : {}),
+        },
+        {
+          site: entry.site,
+          ...(entry.skill !== undefined ? { skill: entry.skill } : {}),
+          ...(entry.shard !== undefined ? { shard: entry.shard.index } : {}),
+          ...sessionScope,
+          ...(entry.round !== undefined ? { round: entry.round } : {}),
+          ...(entry.phase !== undefined ? { phase: entry.phase } : {}),
+          requestId: entry.requestId,
+          attemptNo: entry.attempt,
+          replay: entry.replay,
+          ...(entry.overflowRetry !== undefined ? { overflowRetry: entry.overflowRetry } : {}),
+          ts: entry.sentAt,
+        },
+      );
+    }
+  });
   const usageScope =
     input.usageScope ?? createDetachedUsageScope(`pass-${input.caseId}-r${String(input.rep)}`);
   try {
@@ -682,6 +720,8 @@ async function executeReviewPass(
     usageScope,
     onProgress: input.emit,
     ...(input.shard !== undefined ? { shard: input.shard } : {}),
+    ...(input.sessionGroup !== undefined ? { sessionGroup: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { sessionAttempt: input.sessionAttempt } : {}),
     ...(scope !== undefined ? { scope } : {}),
     ...(evidenceGrounding !== undefined ? { evidenceGrounding } : {}),
     ...(phaseBrief !== undefined ? { phaseBrief } : {}),
@@ -801,6 +841,9 @@ async function executeReviewPass(
   // runId = 首次模型请求时刻（ADR-0032）：审计文件名、转录文件名与
   // `info.runId` 共用同一值，caseId 不再进入任何路径/文件名。
   const runId = buildRunId(outcome.transcript.firstRequestAt);
+  if (input.shard === undefined && input.reviewMode !== "repo") {
+    sessionAttachRunId(runId);
+  }
   // skill 会话独立转录（ADR-0014 决策 13）：先落盘，再把 basename 回填到
   // skillPassLog（主转录/审计据此引用）
   const persisted = await persistSkillTranscripts({
@@ -812,6 +855,11 @@ async function executeReviewPass(
     systemPrompt,
     records: outcome.skillPassLog,
     transcripts: outcome.skillTranscripts,
+    legacyNative: input.runtime.limits.sessionArtifacts.legacyNativeTranscripts,
+    opencodeCompat: input.runtime.limits.sessionArtifacts.opencodeCompat,
+    ...(input.shard !== undefined ? { shard: input.shard } : {}),
+    ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
   });
   const tipsFilter = summarizeTipsFilter(findings, input.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(findings, input.tipsSeverityMin);
@@ -844,6 +892,12 @@ async function executeReviewPass(
     ...(input.modelFallback !== undefined ? { modelFallback: input.modelFallback } : {}),
     ...(usageLedger.calls > 0 ? { usageLedger } : {}),
   };
+  emitAuditEvents(audit, {
+    sessionId: transcriptStem(runId),
+    ...(input.shard !== undefined ? { shard: input.shard.index } : {}),
+    ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
+  });
   const auditContent = buildAuditFileContent({
     runId,
     caseId: input.caseId,
@@ -880,6 +934,11 @@ async function executeReviewPass(
     complete: outcome.complete,
     truncated: outcome.audit.truncated,
     subagents: persisted.subagents,
+    legacyNative: input.runtime.limits.sessionArtifacts.legacyNativeTranscripts,
+    opencodeCompat: input.runtime.limits.sessionArtifacts.opencodeCompat,
+    ...(input.shard !== undefined ? { shard: input.shard } : {}),
+    ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
   });
   // 检视意见导出（ADR-0152）：单元目录不再落副本；返回空串表示由任务级写者负责。
   const reviewsPath =
@@ -938,6 +997,11 @@ async function persistSkillTranscripts(args: {
   readonly systemPrompt: string;
   readonly records: readonly RuleSkillPassRecord[];
   readonly transcripts: readonly SkillPassTranscript[];
+  readonly legacyNative: boolean;
+  readonly opencodeCompat: boolean;
+  readonly shard?: { readonly index: number; readonly total: number };
+  readonly group?: string;
+  readonly attempt?: number;
 }): Promise<{
   readonly records: readonly RuleSkillPassRecord[];
   readonly paths: readonly string[];
@@ -975,22 +1039,35 @@ async function persistSkillTranscripts(args: {
       finishedAt: args.finishedAt,
       idSuffix: suffixes[index] ?? defaultTranscriptSuffix(transcript),
     });
-    const filePath = await writeTranscript(args.runDir, content);
-    paths.push(filePath);
-    // OpenCode 兼容子会话（ADR-0072）：只写增量（丢弃种子前缀），parentID 指向
-    // 同 run 的主会话；sessionId 与原生 `info.id` 同值、稳定且全局唯一。
-    const compat = buildOpenCodeSession({
-      info: content.info,
-      systemPrompt: args.systemPrompt,
-      messages: transcript.capture.messages,
-      parentID: transcriptStem(args.runId),
-      seedCount: transcript.seedCount,
+    sessionAddTranscript(content, {
+      parentSessionId: transcriptStem(args.runId),
+      site: "skill",
+      skill: transcript.skill,
+      round: transcript.round,
+      ...(args.shard !== undefined ? { shard: args.shard.index } : {}),
+      ...(args.group !== undefined ? { group: args.group } : {}),
+      ...(args.attempt !== undefined ? { attempt: args.attempt } : {}),
     });
-    await writeOpenCodeSession(args.runDir, compat);
-    subagents.push({ sessionID: compat.info.id, description: `${transcript.skill} (round ${transcript.round})` });
-    const record = enriched[index];
-    if (record !== undefined) {
-      enriched[index] = { ...record, transcriptFile: path.basename(filePath) };
+    if (args.legacyNative) {
+      const filePath = await writeTranscript(args.runDir, content);
+      paths.push(filePath);
+      const record = enriched[index];
+      if (record !== undefined) {
+        enriched[index] = { ...record, transcriptFile: path.basename(filePath) };
+      }
+    }
+    if (args.opencodeCompat) {
+      // OpenCode 兼容子会话（ADR-0072）：只写增量（丢弃种子前缀），parentID 指向
+      // 同 run 的主会话；sessionId 与原生 `info.id` 同值、稳定且全局唯一。
+      const compat = buildOpenCodeSession({
+        info: content.info,
+        systemPrompt: args.systemPrompt,
+        messages: transcript.capture.messages,
+        parentID: transcriptStem(args.runId),
+        seedCount: transcript.seedCount,
+      });
+      await writeOpenCodeSession(args.runDir, compat);
+      subagents.push({ sessionID: compat.info.id, description: `${transcript.skill} (round ${transcript.round})` });
     }
   }
   return { records: enriched, paths, subagents };
@@ -1025,6 +1102,11 @@ async function persistTranscript(args: {
   readonly truncated: boolean;
   /** 指向本 run 各 skill 子会话的 `subagent` 工具 part（追加到末条 assistant） */
   readonly subagents: readonly OpenCodeSubagentRef[];
+  readonly legacyNative: boolean;
+  readonly opencodeCompat: boolean;
+  readonly shard?: { readonly index: number; readonly total: number };
+  readonly group?: string;
+  readonly attempt?: number;
 }): Promise<string> {
   const content = buildTranscript({
     runId: args.runId,
@@ -1036,16 +1118,108 @@ async function persistTranscript(args: {
     truncated: args.truncated,
     finishedAt: args.finishedAt,
   });
-  // OpenCode 兼容主会话（ADR-0072）：原生真源不动，另写 `<runDir>/opencode/`。
-  // 父会话无 `seedCount`（全量），`subagents` 让 viewer 能点进各子会话。
-  const compat = buildOpenCodeSession({
-    info: content.info,
-    systemPrompt: args.systemPrompt,
-    messages: args.capture.messages,
-    ...(args.subagents.length > 0 ? { subagents: args.subagents } : {}),
+  sessionAddTranscript(content, {
+    parentSessionId: null,
+    site: "main",
+    ...(args.shard !== undefined ? { shard: args.shard.index } : {}),
+    ...(args.group !== undefined ? { group: args.group } : {}),
+    ...(args.attempt !== undefined ? { attempt: args.attempt } : {}),
   });
-  await writeOpenCodeSession(args.runDir, compat);
+  if (args.opencodeCompat) {
+    // OpenCode 兼容主会话（ADR-0072）：原生真源不动，另写 `<runDir>/opencode/`。
+    // 父会话无 `seedCount`（全量），`subagents` 让 viewer 能点进各子会话。
+    const compat = buildOpenCodeSession({
+      info: content.info,
+      systemPrompt: args.systemPrompt,
+      messages: args.capture.messages,
+      ...(args.subagents.length > 0 ? { subagents: args.subagents } : {}),
+    });
+    await writeOpenCodeSession(args.runDir, compat);
+  }
+  if (!args.legacyNative) {
+    return "";
+  }
   return writeTranscript(args.runDir, content);
+}
+
+/** 把审计中的过滤/门禁/预算事实投影为统一会话事件（统一文件数据流）。 */
+function emitAuditEvents(
+  audit: RunAudit,
+  base: {
+    readonly sessionId: string;
+    readonly shard?: number;
+    readonly group?: string;
+    readonly attempt?: number;
+  },
+): void {
+  const fields = {
+    sessionId: base.sessionId,
+    ...(base.shard !== undefined ? { shard: base.shard } : {}),
+    ...(base.group !== undefined ? { group: base.group } : {}),
+    ...(base.attempt !== undefined ? { attempt: base.attempt } : {}),
+  };
+  for (const rejection of audit.rejections) {
+    sessionEmit(
+      "candidate.reject",
+      { stage: rejection.stage, reason: rejection.reason },
+      { ...fields, candidateId: rejection.candidateId },
+    );
+  }
+  for (const record of audit.candidateNormalizations ?? []) {
+    sessionEmit(
+      "candidate.normalize",
+      { round: record.round, fields: record.fields, source: record.source },
+      { ...fields, candidateId: record.candidateId, round: record.round },
+    );
+  }
+  for (const repair of audit.pathRepairs ?? []) {
+    sessionEmit("path.repair", repair, { ...fields, path: repair.to });
+  }
+  if (audit.genericReview !== undefined) {
+    sessionEmit("generic.suppress", audit.genericReview, fields);
+  }
+  if (audit.tipsFilter !== undefined) {
+    sessionEmit("tips.filter", audit.tipsFilter, fields);
+  }
+  if (audit.severityFilter !== undefined) {
+    sessionEmit("severity.filter", audit.severityFilter, fields);
+  }
+  if (audit.evidenceGrounding !== undefined) {
+    sessionEmit("evidence.check", audit.evidenceGrounding, fields);
+  }
+  if (audit.coverage !== undefined) {
+    sessionEmit("coverage.update", audit.coverage, fields);
+  }
+  if (audit.coverageRepair !== undefined && audit.coverageRepair.enabled) {
+    sessionEmit("coverage.repair", audit.coverageRepair, fields);
+  }
+  if (audit.retrievalBudget !== undefined) {
+    const budget = audit.retrievalBudget;
+    if (budget.readSkips > 0 || budget.searchSkips > 0) {
+      sessionEmit("budget.skip", budget, fields);
+    }
+  }
+  if (audit.toolBudget !== undefined) {
+    const denied = audit.toolBudget.denied;
+    if (Object.values(denied).some((count) => count > 0)) {
+      sessionEmit("budget.skip", { toolBudget: audit.toolBudget }, fields);
+    }
+  }
+  for (const skill of audit.skillPassLog ?? []) {
+    if (skill.mergedCount > 0 || skill.status !== "ok") {
+      sessionEmit("skill.merge", skill, {
+        ...fields,
+        skill: skill.skill,
+        round: skill.round,
+      });
+    }
+  }
+  if (audit.modelFallback !== undefined) {
+    sessionEmit("model.fallback", audit.modelFallback, fields);
+  }
+  for (const truncation of audit.shardTruncation ?? []) {
+    sessionEmit("shard.truncate", truncation, { ...fields, path: truncation.path });
+  }
 }
 
 /** 检视意见导出落盘：`<runDir>/reviews_all.json`；失败抛错 */

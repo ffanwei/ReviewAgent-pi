@@ -382,6 +382,12 @@ function minimalConfigText(options: RunBinOptions): string {
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
       limits: {
         findingScope: { enabled: false },
+        sessionArtifacts: {
+          opencodeCompat: true,
+          opencodeTrace: true,
+          cwdIndex: true,
+          legacyNativeTranscripts: true,
+        },
         ...(options.boundaryMaxDiffChars !== undefined
           ? { boundary: { maxDiffChars: options.boundaryMaxDiffChars } }
           : {}),
@@ -2413,7 +2419,7 @@ test(
 
       // 配置文件缺席 + 空 HOME：export 仍应工作（不加载配置是硬约束）。
       // ADR-0072：缺省返回 OpenCode 兼容版（runs/opencode/），--native 返回原生。
-      const compatMain = path.join(path.dirname(main), "opencode", path.basename(main));
+      const unifiedMain = path.join(path.dirname(main), `session-${outcome.runId}.jsonl`);
       const absentConfig = path.join(cwd, "absent.jsonc");
       const exportRun = await runBin(["export"], {
         cwd,
@@ -2422,7 +2428,8 @@ test(
         timeoutMs: 30_000,
       });
       expect(exportRun.status).toBe(0);
-      expect(exportRun.stdout).toBe(`${compatMain}\n`);
+      expect(exportRun.stdout).toBe(`${unifiedMain}\n`);
+      expect(existsSync(unifiedMain)).toBe(true);
       expect(exportRun.stderr).toBe("");
 
       const nativeRun = await runBin(["export", "--native"], {
@@ -2433,6 +2440,29 @@ test(
       });
       expect(nativeRun.status).toBe(0);
       expect(nativeRun.stdout).toBe(`${main}\n`);
+
+      // --jsonl：显式导出统一检视会话 JSONL（与缺省同一文件）
+      const jsonlRun = await runBin(["export", "--jsonl"], {
+        cwd,
+        appendConfigArg: false,
+        configPath: absentConfig,
+        timeoutMs: 30_000,
+      });
+      expect(jsonlRun.status).toBe(0);
+      expect(jsonlRun.stdout).toBe(`${unifiedMain}\n`);
+
+      // --html：生成内嵌原始 JSONL 的单文件回放页，单行打印 HTML 路径
+      const htmlRun = await runBin(["export", "--html"], {
+        cwd,
+        appendConfigArg: false,
+        configPath: absentConfig,
+        timeoutMs: 30_000,
+      });
+      const htmlFile = path.join(path.dirname(unifiedMain), `${CLI_TASK_ID}_session.html`);
+      expect(htmlRun.status).toBe(0);
+      expect(htmlRun.stdout).toBe(`${htmlFile}\n`);
+      expect(existsSync(htmlFile)).toBe(true);
+      expect(readFileSync(htmlFile, "utf8")).toContain("window.__SESSION_EMBED__ = {");
 
       // --path：平铺复制到 cwd 下的目录，返回复制后的绝对路径（--native 复制原生）
       const copyRun = await runBin(["export", "--native", "--path", "sessions"], {
@@ -2514,7 +2544,16 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000, concurrency: 1 }, findingScope: { enabled: false } },
+          limits: {
+            split: { maxShardChars: 10_000, concurrency: 1 },
+            findingScope: { enabled: false },
+            sessionArtifacts: {
+              opencodeCompat: true,
+              opencodeTrace: true,
+              cwdIndex: true,
+              legacyNativeTranscripts: true,
+            },
+          },
         },
         null,
         2,
@@ -2646,10 +2685,9 @@ test(
         timeoutMs: 30_000,
       });
       expect(exportRun.status).toBe(0);
-      const compatMains = index.mains.map((file: string) =>
-        path.join(path.dirname(file), "opencode", path.basename(file)),
-      );
-      expect(exportRun.stdout).toBe(`${compatMains.join(", ")}\n`);
+      const unifiedMain = path.join(runsDir, `session-${outcome.runId}.jsonl`);
+      expect(exportRun.stdout).toBe(`${unifiedMain}\n`);
+      expect(existsSync(unifiedMain)).toBe(true);
 
       // 生命周期聚合会话（ADR-0073）：opencode/lifecycle-<runId>.json 存在，
       // 各 shard 主会话的 parentID 指向它（成为其子会话）。
@@ -5381,4 +5419,91 @@ test(
     }
   },
   120_000,
+);
+
+// ---- 统一检视会话（Unified Review Session）----
+test(
+  "统一检视会话：默认只写 session-<runId>.jsonl，旧 session 产物默认关闭",
+  async () => {
+    const stub = await startLoopbackStub(oneFindingCorpus());
+    try {
+      const cwd = makeTempDir("review-pi-cli-unified-");
+      const outDir = makeTempDir("review-pi-cli-out-");
+      const mrFile = writeMr(goldenFixture("vul4j-1.diff"));
+      const configText = `${JSON.stringify(
+        {
+          version: 1,
+          reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
+          limits: { findingScope: { enabled: false } },
+        },
+        null,
+        2,
+      )}\n`;
+      const run = await runBin(
+        [
+          "review",
+          "--repo",
+          repoFixturePath("sample"),
+          "--mr-diff",
+          mrFile,
+          "--taskId",
+          CLI_TASK_ID,
+          "--tasks-dir",
+          outDir,
+        ],
+        { cwd, configText },
+      );
+      expect(run.status).toBe(0);
+      const outcome = JSON.parse(run.stdout) as { runId: string };
+      const runsDir = cliRunsDir(outDir);
+      const unified = path.join(runsDir, `session-${outcome.runId}.jsonl`);
+      expect(existsSync(unified)).toBe(true);
+      // 默认四类旧 session 产物不生成
+      expect(existsSync(path.join(runsDir, `session-${outcome.runId}.json`))).toBe(false);
+      expect(existsSync(path.join(runsDir, "opencode"))).toBe(false);
+      expect(existsSync(path.join(runsDir, "opencode-trace"))).toBe(false);
+      expect(existsSync(path.join(cwd, ".review-pi-session.json"))).toBe(false);
+
+      const record = JSON.parse(readFileSync(path.join(runsDir, "run.json"), "utf8")) as {
+        sessionFile?: string;
+      };
+      expect(record.sessionFile).toBe(`session-${outcome.runId}.jsonl`);
+
+      const lines = readFileSync(unified, "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines[0]).toMatchObject({
+        type: "meta",
+        schemaVersion: 1,
+        kind: "review-session",
+        runId: outcome.runId,
+        taskId: CLI_TASK_ID,
+        caseId: "VUL4J-1",
+        source: "mr",
+        command: "review",
+      });
+      const events = lines.filter((line) => line.type === "event");
+      const kinds = new Set(events.map((line) => line.kind as string));
+      for (const kind of ["run.start", "llm.request", "llm.response", "message", "phase.start", "span.start"]) {
+        expect(kinds.has(kind), `missing ${kind}`).toBe(true);
+      }
+      expect(lines.some((line) => line.type === "session")).toBe(true);
+      expect(lines.at(-2)).toMatchObject({ type: "snapshot" });
+      expect(lines.at(-1)).toMatchObject({
+        type: "run.end",
+        runId: outcome.runId,
+        status: "succeeded",
+      });
+      // 凭据禁止落盘
+      expect(readFileSync(unified, "utf8")).not.toContain(SENTINEL_KEY);
+      // 序号 / 事件 ID 唯一递增
+      const seqs = lines.map((line) => line.seq as number);
+      expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    } finally {
+      await stub.close();
+    }
+  },
+  180_000,
 );

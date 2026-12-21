@@ -975,7 +975,7 @@ test("USAGE_TEXT：宣告六个子命令（stderr 错误路径同款文案，单
   expect(USAGE_TEXT).toContain("review-pi smoke");
   expect(USAGE_TEXT).toContain("review-pi config <init|show>");
   // export（ADR-0036 / ADR-0072）：四个旗标都在用法面
-  expect(USAGE_TEXT).toContain("review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]");
+  expect(USAGE_TEXT).toContain("review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--jsonl | --html] [--native] [--opencode] [--trace <dir>]");
   // repo-review：全仓扫描产品命令；repo-spike 保留为兼容别名
   expect(USAGE_TEXT).toContain("review-pi repo-review --repo <path>");
   expect(USAGE_TEXT).toContain("review-pi repo-spike --repo <path>");
@@ -1090,6 +1090,48 @@ test("export 子命令：有值旗标全可选 + --native 布尔旗标 + --trace
   expect(parseCliArgs(["export", "--native", "--native"])).toEqual({
     ok: false,
     message: "duplicate flag --native",
+  });
+  expect(parseCliArgs(["export", "--jsonl"])).toEqual({
+    ok: true,
+    command: "export",
+    args: { jsonl: true },
+  });
+  expect(parseCliArgs(["export", "--html"])).toEqual({
+    ok: true,
+    command: "export",
+    args: { html: true },
+  });
+  expect(parseCliArgs(["export", "--html", "--path", "out"])).toEqual({
+    ok: true,
+    command: "export",
+    args: { html: true, destPath: "out" },
+  });
+});
+
+test("export 子命令：格式旗标互斥与重复检测", () => {
+  expect(parseCliArgs(["export", "--jsonl", "--html"])).toEqual({
+    ok: false,
+    message: "--jsonl and --html are mutually exclusive",
+  });
+  expect(parseCliArgs(["export", "--html", "--native"])).toEqual({
+    ok: false,
+    message: "--html and --native are mutually exclusive",
+  });
+  expect(parseCliArgs(["export", "--jsonl", "--opencode"])).toEqual({
+    ok: false,
+    message: "--jsonl and --opencode are mutually exclusive",
+  });
+  expect(parseCliArgs(["export", "--html", "--trace", "out"])).toEqual({
+    ok: false,
+    message: "--html and --trace are mutually exclusive",
+  });
+  expect(parseCliArgs(["export", "--jsonl", "--jsonl"])).toEqual({
+    ok: false,
+    message: "duplicate flag --jsonl",
+  });
+  expect(parseCliArgs(["export", "--html", "--html"])).toEqual({
+    ok: false,
+    message: "duplicate flag --html",
   });
 });
 

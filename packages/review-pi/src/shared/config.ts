@@ -1064,6 +1064,14 @@ ${excludeGlobLines}
     // 头部白名单的网关拒收时把它关掉。PR（MR review）默认关；REPO
     // （repo-review）默认开。
     "sessionAffinity": { "mr": false, "repo": true },
+    // 统一检视会话 runs/session-<runId>.jsonl 恒生成；旧 session 产物默认关闭，
+    // 避免重复落盘。需要 OpenCode 导入 / trace viewer 时再显式打开。
+    "sessionArtifacts": {
+      "opencodeCompat": false,
+      "opencodeTrace": false,
+      "cwdIndex": false,
+      "legacyNativeTranscripts": false
+    },
     // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
     // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
     // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；

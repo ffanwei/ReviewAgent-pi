@@ -25,6 +25,7 @@ import { withRequestTimelineAppend, runWithRequestTimelineScope } from "../obser
 import { createUsageLedger, createUsageScope, type UsageLedger } from "../observability/usage-ledger.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
+import { sessionEmit, sessionEndSpan, sessionStartSpan } from "../observability/session-record.js";
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
 import { splitDiffIntoFileBlocks } from "./mr-input.js";
 import type { RepoSnapshotSideRecord } from "./repo-side.js";
@@ -61,6 +62,9 @@ export interface ReviewRunContext {
   readonly liteTrigger?: string;
   /** Skill-only 检视模式（ADR-0153；缺省 false = 现状） */
   readonly skillOnly?: boolean;
+  /** 统一检视会话：Repo 组标识（slug，如 g001-native-src）与重试 attempt。 */
+  readonly sessionGroup?: string;
+  readonly sessionAttempt?: number;
   /** 数据源标识：MR = `mr`，全仓扫描 = `repo-scan`（缺省按 `mr` 处理）。 */
   readonly source?: ExperimentSource;
   readonly apiKey: string;
@@ -129,6 +133,9 @@ export interface ResolvedRunSettings {
   readonly repoSnapshotSide?: RepoSnapshotSideRecord;
   /** 外部取消信号（ADR-0149）：MR 总硬截止 / 调用方取消；缺省不取消 */
   readonly abortSignal?: AbortSignal;
+  /** 统一检视会话：Repo 组 / attempt（缺省缺席） */
+  readonly sessionGroup?: string;
+  readonly sessionAttempt?: number;
 }
 
 /**
@@ -164,6 +171,8 @@ export async function buildRunContext(
     ...(resolved.lite === true ? { lite: true } : {}),
     ...(resolved.liteTrigger !== undefined ? { liteTrigger: resolved.liteTrigger } : {}),
     ...(input.skillOnly === true ? { skillOnly: true } : {}),
+    ...(input.sessionGroup !== undefined ? { sessionGroup: input.sessionGroup } : {}),
+    ...(input.sessionAttempt !== undefined ? { sessionAttempt: input.sessionAttempt } : {}),
     ...(resolved.repoSnapshotSide !== undefined
       ? { repoSnapshotSide: resolved.repoSnapshotSide }
       : {}),
@@ -319,6 +328,19 @@ function passConcurrency(value: number | undefined, total: number): number {
   return Math.min(requested, Math.max(total, 1));
 }
 
+function passSessionFields(
+  context: ReviewRunContext,
+  descriptor: PassDescriptor,
+  slot: number,
+): Record<string, unknown> {
+  return {
+    ...(descriptor.kind === "shard" ? { shard: descriptor.shard.index } : {}),
+    ...(context.sessionGroup !== undefined ? { group: context.sessionGroup } : {}),
+    ...(context.sessionAttempt !== undefined ? { attempt: context.sessionAttempt } : {}),
+    slot,
+  };
+}
+
 async function runPassesSerial(
   context: ReviewRunContext,
   descriptors: readonly PassDescriptor[],
@@ -339,6 +361,9 @@ async function runPassesSerial(
     }
     const built = buildPass(context, descriptor, startedAt);
     const observer = observePassEmit(built.input.emit, now);
+    const sessionFields = passSessionFields(context, descriptor, 1);
+    const spanId = sessionStartSpan("pass", sessionFields, { kind: descriptor.kind, label: built.label });
+    sessionEmit("pass.start", { kind: descriptor.kind, label: built.label }, { ...sessionFields, spanId });
     const passPromise = withPassLogScope(descriptor, built.runDir, () =>
       runPass({ ...built.input, emit: observer.emit }),
     );
@@ -364,6 +389,15 @@ async function runPassesSerial(
       continue;
     }
     const observed = observer.finish(pass.finishedAt.getTime());
+    sessionEmit(
+      "pass.end",
+      { kind: descriptor.kind, label: built.label, status: "ok", runId: pass.runId },
+      { ...sessionFields, spanId },
+    );
+    sessionEndSpan(spanId, {
+      status: "ok",
+      durationMs: pass.finishedAt.getTime() - built.input.startedAt.getTime(),
+    });
 
     // 片级上报缝（ADR-0045）：该片 findings 定型、下一片开始前（串行 await）。
     // 报文载荷生成是一次性模型调用，续写本片已关闭的时间线（ADR-0076）。
@@ -504,7 +538,7 @@ async function runPassesConcurrent(
     });
   };
 
-  const worker = async (): Promise<void> => {
+  const worker = async (slot: number): Promise<void> => {
     while (!dispatchStopped && failedIndex === Number.POSITIVE_INFINITY) {
       const index = nextIndex;
       nextIndex += 1;
@@ -525,6 +559,9 @@ async function runPassesConcurrent(
       }
       const built = buildPass(context, descriptor, context.startedAt);
       const observer = observePassEmit(built.input.emit, now);
+      const sessionFields = passSessionFields(context, descriptor, slot);
+      const spanId = sessionStartSpan("pass", sessionFields, { kind: descriptor.kind, label: built.label });
+      sessionEmit("pass.start", { kind: descriptor.kind, label: built.label }, { ...sessionFields, spanId });
       try {
         // 时间线 sink 是 AsyncLocalStorage 作用域内的单值：并发遍各写各的
         // `request-timeline.jsonl`，不会互相覆盖。
@@ -544,6 +581,15 @@ async function runPassesConcurrent(
           return;
         }
         const observed = observer.finish(pass.finishedAt.getTime());
+        sessionEmit(
+          "pass.end",
+          { kind: descriptor.kind, label: built.label, status: "ok", runId: pass.runId },
+          { ...sessionFields, spanId },
+        );
+        sessionEndSpan(spanId, {
+          status: "ok",
+          durationMs: pass.finishedAt.getTime() - built.input.startedAt.getTime(),
+        });
         passes[index] = pass;
         timings[index] = {
           phaseSpans: observed.phaseSpans,
@@ -568,6 +614,16 @@ async function runPassesConcurrent(
           }),
         );
       } catch (error) {
+        const aborted = descriptor.kind === "shard" && context.abortSignal?.aborted === true;
+        sessionEmit(
+          "pass.end",
+          { kind: descriptor.kind, label: built.label, status: aborted ? "aborted" : "failed" },
+          { ...sessionFields, spanId },
+        );
+        sessionEndSpan(spanId, {
+          status: aborted ? "aborted" : "failed",
+          ...(error instanceof Error ? { error: error.message } : {}),
+        });
         // 总硬截止 / 外部取消：在飞片记 aborted，停止派发；不能把取消
         // 误记成片失败（ADR-0149）。
         if (descriptor.kind === "shard" && context.abortSignal?.aborted === true) {
@@ -585,7 +641,9 @@ async function runPassesConcurrent(
     }
   };
 
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  await Promise.all(
+    Array.from({ length: concurrency }, (_, workerIndex) => worker(workerIndex + 1)),
+  );
   await Promise.all(callbackDone);
   const failure = failures.reduce<{ readonly index: number; readonly error: unknown } | undefined>(
     (best, current) => (best === undefined || current.index < best.index ? current : best),
@@ -707,6 +765,8 @@ export function buildPass(
     ...(context.lite === true ? { lite: true } : {}),
     ...(context.liteTrigger !== undefined ? { liteTrigger: context.liteTrigger } : {}),
     ...(context.skillOnly === true ? { skillOnly: true } : {}),
+    ...(context.sessionGroup !== undefined ? { sessionGroup: context.sessionGroup } : {}),
+    ...(context.sessionAttempt !== undefined ? { sessionAttempt: context.sessionAttempt } : {}),
     apiKey: context.apiKey,
     fetch: context.fetch,
     runtime: context.runtime,

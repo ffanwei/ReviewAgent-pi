@@ -17,6 +17,15 @@ import { resolveReviewerEndpoint } from "../provider/reviewer-endpoint.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { runRepoSpike } from "../repo-spike/run.js";
 import { runDirPath } from "../run/run-record.js";
+import {
+  SESSION_RECORD_KIND,
+  SESSION_RECORD_SCHEMA_VERSION,
+  UnifiedSessionCollector,
+  sessionAttachRunId,
+  sessionEmit,
+  sessionRunIdFromDate,
+  setSessionRecordSink,
+} from "../observability/session-record.js";
 import { writeRunTrace } from "../export/trace-export.js";
 import {
   createHistoryInvalidationRunner,
@@ -147,6 +156,29 @@ export async function runRepoSpikeCommand(
       ? modelIdForGateway(rawModel, config.reviewer.stripModelPrefix)
       : undefined;
 
+  const sessionCollector = new UnifiedSessionCollector({
+    runsDir: runDirPath(outDir),
+    meta: {
+      kind: SESSION_RECORD_KIND,
+      schemaVersion: SESSION_RECORD_SCHEMA_VERSION,
+      generatedBy: {
+        name: "review-pi",
+        version: REVIEW_PI_VERSION,
+        node: process.version,
+      },
+      taskId: args.taskId,
+      caseId: args.taskId,
+      source: "repo-scan",
+      command: "repo-review",
+      repo: { path: common.repoPath, cwd: process.cwd() },
+      model: { id: modelId, baseUrl: endpoint.baseUrl },
+      config: { path: config.path, digest: config.digest },
+      startedAt: Date.now(),
+    },
+  });
+  setSessionRecordSink(sessionCollector);
+  let repoSessionStatus: "succeeded" | "failed" | "skipped" = "failed";
+  let repoSessionError: unknown;
   // MCP 业务上报（ADR-0117）：与 PR 共用 `mcp.report.server`；建连失败只降级，
   // 不影响检视。事件通道（`mcp.report.tool`）不接——全仓只调四个业务 tool。
   const reportConfig = resolveReportConfig(config);
@@ -160,7 +192,25 @@ export async function runRepoSpikeCommand(
       reporter = await createMcpReporter({
         config: reportConfig,
         clientVersion: REVIEW_PI_VERSION,
-        onTaskCall: (trace) => mcpCallLog.record(trace),
+        onTaskCall: (trace) => {
+          mcpCallLog.record(trace);
+          sessionEmit(
+            "mcp.call",
+            { tool: trace.tool, arguments: trace.arguments },
+            { site: "mcp", ts: trace.startedAt },
+          );
+          sessionEmit(
+            "mcp.result",
+            {
+              tool: trace.tool,
+              ok: trace.ok,
+              ...(trace.reason !== undefined ? { reason: trace.reason } : {}),
+              ...(trace.responseText !== undefined ? { responseText: trace.responseText } : {}),
+              durationMs: trace.durationMs,
+            },
+            { site: "mcp", ts: trace.startedAt + trace.durationMs },
+          );
+        },
       });
     } catch (error) {
       log(`review-pi: MCP 上报不可用（${describeReportFailure(error)}），继续检视`);
@@ -291,11 +341,13 @@ export async function runRepoSpikeCommand(
       toolBudget: config.limits.toolBudget,
       // ST-01：会话亲和按用户配置（repo 维默认开）
       sessionAffinity: config.limits.sessionAffinity,
+      sessionArtifacts: config.limits.sessionArtifacts,
       repoScanTimeouts: settings.timeouts,
       repoScanRetry: settings.retry,
       repoScanRetrievalMaxReadChars: settings.retrievalMaxReadChars,
       onGroupReviewed,
     });
+    repoSessionStatus = "succeeded";
     // 任务级意见文件（ADR-0152）：
     // - submit = 本次实际逐文件投递结果；
     // - eval = 本地过滤口径（genericReview + 置信度 + 严重级），code 不可读
@@ -331,15 +383,17 @@ export async function runRepoSpikeCommand(
     }
     // opencode-trace（ADR-0074 / ADR-0152）：与 MR 同形，落在任务级
     // `<out>/runs/opencode-trace/`；源路径来自任务级 `run.json.groups[]`。
-    try {
-      const artifacts = await readTaskTraceArtifacts(outDir);
-      if (artifacts.length > 0) {
-        await writeRunTrace(runDirPath(outDir), artifacts);
+    if (config.limits.sessionArtifacts.opencodeTrace) {
+      try {
+        const artifacts = await readTaskTraceArtifacts(outDir);
+        if (artifacts.length > 0) {
+          await writeRunTrace(runDirPath(outDir), artifacts);
+        }
+      } catch (error) {
+        log(
+          `review-pi: opencode-trace 写入失败（${describeReportFailure(error)}），不影响检视结果`,
+        );
       }
-    } catch (error) {
-      log(
-        `review-pi: opencode-trace 写入失败（${describeReportFailure(error)}），不影响检视结果`,
-      );
     }
     if (invalidation !== undefined) {
       // 先让每批的 currentTips 落定，再收尾汇总：已上报的批次不再补发，
@@ -380,6 +434,32 @@ export async function runRepoSpikeCommand(
       }
     }
     await reporter?.close().catch(() => undefined);
+    try {
+      if (!sessionCollector.hasRunId()) {
+        sessionAttachRunId(repoRunId ?? sessionRunIdFromDate(new Date()));
+      }
+      const snapshot = await readJsonFile(path.join(outDir, "repo-review-result.json"));
+      sessionCollector.finalize({
+        status: repoSessionStatus,
+        ...(repoSessionError !== undefined ? { error: repoSessionError } : {}),
+        snapshot: snapshot ?? {},
+        finishedAt: Date.now(),
+      });
+    } catch (error) {
+      log(
+        `review-pi: 统一检视会话收尾失败（${error instanceof Error ? error.message : String(error)}），继续`,
+      );
+    } finally {
+      setSessionRecordSink(null);
+    }
+  }
+}
+
+async function readJsonFile(pathValue: string): Promise<unknown | undefined> {
+  try {
+    return JSON.parse(await readFile(pathValue, "utf8")) as unknown;
+  } catch {
+    return undefined;
   }
 }
 
