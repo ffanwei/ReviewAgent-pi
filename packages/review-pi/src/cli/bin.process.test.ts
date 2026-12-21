@@ -2441,6 +2441,29 @@ test(
       expect(nativeRun.status).toBe(0);
       expect(nativeRun.stdout).toBe(`${main}\n`);
 
+      // --jsonl：显式导出统一检视会话 JSONL（与缺省同一文件）
+      const jsonlRun = await runBin(["export", "--jsonl"], {
+        cwd,
+        appendConfigArg: false,
+        configPath: absentConfig,
+        timeoutMs: 30_000,
+      });
+      expect(jsonlRun.status).toBe(0);
+      expect(jsonlRun.stdout).toBe(`${unifiedMain}\n`);
+
+      // --html：生成内嵌原始 JSONL 的单文件回放页，单行打印 HTML 路径
+      const htmlRun = await runBin(["export", "--html"], {
+        cwd,
+        appendConfigArg: false,
+        configPath: absentConfig,
+        timeoutMs: 30_000,
+      });
+      const htmlFile = path.join(path.dirname(unifiedMain), `${CLI_TASK_ID}_session.html`);
+      expect(htmlRun.status).toBe(0);
+      expect(htmlRun.stdout).toBe(`${htmlFile}\n`);
+      expect(existsSync(htmlFile)).toBe(true);
+      expect(readFileSync(htmlFile, "utf8")).toContain("window.__SESSION_EMBED__ = {");
+
       // --path：平铺复制到 cwd 下的目录，返回复制后的绝对路径（--native 复制原生）
       const copyRun = await runBin(["export", "--native", "--path", "sessions"], {
         cwd,

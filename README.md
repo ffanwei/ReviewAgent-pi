@@ -193,9 +193,13 @@ review-pi review \
 每次 `review` 成功后在**执行目录**写一份隐藏索引 `.review-pi-session.json`（只有绝对路径与 runId，不含检视内容；重复执行整份覆盖；`version: 2` 起主转录是 `mains[]`，读取端兼容 v1 的单个 `main`）。`export` 直接读它：
 
 ```bash
-review-pi export                      # 缺省返回 OpenCode 兼容版（<runs>/opencode/…），单行、逗号 + 空格分隔：单遍主 session 在前、skill 依次在后；分片 s01 主 → s01 skill → s02 主 → …
-review-pi export --native             # 返回 pi 原生转录
-review-pi export --path ./sessions    # 复制所选表示到该目录（平铺、同名覆盖），返回复制后的路径；复制兼容版时目标目录多一份 manifest.json
+review-pi export                      # 缺省返回统一检视会话 JSONL（runs/session-<runId>.jsonl）；旧 run 无统一会话时回退 OpenCode 兼容版
+review-pi export --jsonl              # 显式导出统一检视会话 JSONL（要求本次 run 有统一会话，不回退旧格式）
+review-pi export --html               # 生成内嵌原始 JSONL 的单文件 HTML 回放页（缺省写 runs/<taskId>_session.html，可离线打开并导出原始 JSONL）
+review-pi export --html --path ./out  # 把 HTML 回放页写到指定目录（平铺、同名覆盖），返回最终 HTML 路径
+review-pi export --native             # 返回 pi 原生转录（旧表示兼容）
+review-pi export --opencode           # 返回 OpenCode 兼容版转录（旧表示兼容）
+review-pi export --jsonl --path ./sessions  # 统一 JSONL 复制为 <taskId>_session.jsonl（平铺、同名覆盖），返回复制后的路径
 review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任务最新一次 run
 ```
 
@@ -203,7 +207,8 @@ review-pi export --taskId change-001  # 不经索引：去 tasks 根下读该任
 - `--taskId` 的 tasks 根判定：cwd 索引里的 `tasksDir` → `--tasks-dir <dir>` → 配置 `tasksDir` → 缺省根；同目录有索引时以索引里的绝对根为准（想让 `--tasks-dir` 生效，请在无索引的目录执行）。
 - 只认**最新一次 run**（`run.json` 每次覆盖）。
 - 索引是隐藏文件，**别提交进仓库**；`export` 找不到索引 / 任务 / 文件时 `exit 1` 并给人话原因（不返回幽灵路径）。
-- `--path` 目标目录不存在则创建（相对 cwd），**平铺、保留原文件名、同名覆盖**；输出改为复制后的绝对路径。
+- `--path` 目标目录不存在则创建（相对 cwd），**平铺、同名覆盖**；统一 JSONL 复制为 `<taskId>_session.jsonl`，旧原生/兼容转录保留原文件名；输出改为复制后的绝对路径。
+- 格式旗标 `--jsonl` / `--html` 互斥，且不能与 `--native` / `--opencode` / `--trace` 同用；缺省（不带格式旗标）保持统一 JSONL 优先、旧 run 回退兼容。`--html` 内嵌的原始 JSONL 经 gzip+base64 原样保存，页面可离线查看回放并原样导出 `.jsonl`。
 
 ### 4. 清理 tasks（`clean`）
 
