@@ -9,7 +9,15 @@
 
 | ID | 任务 | 状态 | 验收证据 | 讨论 |
 |---|---|---|---|---|
-| — | 待立项（候选方向见 CRB 根因分析 §9 H1–H9） | — | — | — |
+| RQ-01 | H1（高）输出选择层：显著性/价值排序 + per-PR 预算 + 合并去重 | TODO | — | [discussion](issues/RQ-01/discussion.md) · [ticket](issues/RQ-01/ticket.md) |
+| RQ-02 | H2（中）收紧“存疑也报/放开类型”提示（balanced/recall 负收益） | TODO | — | [discussion](issues/RQ-02/discussion.md) · [ticket](issues/RQ-02/ticket.md) |
+| RQ-03 | H3（中）置信度校准与发布门控 | TODO | — | [discussion](issues/RQ-03/discussion.md) · [ticket](issues/RQ-03/ticket.md) |
+| RQ-04 | H4（高）per-PR 数量预算与跨 shard 去重/合并 | TODO | — | [discussion](issues/RQ-04/discussion.md) · [ticket](issues/RQ-04/ticket.md) |
+| RQ-05 | H5（中）P6 来源闸对 moved code 的放宽 | TODO | — | [discussion](issues/RQ-05/discussion.md) · [ticket](issues/RQ-05/ticket.md) |
+| RQ-06 | H6（中低）evidence grounding 严格/丢弃对照 | TODO | — | [discussion](issues/RQ-06/discussion.md) · [ticket](issues/RQ-06/ticket.md) |
+| RQ-07 | H7（中）判分/产品口径统一（reviews_all vs reviews_eval） | TODO | — | [discussion](issues/RQ-07/discussion.md) · [ticket](issues/RQ-07/ticket.md) |
+| RQ-08 | H8（低/外部依赖）规则 Skill / skill-only 路径与模型变量补测 | TODO | — | [discussion](issues/RQ-08/discussion.md) · [ticket](issues/RQ-08/ticket.md) |
+| RQ-09 | H9（低/工装）数据与工装噪声、testFiles.skip 口径 | TODO | — | [discussion](issues/RQ-09/discussion.md) · [ticket](issues/RQ-09/ticket.md) |
 
 ## 背景入口
 
