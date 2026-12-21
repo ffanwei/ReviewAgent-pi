@@ -115,8 +115,8 @@ export interface ShardRecord {
   readonly usage: LlmUsage;
   readonly rounds: number;
   readonly toolCalls: number;
-  /** 片内主转录：相对 `<runsRoot>/runs` 的 POSIX 路径（export 寻址用） */
-  readonly transcriptFile: string;
+  /** 片内主转录：相对 `<runsRoot>/runs` 的 POSIX 路径（export 寻址用；旧产物关闭时缺席） */
+  readonly transcriptFile?: string;
   /** 片内完整审计：相对 `<runsRoot>/audit` 的 POSIX 路径（不是 runs 根） */
   readonly auditFile: string;
   /** 全局边界护栏派生的降级文案（未降级省键） */
@@ -158,6 +158,8 @@ export interface RunRecord {
    * 2 = 任务级双树 + `runs/<kind>/<unit>/<execution>/`。
    */
   readonly layoutVersion?: 2;
+  /** 统一检视会话文件（相对 `runs/` 的 POSIX 路径；ADR 统一会话入口） */
+  readonly sessionFile?: string;
   readonly source: ExperimentSource;
   readonly caseId: string;
   readonly rep: number;
@@ -190,7 +192,7 @@ export function toRunSnapshot(result: RunResult): RunSnapshot {
     toolCalls: result.toolCalls,
     audit: toAuditLight(result.audit),
     auditPath: result.auditPath ?? "",
-    ...(result.transcriptPath !== undefined
+    ...(result.transcriptPath !== undefined && result.transcriptPath !== ""
       ? { transcriptPath: result.transcriptPath }
       : {}),
     ...(result.domainWarning !== undefined ? { domainWarning: result.domainWarning } : {}),
@@ -244,9 +246,12 @@ export function buildRunRecord(args: {
   readonly groups?: readonly GroupRecord[];
   /** 模型替换留痕（ADR-0080）：只在真发生降级时传入；缺席整键省略 */
   readonly modelFallback?: ModelFallbackRecord;
+  /** 统一检视会话文件（相对 runs/ 的 POSIX 路径） */
+  readonly sessionFile?: string;
 }): RunRecord {
   return {
     layoutVersion: 2,
+    ...(args.sessionFile !== undefined ? { sessionFile: args.sessionFile } : {}),
     source: args.source,
     caseId: args.caseId,
     rep: args.rep,

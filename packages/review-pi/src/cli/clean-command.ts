@@ -22,7 +22,7 @@ import type { CleanCliArgs } from "./args.js";
  *
  * 删除单位：
  * - 缺省 = 整个 `<root>/<taskId>/`；
- * - `--only-logs` = 只删 `session-*.json`、`opencode/`、`opencode-trace/`，
+ * - `--only-logs` = 只删 `session-*.json(l)`、`opencode/`、`opencode-trace/`，
  *   保留 `run.json` / `reviews_*.json` / `mcp.json` / `audit/`。
  */
 
@@ -417,7 +417,7 @@ async function dirBytes(dir: string, warnings: string[]): Promise<number> {
 }
 
 /**
- * `--only-logs` 的删除目标：`runs/` 下（含分片）的 `session-*.json` 与
+ * `--only-logs` 的删除目标：`runs/` 下（含分片）的 `session-*.json(l)` 与
  * `opencode/` / `opencode-trace/` 目录。`audit/`、`run.json`、`reviews_*.json`、
  * `mcp.json`、`review-pi.log` 一律保留。
  */
@@ -448,7 +448,7 @@ async function collectLogTargets(
         } else {
           await walk(target);
         }
-      } else if (entry.isFile() && /^session-.*\.json$/.test(entry.name)) {
+      } else if (entry.isFile() && /^session-.*\.jsonl?$/.test(entry.name)) {
         const stat = await lstat(target).catch(() => undefined);
         if (stat?.isFile()) {
           targets.push({ path: target, bytes: stat.size, recursive: false });

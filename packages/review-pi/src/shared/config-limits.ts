@@ -500,6 +500,17 @@ export interface LanguageRulesLimits {
  * 会话亲和开关（ST-01）：按 PR / Repo 两维独立控制 `X-Session-Id`
  * 路由会话键的发送。PR 默认关、REPO 默认开（见 DEFAULT_LIMITS 注释）。
  */
+export interface SessionArtifactsLimits {
+  /** 旧 OpenCode 兼容会话（`runs/opencode/`） */
+  readonly opencodeCompat: boolean;
+  /** 旧 opencode-trace bundle（`runs/opencode-trace/`） */
+  readonly opencodeTrace: boolean;
+  /** cwd 隐藏索引 `.review-pi-session.json` */
+  readonly cwdIndex: boolean;
+  /** 旧独立原生转录 `session-*.json`（主/子/分片） */
+  readonly legacyNativeTranscripts: boolean;
+}
+
 export interface SessionAffinityLimits {
   readonly mr: boolean;
   readonly repo: boolean;
@@ -581,6 +592,7 @@ export interface Limits {
   readonly repoScan: RepoScanLimits;
   readonly languageRules: LanguageRulesLimits;
   readonly sessionAffinity: SessionAffinityLimits;
+  readonly sessionArtifacts: SessionArtifactsLimits;
   readonly reviewPriority: ReviewPriorityLimits;
   /** RM-02 实验杠杆；缺省 "none"。 */
   readonly priorityExperiment: PriorityExperiment;
@@ -746,6 +758,14 @@ export const DEFAULT_LIMITS: Limits = {
   // ST-01：PR 默认关（生产用户网关多样，拒收风险保守处理）；
   // REPO 默认开（repo-review 模型资源占用大、亲和性差，为提效而加）
   sessionAffinity: { mr: false, repo: true },
+  // 统一检视会话（session-<runId>.jsonl）始终生成；以下旧 session 产物默认关闭，
+  // 避免与统一文件重复。需要旧格式 / OpenCode 导入时再显式打开。
+  sessionArtifacts: {
+    opencodeCompat: false,
+    opencodeTrace: false,
+    cwdIndex: false,
+    legacyNativeTranscripts: false,
+  },
   // 检视优先级（ADR-0155）：MR 缺省 precision（字节冻结现行行为），
   // repo 缺省 balanced。
   reviewPriority: { mr: "precision", repo: "balanced" },
@@ -753,7 +773,7 @@ export const DEFAULT_LIMITS: Limits = {
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity", "reviewPriority", "priorityExperiment"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity", "sessionArtifacts", "reviewPriority", "priorityExperiment"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -872,6 +892,7 @@ const HISTORY_TIPS_KEYS = ["statuses", "semanticVerdict"] as const;
 const HISTORY_TIPS_SEMANTIC_KEYS = ["enabled"] as const;
 const LANGUAGE_RULES_KEYS = ["mr", "repo"] as const;
 const SESSION_AFFINITY_KEYS = ["mr", "repo"] as const;
+const SESSION_ARTIFACTS_KEYS = ["opencodeCompat", "opencodeTrace", "cwdIndex", "legacyNativeTranscripts"] as const;
 const REVIEW_PRIORITY_KEYS = ["mr", "repo"] as const;
 
 
@@ -1648,6 +1669,35 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
+  const sessionArtifactsObj = optionalObject(
+    limits.sessionArtifacts,
+    "limits.sessionArtifacts",
+    warnings,
+  );
+  assertKnownKeys(sessionArtifactsObj, SESSION_ARTIFACTS_KEYS, "limits.sessionArtifacts", warnings);
+  const sessionArtifacts: SessionArtifactsLimits = {
+    opencodeCompat: boolOr(
+      sessionArtifactsObj.opencodeCompat,
+      "limits.sessionArtifacts.opencodeCompat",
+      DEFAULT_LIMITS.sessionArtifacts.opencodeCompat,
+    ),
+    opencodeTrace: boolOr(
+      sessionArtifactsObj.opencodeTrace,
+      "limits.sessionArtifacts.opencodeTrace",
+      DEFAULT_LIMITS.sessionArtifacts.opencodeTrace,
+    ),
+    cwdIndex: boolOr(
+      sessionArtifactsObj.cwdIndex,
+      "limits.sessionArtifacts.cwdIndex",
+      DEFAULT_LIMITS.sessionArtifacts.cwdIndex,
+    ),
+    legacyNativeTranscripts: boolOr(
+      sessionArtifactsObj.legacyNativeTranscripts,
+      "limits.sessionArtifacts.legacyNativeTranscripts",
+      DEFAULT_LIMITS.sessionArtifacts.legacyNativeTranscripts,
+    ),
+  };
+
   const reviewPriorityObj = optionalObject(
     limits.reviewPriority,
     "limits.reviewPriority",
@@ -1711,7 +1761,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     );
   }
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity, reviewPriority, priorityExperiment };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity, sessionArtifacts, reviewPriority, priorityExperiment };
 }
 
 /**

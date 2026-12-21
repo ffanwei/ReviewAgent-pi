@@ -61,6 +61,21 @@ export interface ExportSessionsResult {
 }
 
 export async function exportSessions(input: ExportSessionsInput): Promise<ExportSessionsResult> {
+  if (input.native !== true) {
+    const unified = await unifiedSessionFileOf(input);
+    if (unified !== undefined) {
+      if (input.destPath === undefined) {
+        return { sources: [unified], returned: [unified] };
+      }
+      const copiedTo = resolve(input.cwd, input.destPath);
+      await mkdir(copiedTo, { recursive: true });
+      const target = join(copiedTo, basename(unified));
+      if (resolve(target) !== unified) {
+        await copyFile(unified, target);
+      }
+      return { sources: [unified], returned: [target], copiedTo };
+    }
+  }
   const sessions =
     input.taskId === undefined
       ? sessionsFromIndex(await readSessionIndex(input.cwd))
@@ -96,6 +111,36 @@ export async function exportSessions(input: ExportSessionsInput): Promise<Export
     await writeCompatManifest(copiedTo, sources);
   }
   return { sources, returned, copiedTo };
+}
+
+/** 统一检视会话文件（`run.json.sessionFile`）：存在即优先作为缺省导出表示。 */
+async function unifiedSessionFileOf(input: ExportSessionsInput): Promise<string | undefined> {
+  let runsDir: string | undefined;
+  if (input.taskId !== undefined) {
+    const index = await tryReadSessionIndex(input.cwd).catch(() => undefined);
+    const tasksRoot =
+      index?.tasksDir ??
+      resolveTasksRoot({
+        cwd: input.cwd,
+        ...(input.tasksDir !== undefined ? { tasksDir: input.tasksDir } : {}),
+        configTasksDir: input.configTasksDir ?? null,
+      });
+    runsDir = runDirPath(taskDirPath(tasksRoot, input.taskId));
+  } else {
+    try {
+      const index = await readSessionIndex(input.cwd);
+      runsDir = runDirPath(taskDirPath(index.tasksDir, index.taskId));
+    } catch {
+      return undefined;
+    }
+  }
+  const record = await tryReadJson(join(runsDir, "run.json"));
+  const sessionFile = stringOf((record as Record<string, unknown> | undefined)?.["sessionFile"]);
+  if (sessionFile === undefined) {
+    return undefined;
+  }
+  const file = resolve(runsDir, sessionFile);
+  return (await isFile(file)) ? file : undefined;
 }
 
 /** 原生转录路径 → 同目录 `opencode/` 子目录下的兼容版路径 */

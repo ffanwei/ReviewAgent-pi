@@ -73,6 +73,12 @@ function runtime(overrides: Partial<SplitLimits> = {}): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_LIMITS,
+      sessionArtifacts: {
+        opencodeCompat: true,
+        opencodeTrace: true,
+        cwdIndex: true,
+        legacyNativeTranscripts: true,
+      },
       // golden tree 只关心落点，不关心重试：固定单次尝试。
       retry: { ...DEFAULT_LIMITS.retry, maxAttempts: 1, reviewTurnAttempts: 1 },
       split: { ...DEFAULT_LIMITS.split, ...overrides },

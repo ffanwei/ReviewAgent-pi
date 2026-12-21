@@ -4,6 +4,8 @@ import type { AssistantMessage, FetchFunction } from "@earendil-works/pi-ai";
 import type { Finding } from "../contracts/finding.js";
 import type { LedgerEntry } from "../contracts/ledger.js";
 import type { LlmMessage, LlmUsage } from "../contracts/llm.js";
+import { buildRunId } from "../audit/audit-writer.js";
+import { sessionAttachRunId, sessionEmit } from "../observability/session-record.js";
 import { NO_OP_PROGRESS_SINK, type RunProgressSink } from "../contracts/progress.js";
 import type {
   CandidateNormalizationRecord,
@@ -217,6 +219,9 @@ export interface AgentReviewLoopInputs {
    * 只进时间线行，不进审计 / wire 字节。
    */
   readonly shard?: TimelineShard;
+  /** 统一检视会话：Repo 组 slug / attempt（缺省缺席） */
+  readonly sessionGroup?: string;
+  readonly sessionAttempt?: number;
   /**
    * 用量账本作用域（ADR-0066 收敛）：本 pass 的 Agent / Skill / 一次性调用
    * 统一写这里；缺席 = 直调内核 / 测试，自动建一个独立作用域。
@@ -711,8 +716,38 @@ export async function runAgentReviewLoop(
     onPayload: (payload) => {
       if (firstRequestAt === undefined) {
         firstRequestAt = new Date();
+        if (
+          (inputs.shard === undefined && inputs.reviewMode !== "repo") ||
+          inputs.shard?.index === 1
+        ) {
+          sessionAttachRunId(buildRunId(firstRequestAt));
+        }
       }
-      requests.push(auditWireCapture(payload));
+      const wire = auditWireCapture(payload);
+      requests.push(wire);
+      const requestId = requests.length;
+      const sessionId = `session-${buildRunId(firstRequestAt)}`;
+      sessionEmit(
+        "llm.request",
+        {
+          model: wire.model,
+          effort: wire.effort,
+          messages: wire.messages,
+          tools: wire.tools,
+          wireBody: wire.wireBody,
+        },
+        {
+          sessionId,
+          site: "main",
+          requestId,
+          requestKey: `${sessionId}:r${requestId}`,
+          round,
+          phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+          ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
+          ...(inputs.sessionGroup !== undefined ? { group: inputs.sessionGroup } : {}),
+          ...(inputs.sessionAttempt !== undefined ? { attempt: inputs.sessionAttempt } : {}),
+        },
+      );
       phaseRequestCount += 1;
       requestProgress.start();
     },
@@ -730,6 +765,29 @@ export async function runAgentReviewLoop(
         ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
       });
       requestProgress.end(turnUsage);
+      const sessionId = `session-${buildRunId(firstRequestAt!)}`;
+      const requestId = requests.length;
+      sessionEmit(
+        "llm.response",
+        {
+          messageId: message.responseId ?? null,
+          finish: message.stopReason,
+          ...(message.errorMessage !== undefined ? { errorMessage: message.errorMessage } : {}),
+          usage: turnUsage,
+          contentBlocks: message.content.length,
+        },
+        {
+          sessionId,
+          site: "main",
+          requestId,
+          requestKey: `${sessionId}:r${requestId}`,
+          round,
+          phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+          ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
+          ...(inputs.sessionGroup !== undefined ? { group: inputs.sessionGroup } : {}),
+          ...(inputs.sessionAttempt !== undefined ? { attempt: inputs.sessionAttempt } : {}),
+        },
+      );
       // 输出撞上 max_tokens 上界（思维链含在预算内时尤易发生）：不翻转控制流
       // （相位推进与 DSH 一致），但必须留痕——否则截断静默成"审 0 条"。
       if (message.stopReason === "length") {
@@ -1399,6 +1457,8 @@ export async function runAgentReviewLoop(
           ? { routingSessionId: inputs.routingSessionId }
           : {}),
         ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
+        ...(inputs.sessionGroup !== undefined ? { sessionGroup: inputs.sessionGroup } : {}),
+        ...(inputs.sessionAttempt !== undefined ? { sessionAttempt: inputs.sessionAttempt } : {}),
       });
       emitProgress({
         kind: "skill",

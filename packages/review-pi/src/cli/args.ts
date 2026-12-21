@@ -120,7 +120,7 @@ const REPO_SPIKE_BOOLEAN_FLAGS = new Set(["--dry-run", "--strict-rule-skill", "-
 export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <diff-file> | --mr-json <files-json>) --taskId <id> [--issue <text>] [--tasks-dir <dir>] [--model <id>（已废弃，忽略）] [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--include <regex>]... [--exclude <regex>]... [--strict-rule-skill] [--skill-only] [--no-progress]
        review-pi smoke [--model <id>] [--config <path>]
        review-pi config <init|show> [--config <path>] [--force] [--from-env <file>] [--json]
-       review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]
+       review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--opencode] [--trace <dir>]
        review-pi clean (--task <id>... | --older-than <duration> [--keep-latest <n>]) [--apply] [--root <dir>]... [--all-known] [--only-logs] [--json] [--quiet] [--config <path>]
        review-pi repo-review --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
        review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
@@ -128,7 +128,7 @@ export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <dif
        review-pi --version
   （smoke = 网关冒烟自检，双探针：网关健康 + 模型可达，输出人话诊断）
   （config init = 写缺省 JSONC；config show = 脱敏打印生效配置与来源）
-  （export = 单行打印主 / skill session 的绝对路径，逗号分隔、主在前；缺省 OpenCode 兼容版、--native 原生；--path 复制到目录）
+  （export = 单行打印统一检视会话路径；--native 原生转录、--opencode 兼容版；--path 复制到目录）
   （clean = tasks 目录清理：缺省 dry-run，--apply 才删；只处理任务目录，不跟随符号链接）
   （repo-review = 全仓扫描：枚举文件 → 按目录/文件数分组 → 每组一次现有检视流水线；repo-spike 为兼容别名）
   （version = 产品版本单行；--json 额外给出 Node 与内核四包实际版本，不加载配置）
@@ -190,7 +190,8 @@ export 旗标：
   --taskId  <id>         指定任务 id（缺省读 cwd 的 .review-pi-session.json）
   --tasks-dir <dir>      任务根覆盖（cwd 有索引时以索引里的 tasksDir 为准；否则本旗标 → 配置 tasksDir → 缺省根）
   --path    <dir>        把本次 run 的 session 复制到该目录，返回复制后的绝对路径
-  --native               返回 pi 原生转录（缺省返回 OpenCode 兼容版，见 ADR-0072）
+  --native               返回 pi 原生转录（缺省返回统一检视会话 JSONL；旧 run 回退兼容版）
+  --opencode             返回 OpenCode 兼容版转录（需旧产物开关开启）
   --trace   <dir>        导出 opencode-trace 兼容 bundle（manifest.json + sessions/，见 ADR-0074）
 
 clean 旗标（ADR-0138）：
@@ -386,10 +387,12 @@ export interface ExportCliArgs {
   /** 复制目标目录（相对 cwd） */
   readonly destPath?: string;
   /**
-   * 切换表示（ADR-0072）：缺省返回 OpenCode 兼容版转录（`opencode/` 子目录），
-   * `--native` 切回 pi 原生转录。
+   * 切换表示（ADR-0072）：缺省返回统一检视会话（无统一文件时回退 OpenCode 兼容版），
+   * `--native` 返回 pi 原生转录，`--opencode` 返回 OpenCode 兼容版。
    */
   readonly native?: boolean;
+  /** 显式请求旧 OpenCode 兼容版转录 */
+  readonly opencode?: boolean;
   /** opencode-trace 导出目标目录（ADR-0074）；出席 = 走 trace bundle 模式 */
   readonly traceDir?: string;
 }
@@ -1342,6 +1345,7 @@ function parseExportCommand(rest: readonly string[]): ParseCliArgsResult {
       ...(tasksDir !== undefined ? { tasksDir } : {}),
       ...(destPath !== undefined ? { destPath } : {}),
       ...(stripped.native ? { native: true } : {}),
+      ...(stripped.opencode ? { opencode: true } : {}),
       ...(traceDir !== undefined ? { traceDir } : {}),
     },
   };
@@ -1541,20 +1545,32 @@ function stripExportNativeFlag(rest: readonly string[]): {
   readonly ok: true;
   readonly tokens: readonly string[];
   readonly native: boolean;
+  readonly opencode: boolean;
 } | { readonly ok: false; readonly message: string } {
   let native = false;
+  let opencode = false;
   const tokens: string[] = [];
   for (const token of rest) {
-    if (token === "--native") {
-      if (native) {
-        return { ok: false, message: "duplicate flag --native" };
+    if (token === "--native" || token === "--opencode") {
+      if (token === "--native") {
+        if (native) {
+          return { ok: false, message: "duplicate flag --native" };
+        }
+        native = true;
+      } else {
+        if (opencode) {
+          return { ok: false, message: "duplicate flag --opencode" };
+        }
+        opencode = true;
       }
-      native = true;
     } else {
       tokens.push(token);
     }
   }
-  return { ok: true, tokens, native };
+  if (native && opencode) {
+    return { ok: false, message: "--native and --opencode are mutually exclusive" };
+  }
+  return { ok: true, tokens, native, opencode };
 }
 
 /**

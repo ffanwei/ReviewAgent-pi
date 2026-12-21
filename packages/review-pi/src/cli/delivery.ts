@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { calculateCost } from "@earendil-works/pi-ai";
 
 import type { Finding } from "../contracts/finding.js";
+import type { SessionArtifactsLimits } from "../shared/config-limits.js";
 import type { McpReportStats } from "../contracts/mcp-report.js";
 import type { TaskCallResult } from "../contracts/mcp-task.js";
 import type { ModelFallbackRecord, PhaseRecord, TimeBudgetAudit } from "../contracts/run.js";
@@ -145,6 +146,7 @@ export interface DeliveryInput {
   readonly limits: {
     readonly confidenceMin: number;
     readonly severityMin: Finding["severity"];
+    readonly sessionArtifacts?: SessionArtifactsLimits;
   };
   readonly mcp: {
     /** `undefined` = 业务上报关闭（覆盖补报 / 总结都不调用） */
@@ -354,7 +356,7 @@ export async function deliverReviewRun(input: DeliveryInput): Promise<DeliveryOu
   timings.settleMs = summaryTiming.settleMs;
 
   // tips 落盘失败 = 本次运行失败：跳过索引与 stdout（ADR-0045 决策 2 修订）。
-  if (deferredFailure === undefined) {
+  if (deferredFailure === undefined && (input.limits.sessionArtifacts?.cwdIndex ?? true)) {
     await persistSessionIndex(input);
   }
 
@@ -892,6 +894,7 @@ export interface DeliveryFinalizeInput {
     readonly events: readonly LifecycleEvent[];
     readonly title: string;
   };
+  readonly sessionArtifacts?: SessionArtifactsLimits;
   readonly log: (line: string) => void;
   readonly clock: DeliveryClock;
 }
@@ -926,6 +929,7 @@ export async function finalizeDelivery(
   }
   // 会话生命周期留痕（ADR-0073）：startTask → 检视对话 → 外部步骤 → endTask。
   if (input.lifecycle !== undefined) {
+    if (input.sessionArtifacts?.opencodeCompat ?? true) {
     try {
       await writeLifecycleSessions({
         runsDir: runDirPath(input.runsRoot),
@@ -940,11 +944,14 @@ export async function finalizeDelivery(
         `review-pi: 会话生命周期留痕写入失败（${describeReportFailure(error)}），不影响检视结果\n`,
       );
     }
+    }
     // opencode-trace 留痕（ADR-0074）：写失败只警告。
-    try {
-      await writeRunTrace(runDirPath(input.runsRoot), input.lifecycle.artifacts);
-    } catch (error) {
-      log(`review-pi: trace 留痕写入失败（${describeReportFailure(error)}），不影响检视结果\n`);
+    if (input.sessionArtifacts?.opencodeTrace ?? true) {
+      try {
+        await writeRunTrace(runDirPath(input.runsRoot), input.lifecycle.artifacts);
+      } catch (error) {
+        log(`review-pi: trace 留痕写入失败（${describeReportFailure(error)}），不影响检视结果\n`);
+      }
     }
   }
   if (input.events !== undefined && input.flushEnabled) {

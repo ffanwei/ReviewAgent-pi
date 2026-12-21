@@ -7,6 +7,7 @@ import { NO_OP_PROGRESS_SINK, type RunProgressSink } from "../contracts/progress
 import type { RuleSkillPassRecord } from "../contracts/run.js";
 import type { AgentTranscriptCapture } from "../export/transcript.js";
 import type { TimelineShard } from "../observability/request-timeline.js";
+import { sessionEmit } from "../observability/session-record.js";
 import {
   assistantText,
   reviewModelOf,
@@ -126,6 +127,9 @@ export interface SkillPassOptions {
    * 只进时间线行，不进审计 / wire 字节。
    */
   readonly shard?: TimelineShard;
+  /** 统一检视会话：Repo 组 slug / attempt（缺省缺席） */
+  readonly sessionGroup?: string;
+  readonly sessionAttempt?: number;
 }
 
 /** 独立落盘的 skill 转录原料（写盘由 run 层负责——runId/输出目录在那边） */
@@ -278,17 +282,55 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
     // 会话自身的请求捕获点（ADR-0014「每个 skill 会话独立的 onPayload 捕获」）：
     // 只记计数与首请求时刻——skill 会话属非测量档，其 wire 字节不并入主审计
     // `requests[]`（独立转录才是它的记录），F↔E 的逐字节对照因此仍只看主链。
-    onPayload: () => {
+    onPayload: (payload) => {
       if (firstRequestAt === undefined) {
         firstRequestAt = new Date();
       }
       requestCount += 1;
+      const wireBody = typeof payload === "string" ? payload : JSON.stringify(payload);
+      const requestFields = {
+        site: "skill",
+        skill: skill.name,
+        round,
+        ...(options.shard !== undefined ? { shard: options.shard.index } : {}),
+        ...(options.sessionGroup !== undefined ? { group: options.sessionGroup } : {}),
+        ...(options.sessionAttempt !== undefined ? { attempt: options.sessionAttempt } : {}),
+        requestId: requestCount,
+        requestKey: `skill:${skill.name}:r${requestCount}`,
+      };
+      sessionEmit(
+        "llm.request",
+        { model: options.modelId, wireBody },
+        requestFields,
+      );
       requestProgress.start();
     },
     shouldStopAfterTurn: (context): boolean => {
       const turnUsage = piUsageToLlmUsage(context.message.usage);
       usage = addUsage(usage, turnUsage);
       requestProgress.end(turnUsage);
+      sessionEmit(
+        "llm.response",
+        {
+          messageId: context.message.responseId ?? null,
+          finish: context.message.stopReason,
+          ...(context.message.errorMessage !== undefined
+            ? { errorMessage: context.message.errorMessage }
+            : {}),
+          usage: turnUsage,
+          contentBlocks: context.message.content.length,
+        },
+        {
+          site: "skill",
+          skill: skill.name,
+          round,
+          ...(options.shard !== undefined ? { shard: options.shard.index } : {}),
+          ...(options.sessionGroup !== undefined ? { group: options.sessionGroup } : {}),
+          ...(options.sessionAttempt !== undefined ? { attempt: options.sessionAttempt } : {}),
+          requestId: requestCount,
+          requestKey: `skill:${skill.name}:r${requestCount}`,
+        },
+      );
       // 文本回合 = 会话结束（skill 只跑一趟，无相位推进）
       return !context.message.content.some((block) => block.type === "toolCall");
     },

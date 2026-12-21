@@ -34,6 +34,7 @@ import type {
   RepoScanRetryLimits,
   RepoScanTimeoutLimits,
   SessionAffinityLimits,
+  SessionArtifactsLimits,
   ToolBudgetLimits,
 } from "../shared/config-limits.js";
 
@@ -56,6 +57,7 @@ import {
 } from "../observability/usage-ledger.js";
 import { findingMergeKey, mergeShardFindings } from "../run/findings-merge.js";
 import { runReviewOutcome, type ReviewRunResult } from "../run/review-run.js";
+import { activeSessionFile, sessionAttachRunId, sessionEmit } from "../observability/session-record.js";
 import { buildRepoCoverage, coverageIsConsistent } from "./coverage.js";
 import { enumerateRepoFiles } from "./enumerate.js";
 import { groupRepoFiles } from "./group.js";
@@ -131,6 +133,8 @@ export interface RepoSpikeDeps {
    * 缺席 = 内置缺省（repo 开 / mr 关）。
    */
   readonly sessionAffinity?: SessionAffinityLimits;
+  /** session 产物开关：来自配置 `limits.sessionArtifacts`。 */
+  readonly sessionArtifacts?: SessionArtifactsLimits;
   /**
    * 每批（组）检视完成后的上报缝（ADR-0117）：只在 `status=reviewed` 时、组结果
    * 已落 job 之后触发。回调抛错只留一行进度，绝不影响检视结果与退出码。
@@ -530,15 +534,28 @@ export async function runRepoSpike(
       deps.repoScanRetry,
       deps.repoScanRetrievalMaxReadChars,
       deps.sessionAffinity,
+      deps.sessionArtifacts,
     );
 
     // 组墙钟预算：从本组第一次尝试开始计时；超预算后不再做组级重试。
     const groupStartedAt = now().getTime();
+    const groupSessionFields = {
+      group: slug,
+      groupKey: synthetic.group.key,
+      groupIndex: synthetic.group.index,
+    };
+    sessionEmit(
+      "group.start",
+      { key: synthetic.group.key, files: synthetic.files.length, chars: synthetic.chars },
+      groupSessionFields,
+    );
     for (let attempt = 0; attempt < groupAttempts; attempt += 1) {
       jobGroup.status = "running";
       jobGroup.attempts = (jobGroup.attempts ?? 0) + 1;
       jobGroup.currentAttempt = jobGroup.attempts;
       const attemptNo = jobGroup.attempts;
+      const attemptSessionFields = { ...groupSessionFields, attempt: attemptNo };
+      sessionEmit("attempt.start", { attempt: attemptNo }, attemptSessionFields);
       // ADR-0152：每次尝试独占目录，失败尝试不覆盖。
       const runDir = groupRunDir(outDir, slug, attemptNo);
       const auditDir = groupAuditDir(outDir, slug, attemptNo);
@@ -593,6 +610,8 @@ export async function runRepoSpike(
                   repoPath,
                   diff: synthetic.diff,
                   reviewMode: "repo",
+                  sessionGroup: slug,
+                  sessionAttempt: attemptNo,
                   fileSnapshot: synthetic.snapshot,
                   issueDescription: ISSUE_DESCRIPTION,
                   apiKey,
@@ -625,6 +644,8 @@ export async function runRepoSpike(
           groupMaxMs,
         );
         if (outcome.kind === "skipped") {
+          sessionEmit("attempt.end", { attempt: attemptNo, status: "skipped" }, attemptSessionFields);
+          sessionEmit("group.end", { status: "skipped", findings: 0 }, groupSessionFields);
           const skipped = withGroupUsage(
             skippedOutcome(synthetic, outcome.skip.reason),
             groupLedger,
@@ -645,6 +666,16 @@ export async function runRepoSpike(
           ...withGroupUsage(reviewedOutcome(synthetic, outcome.result), groupLedger),
           attempt: attemptNo,
         };
+        sessionEmit(
+          "attempt.end",
+          { attempt: attemptNo, status: "done", runId: outcome.result.runId, findings: reviewed.findingsCount },
+          attemptSessionFields,
+        );
+        sessionEmit(
+          "group.end",
+          { status: "done", findings: reviewed.findingsCount, attempts: attemptNo },
+          groupSessionFields,
+        );
         // B-01：从本组记录收集工具 / 拒绝 / 阶段 / Skill 明细（只在内存，不进结果文件）。
         // 键用 1-based 的组号（与 job group.index / stats runs[].group 对齐）。
         const timings = outcome.result.timings;
@@ -689,6 +720,7 @@ export async function runRepoSpike(
         return reviewed;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        sessionEmit("attempt.end", { attempt: attemptNo, status: "failed", error: message }, attemptSessionFields);
         const timedOut = error instanceof GroupTimeoutError;
         const elapsed = now().getTime() - groupStartedAt;
         const withinBudget = groupTimeBudgetMs === 0 || elapsed < groupTimeBudgetMs;
@@ -736,6 +768,7 @@ export async function runRepoSpike(
         );
         jobGroup.usage = failed.usage;
         jobGroup.usageLedger = failed.usageLedger;
+        sessionEmit("group.end", { status: "failed", findings: 0, error: message }, groupSessionFields);
         return failed;
       }
     }
@@ -1013,7 +1046,7 @@ async function persistTaskLevelRecord(args: {
       ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
       ...(outcome.rounds !== undefined ? { rounds: outcome.rounds } : {}),
       ...(outcome.toolCalls !== undefined ? { toolCalls: outcome.toolCalls } : {}),
-      ...(outcome.transcriptPath !== undefined
+      ...(outcome.transcriptPath !== undefined && outcome.transcriptPath !== ""
         ? { transcriptFile: relativePosix(runsDir, outcome.transcriptPath) }
         : {}),
       ...(outcome.auditPath !== undefined
@@ -1047,6 +1080,7 @@ async function persistTaskLevelRecord(args: {
   const aggRunId =
     args.groupOutcomes.find((outcome) => outcome.runId !== undefined)?.runId ??
     buildRunId(args.completedAt);
+  sessionAttachRunId(aggRunId);
   const rounds = args.groupOutcomes.reduce((sum, outcome) => sum + (outcome.rounds ?? 0), 0);
   const toolCalls = args.groupOutcomes.reduce(
     (sum, outcome) => sum + (outcome.toolCalls ?? 0),
@@ -1094,6 +1128,7 @@ async function persistTaskLevelRecord(args: {
     audit: aggAudit,
     auditPath,
   };
+  const sessionFile = activeSessionFile();
   const record = buildRunRecord({
     source: "repo-scan",
     caseId: args.taskId,
@@ -1101,6 +1136,7 @@ async function persistTaskLevelRecord(args: {
     model: args.model,
     completedAt: args.completedAt,
     result,
+    ...(sessionFile !== undefined ? { sessionFile } : {}),
     groups: groupRecords,
   });
   await writeRunRecordAt(runsDir, record);

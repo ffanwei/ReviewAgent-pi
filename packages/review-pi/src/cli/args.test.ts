@@ -975,7 +975,7 @@ test("USAGE_TEXT：宣告六个子命令（stderr 错误路径同款文案，单
   expect(USAGE_TEXT).toContain("review-pi smoke");
   expect(USAGE_TEXT).toContain("review-pi config <init|show>");
   // export（ADR-0036 / ADR-0072）：四个旗标都在用法面
-  expect(USAGE_TEXT).toContain("review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--trace <dir>]");
+  expect(USAGE_TEXT).toContain("review-pi export [--taskId <id>] [--tasks-dir <dir>] [--path <dir>] [--native] [--opencode] [--trace <dir>]");
   // repo-review：全仓扫描产品命令；repo-spike 保留为兼容别名
   expect(USAGE_TEXT).toContain("review-pi repo-review --repo <path>");
   expect(USAGE_TEXT).toContain("review-pi repo-spike --repo <path>");

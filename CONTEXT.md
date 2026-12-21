@@ -218,6 +218,10 @@ _Avoid_: 多语言检视（检视本来就全语言）、语言包（实际是�
 
 ### 产物
 
+**统一检视会话（Unified Review Session）**:
+一次逻辑检视调用的单文件事件流：`<tasks 根>/<taskId>/runs/session-<aggRunId>.jsonl`（JSONL，首行 `meta`、`session` 头、逐事件 `event`、末尾 `snapshot` + `run.end`）。包含主/Skill/分片/REPO group 子会话的原生消息、LLM 请求/重试/响应、工具调用、one-shot、MCP 业务调用、过滤/门控/覆盖率事件、并发 span 与最终结果；是默认唯一会话产物（旧 OpenCode 兼容 / trace / cwd 索引 / 独立原生转录由 `limits.sessionArtifacts` 默认关闭）。`run.json.sessionFile` 指向它。ADR-0156。
+_Avoid_: 路由会话键（`X-Session-Id`，完全无关）、Session 索引（仅寻址）
+
 **检视转录（Review Transcript）**:
 一次检视中**进入 Review Runtime 的全部交互**（系统提示词、每轮消息、工具调用与结果）的完整留档，随 run 落盘为 `<tasks 根>/<taskId>/runs/session-<ts>.json`（规则 Skill 会话为 `session-<ts>-skill-<name>-r<N>.json`；`<ts>` = 首次模型请求时刻，UTC 形 `20261031_101010_123`，即 `runId`；含 `{ info, messages, view }`：`messages` 为 pi 原生真源、`view` 为 OpenCode 风格定形投影）；是 debug 与取证用的现场，**不是指标源**（成本与行为核对取自运行记录与审计）。**每次 run 独立留档、不覆盖**（文件名含首次模型调用时刻，ADR-0032）。
 _Avoid_: session、会话记录（都与 pi 内核的 `Session` 子系统撞名）、日志（过泛）
