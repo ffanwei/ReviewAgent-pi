@@ -403,9 +403,9 @@ describe("loadConfig：失败策略", () => {
     expect(reviewPriorityFor("repo", limits)).toBe("balanced");
   });
 
-  test("limits.priorityExperiment：缺省 none；只接受实验值（RM-02）", () => {
+  test("limits.priorityExperiment：缺省 phase6-refute-ranked；只接受实验值（RM-02）", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.priorityExperiment).toBe("none");
+    expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked");
 
     const combo = loadConfig({
       configPath: writeConfig(

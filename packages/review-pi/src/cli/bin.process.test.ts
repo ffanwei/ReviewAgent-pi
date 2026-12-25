@@ -381,6 +381,7 @@ function minimalConfigText(options: RunBinOptions): string {
       // 与本开关无关；显式关闭以保留既有输出断言。默认开启行为由 run 层
       // 集成测试（review-run.test.ts）与 config 单测覆盖。
       limits: {
+        priorityExperiment: "none",
         findingScope: { enabled: false },
         sessionArtifacts: {
           opencodeCompat: true,
@@ -1157,7 +1158,7 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { loop: { maxRounds: 1 } },
+          limits: { priorityExperiment: "none", loop: { maxRounds: 1 } },
         }),
       });
 

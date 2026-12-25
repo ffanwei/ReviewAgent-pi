@@ -1053,6 +1053,78 @@ ${excludeGlobLines}
     // MR 缺省 precision；Repo 缺省 balanced（repo 侧零实测的产品赌注，退路 precision）。
     // MR recall 推荐 1-5 文件；中大型实测 B 净负，不是 precision 的单调加强档。
     "reviewPriority": { "mr": "precision", "repo": "balanced" },
+    // Phase 6 反驳核验 + 确定性全局选择：2026-12-25 P 档 eval 口径最优默认。
+    // 全局选择层先执行（MR diff 主路径）；enforce 才会进入 reviews_all /
+    // reviews_eval；呈现层 confidence / severity / genericReview 仍独立生效。
+    // reasonCode 条件阈值按严格 < 丢弃、等于阈值保留。
+    "priorityExperiment": "phase6-refute-ranked",
+    "findingSelection": {
+      "enabled": true,
+      "mode": "enforce",
+      // mode="shadow" 时选择结果（不改变正式输出）的落盘文件名。
+      "shadowSelectedArtifact": "reviews_shadow_selected.json",
+      "minSalience": 0.0,
+      "minSalienceByReasonCode": {
+        "duplicate_root_cause": 0.30,
+        "low_salience": 0.22,
+        "style_nit": 0.28,
+        "generic_advice": 0.35
+      },
+      "dropReasonCodes": [],
+      "maxPerPr": null,
+      // 排序评分：score = 各维度加权和；duplicate_root_cause 额外扣 duplicatePenalty。
+      // weights 每项 0–1；severity / coreCategoryBonus / ruleValueDefault 取值 0–1。
+      "scoring": {
+        "weights": {
+          "salience": 0.4,
+          "confidence": 0.2,
+          "severity": 0.2,
+          "coreCategory": 0.1,
+          "ruleValue": 0.1
+        },
+        "severity": { "P0": 1.0, "P1": 0.8, "P2": 0.2, "P3": 0.0 },
+        "coreCategoryBonus": {
+          "安全": 1.0,
+          "可靠性": 1.0,
+          "性能": 1.0,
+          "可测试性": 0.5,
+          "可移植": 0.5,
+          "可维护": 0.0,
+          "可读性": 0.0
+        },
+        "ruleValueDefault": 0.5,
+        "duplicatePenalty": 0.2
+      }
+    },
+    // Phase 6 独立反驳核验（priorityExperiment=phase6-refute / phase6-refute-ranked）。
+    // contextMode=clean-pack：验证会话只带结构化 VerificationPack；history 仅作对照。
+    // contextPackMaxChars 超限优先保留候选 hunk 并标记 contextTruncated。
+    // confidenceScale / confidenceCalibration 为刻度与校准版本标识（首版 legacy / identity）。
+    // deepConfidenceBelow 及 highRiskCategories / highRiskRulePrefixes 命中时强制 deep 核验。
+    "verification": {
+      "contextMode": "clean-pack",
+      "contextPackMaxChars": 32000,
+      "confidenceScale": "legacy",
+      "confidenceCalibration": "identity",
+      "deepConfidenceBelow": 0.75,
+      "highRiskCategories": ["安全", "可靠性", "性能", "可移植"],
+      "highRiskRulePrefixes": [],
+      // 动态工具预算：单候选 / 每片 / 每 PR 的上限与加成；size 阈值按文件数或变更行数判档。
+      "toolBudgetPerCandidate": 2,
+      "toolBudgetPerCandidateHighRisk": 3,
+      "toolBudgetPerShardBase": 2,
+      "toolBudgetPerShardPerDeep": 1.5,
+      "toolBudgetMinPerShard": 4,
+      "toolBudgetMaxPerShard": 12,
+      "toolBudgetSizeBonus": { "small": 0, "medium": 4, "large": 8 },
+      "sizeSmallMaxFiles": 5,
+      "sizeMediumMaxFiles": 15,
+      "sizeLargeChangedLines": 500,
+      "toolBudgetPerPrBase": 6,
+      "toolBudgetPerPrPerDeep": 2,
+      "toolBudgetMaxPerPr": 30,
+      "shareLookupsAcrossCandidates": true
+    },
     // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
     // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
     // 缺省开启；开启后 MR 的 Phase 5 请求字节会变化，回放 trace 需按需钉住旧值。

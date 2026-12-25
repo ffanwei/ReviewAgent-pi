@@ -26,7 +26,7 @@ function sixPhaseRuntime(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
     },
   };

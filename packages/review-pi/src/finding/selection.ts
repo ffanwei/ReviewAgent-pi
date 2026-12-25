@@ -446,8 +446,16 @@ export function applyFindingSelection(input: {
       dropped.push({ finding, reason: `reason:${reasonCode}`, score });
       continue;
     }
-    if (effectiveSalience < limits.minSalience) {
-      dropped.push({ finding, reason: `min_salience:${effectiveSalience.toFixed(3)}`, score });
+    const reasonMinSalience = limits.minSalienceByReasonCode[reasonCode] ?? 0;
+    const effectiveMinSalience = Math.max(limits.minSalience, reasonMinSalience);
+    if (effectiveSalience < effectiveMinSalience) {
+      dropped.push({
+        finding,
+        reason: reasonMinSalience > limits.minSalience
+          ? `min_salience_by_reason:${reasonCode}:${effectiveSalience.toFixed(3)}`
+          : `min_salience:${effectiveSalience.toFixed(3)}`,
+        score,
+      });
       continue;
     }
     scored.push({ finding, metadata, salience: effectiveSalience, reasonCode, score });

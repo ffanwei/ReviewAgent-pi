@@ -1,6 +1,6 @@
 # 0157. Phase 6 反驳式核验与确定性全局选择层（P/B/R 三档）
 
-**状态**：已接受（2026-12-22，用户决策；已实现，实验开关控制，默认关闭）
+**状态**：已接受（2026-12-22，用户决策；已实现；2026-12-25 起切为 MR 默认主路径，见文末修订）
 **范围**：MR diff 默认主路径（precision / balanced / recall 三档，含 rule-skill 候选）；repo 扫描与 skill-only 首版 bypass。不改默认生成提示词、公开 `Finding` 契约、现有 `complete=false` / `maxRounds` 语义、呈现侧过滤口径。
 **依据**：`.scratch/exp-review-quality/research/20261222-phase6-refutation-ranking-plan.html`、`20261222-phase6-refutation-global-ranking-industry.md`；CRB 1A/1B 与 `precision-confidence` 归档报告。
 
@@ -18,7 +18,7 @@
 
 1. **首版范围与配置**
    - 覆盖 MR diff 默认主路径的 `reviewPriority.mr = precision | balanced | recall` 三档（含并入主 Phase 6 的 rule-skill 候选）；repo 扫描与 `--skill-only` 首版 bypass。
-   - 通过 `limits.priorityExperiment = phase6-refute | phase6-refute-ranked` 与 `limits.findingSelection.enabled / mode` 实验开关控制，全部缺省关闭，可一键回滚。
+   - 通过 `limits.priorityExperiment = phase6-refute | phase6-refute-ranked` 与 `limits.findingSelection.enabled / mode` 实验开关控制；首版全部缺省关闭，2026-12-25 起默认切至 `phase6-refute-ranked` + `enforce`（见文末修订），仍可一键回滚。
    - **recall 档保留既有 Phase 6 来源语义**：`not_introduced` 不作 hard drop；precision / balanced 保留来源硬丢，避免用统一来源闸削掉 R 的召回上限。三档共享同一套实现，通过 `reviewPriority.mr` 区分 Phase 6 来源判据。
 2. **Phase 6 独立验证会话与 VerificationPack**
    - 每个 shard 每轮新建独立验证会话，复用同一套 system prompt / 工具；种子只含结构化 `VerificationPack`，不携带 Phase 1–4 原始对话与 Phase 5 推理/自证历史。`contextMode=clean-pack` 默认，`history` 仅作对照。
@@ -86,3 +86,16 @@
 - CRB R 50 PR 判分明显回退（core R 68.4→63.3、F2 49.0→46.5），Phase 6 仅保留为 precision 场景候选，recall 档不启用。
 - `findingSelection.dropReasonCodes` 默认由 `["generic_advice","style_nit"]` 改为 `[]`：AACR P 离线重放显示 shadow 丢弃 11 条中 8 条为命中（覆盖 9 GT，enforce 估算 Balanced 34.2→33.0），CRB P 丢弃 8 条全为 FP；无条件按原因码丢弃不可取，待基于持久化 `verification.verdicts[]`（salience/reasonCode/counterEvidence）做条件化校准后再由配置显式启用。
 - `findingSelection.mode` 默认及实验配置继续保持 `shadow`；选择层结果不进入 `reviews_all`/官方判分。
+
+## 修订（2026-12-25，AACR 条件阈值）
+
+- 新增可选配置 `findingSelection.minSalienceByReasonCode`（reasonCode → 0–1 阈值；缺省 `{}`）：对指定 reasonCode 取 `max(minSalience, 该码阈值)` 作为下限，仍按 `salience < threshold` 丢弃、等于阈值保留；审计 reason 记为 `min_salience_by_reason:<code>:<salience>`。默认不改变既有行为，reasonCode 必须属于 `VERIFICATION_REASON_CODES`。
+- 跨 benchmark 离线校准（CRB R / CRB small12 / AACR P 108）：无条件按 reasonCode 丢弃或全局 `minSalience` 无法在三集同时获益（CRB 把 `duplicate_root_cause` 视为 FP，AACR 部分计为命中）；AACR 目标下的零损失最优条件阈值为 `duplicate_root_cause<0.30`、`low_salience<0.22`、`style_nit<0.28`（严格 `<`），在 AACR P 上估算 P 43.7 / R 29.4 / Balanced 35.2（gen 429→414，0 hit / 0 GT 损失）。该结论先以 `shadow` 在 AACR B 档独立 run 验证，未验证前不切 `enforce`。
+
+
+## 修订（2026-12-25，产品默认切至 P 档 eval 口径最优）
+
+- 2026-12-25 P 档 `reviews_eval` 口径离线校准（`.scratch/exp-review-quality/research/20261225-aacr-p-eval-calibration.md`）：eval 基线 gen 391 / hit 169 / GT 187，P 43.22 / R 27.66 / Balanced 33.73；加入 `generic_advice: 0.35` 的零损失条件阈值后 eval gen 381 / hit 169 / GT 187，P 44.36 / R 27.66 / Balanced 34.07（all-scope 43.77 / 29.14 / 34.99）。`maxPerPr=null` 最优。
+- 产品默认（`DEFAULT_LIMITS`、`config init` 模板、根 `PiAgent.example.jsonc`）切至：`priorityExperiment: "phase6-refute-ranked"`；`findingSelection.enabled: true`、`mode: "enforce"`、`minSalience: 0.0`、`dropReasonCodes: []`、`maxPerPr: null`、`minSalienceByReasonCode: { duplicate_root_cause: 0.30, low_salience: 0.22, style_nit: 0.28, generic_advice: 0.35 }`。
+- `minSalienceByReasonCode` 解析时缺省合并上述默认表，用户显式配置按 key 覆盖（前一条修订中的“缺省 `{}`”被本修订取代）。呈现层 `confidence.min=0.5` / `severity.min=P3` / `genericReview` 过滤仍独立生效，只影响 `reviews_eval.json` / tips，不改变 `reviews_all.json` 与 selection 阈值。
+- 保留一键回滚：配置 `priorityExperiment: "none"` 与/或 `findingSelection.enabled: false`（或 `mode: "shadow"`）回到旧路径；历史单测以显式钉 `priorityExperiment: "none"` 维持旧六相位夹具。

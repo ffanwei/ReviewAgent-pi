@@ -51,7 +51,7 @@ function sixPhaseRuntime(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
     },
   };
@@ -61,7 +61,7 @@ function runtimeWithoutScope(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       // 本文件按六阶段手写脚本；默认运行时已切 compact（ADR-0113），显式钉 off。
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
       findingScope: { enabled: false, contextLines: 10 },
@@ -317,6 +317,7 @@ test("工具轮：review.get_diff 执行记账 + recall 请求（工具结果进
     fetch: script.fetch,
     runsRoot,
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -382,6 +383,7 @@ test("轮次上限：phase-6 恒 complete:false → 默认 3 轮后强制 comple
     fetch: script.fetch,
     runsRoot,
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -806,6 +808,7 @@ test("N=0（无规则包）：照常检视，ruleSkill / skillPassLog 恒为空�
     fetch: script.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
 
@@ -978,6 +981,7 @@ test.skipIf(!existsSync(repoFixturePath("sample")))(
       fetch: script.fetch,
       runsRoot: tempRunsRoot(),
       rep: 1,
+      runtime: sixPhaseRuntime(),
       ruleSkillLoader: async () => [],
     });
 
@@ -1062,7 +1066,7 @@ test("limits.testFiles.skip：默认包含测试文件，开启后整块剔除",
     runtime: {
       ...DEFAULT_REVIEW_RUNTIME,
       limits: {
-        ...DEFAULT_REVIEW_RUNTIME.limits,
+        ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
         loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
         testFiles: { skip: true },
       },

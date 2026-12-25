@@ -156,7 +156,7 @@ function sixPhaseRuntime(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
     },
   };
@@ -218,6 +218,7 @@ test("run（MR）：sessionAffinity.mr 默认关 → 不发头；开启 → 全�
     fetch: off.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     ruleSkillLoader: async () => [],
   });
   expect(off.headers()).toHaveLength(6);
@@ -229,7 +230,7 @@ test("run（MR）：sessionAffinity.mr 默认关 → 不发头；开启 → 全�
   const runtime: ReviewRuntime = {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       sessionAffinity: { mr: true, repo: false },
     },
   };

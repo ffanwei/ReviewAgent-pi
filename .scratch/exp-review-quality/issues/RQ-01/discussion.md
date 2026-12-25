@@ -266,3 +266,44 @@
   - Phase 6 审计：verdicts 496（pass=false 53 / 10.7%、pass=true 443），light 9/deep 487，toolCalls 930/budget 1070，budgetExhausted 74/108 tasks，contextTruncated 14/108 tasks，coerced/synthetic 0。
 - **校准 shadow 参数验证失败（不可 enforce）**：shadow 丢 86/429（duplicate_root_cause 50、minSalience 36），其中 25 条为 judge 命中（丢 30 个唯一 GT）：duplicate_root_cause 丢 14 命中，minSalience 丢 11 命中；按 shadow selected 343 重算 P 45.5 / R 25.0 / Balanced 32.3（相对官方 +3.3/−4.4/−2.4pp）。AACR 文件级 judge 会把 duplicate_root_cause 评论计为命中，CRB R/small12 的校准结论不能推广到 AACR。
 - 结论：Phase 6 本体在 AACR P 独立集仍正向（+1.8/+1.4/+1.7pp），但推荐 selection 参数不适用于 AACR P；继续保持 shadow、不切 enforce，需重新按 AACR 标签校准选择层或仅保留 Phase 6。
+
+## 2026-12-25 · 跨 benchmark selection 规则离线校准（dropReasonCodes / minSalience / 精确去重 / maxPerPr）
+
+- 报告/脚本/网格：`research/20261225-cross-benchmark-selection-calibration.{md,py,json}`（离线，无模型调用；合并 CRB R 490、CRB small12 95、AACR P 429 条 pass=true findings）。
+- 基线校验：R `22.6/63.3/F2 46.5`（TP100/FP343/FN58，490）、S12 `34.1/76.3/F2 61.2`（TP29/FP56/FN9，95）、AACR `42.2/29.4/Balanced 34.7`（hit181/gen429/GT199/676），与归档/官方一致。
+- 精确去重：三集按 `findingMergeKey` 均 0 重复键（490/95/429），当前无额外过滤收益，保留作确定性防线即可。
+- 现有配置项（unconditional `dropReasonCodes` + 全局 `minSalience`）：
+  - 唯一三集零 TP/hit/GT 损失的是 `minSalience=0.20`：R P 22.8/F2 46.7（−4 FP）、S12 不变、AACR P 42.3/Balanced 34.7（−1 finding），收益很小。
+  - 现有网格总分最高为 `drop=[duplicate_root_cause] + minSalience=0.28`：R P26.3/R62.0/F2 48.8（dTP2/dFP69）、S12 P39.7/R76.3/F2 64.4（dTP0/dFP12），但 AACR P45.9/R26.2/Balanced 33.3（−1.4pp，丢 19 hit/22 GT）。
+  - 旧校准 `drop=[duplicate_root_cause] + minSalience=0.30` 精确复现 shadow：AACR P45.5/R25.0/Balanced 32.3（丢 25 hit/30 GT，−2.4pp）；bootstrap AACR ΔBalanced −2.41 [−4.37,−0.68]，确认跨集不可推广。
+- 条件规则（建议新增 `minSalienceByReasonCode`，按 reasonCode 的 `< threshold` 丢）：
+  - 阈值取各码正向样本最小 salience：`duplicate_root_cause 0.30 / style_nit 0.25 / low_salience 0.22 / none 0.35`；当前三集零 dTP/dHit/dGT。
+  - 完整版：R P24.0/R63.3/F2 47.7（+1.2，27 FP 被过滤）、S12 P35.4/R76.3/F2 62.0（+0.8，3 FP entries）、AACR P43.4/R29.4/Balanced 35.1（+0.4，gen 429→417，12 条全非命中）。
+  - 最小核心两规则 `duplicate<0.30 + style<0.25`：R F2 47.4 / S12 62.0 / AACR Balanced 35.0，已拿到约 75%–100% 收益；完整版额外 low+none 仅多过滤 R 6 FP、AACR 3 非命中。
+  - bootstrap ΔF2/Balanced：完整版 R +1.19 [0.61,1.89]、S12 +0.87 [0.00,3.02]、AACR +0.41 [0.19,0.68]。阈值贴在观测正向最小值上，需 shadow 独立集复核后再考虑 enforce。
+- `maxPerPr`：默认评分排序下无任何 N 在三集同时正向；N=5/8/12 分别为 R F2 40.6/45.1/47.3、S12 55.0/57.9/61.1、AACR Balanced 30.2/32.8/34.2（dHit 40/18/5，dGT 41/19/6）；N=20 仍丢 1 hit/2 GT 且 AACR −0.3。8 组 score 权重变体也无法把截断变为无损；继续 `maxPerPr=null`。
+- 结论/下一步：保持 shadow；不启用旧校准无条件规则、不启用 `maxPerPr`。若只改现有配置取 `minSalience=0.20`；若要扩大零损失过滤，先实现 `minSalienceByReasonCode`（最小核心两规则优先，完整四条为当前数据上界）并用 shadow 在新独立集验证。bench 现有 Phase 6 配置模板仍带旧 `minSalience=0.30 + duplicate_root_cause`，下一轮实验前应清回空过滤或替换为新条件规则。
+
+## 2026-12-25 · AACR 条件阈值实现 + B 档独立验证
+
+- 产品实现：新增 `findingSelection.minSalienceByReasonCode`（reasonCode→阈值映射，规则 `salience < max(minSalience, perCode)`；审计 reason `min_salience_by_reason:<code>:<salience>`；reasonCode 校验限定 `VERIFICATION_REASON_CODES`；默认 `{}`）。测试：`156 files / 1767 passed / 1 skipped`，typecheck/build 通过；ADR-0157 与 CONTEXT 同步。bench 新增模板 `configs/aacr-phase6-refute-balanced-dsv41.jsonc`。
+- AACR B 档运行（`reviewPriority.mr=balanced`，其他与上轮 P 档 phase6 一致；selection 用 AACR P 最优条件 `duplicate_root_cause<0.30 / low_salience<0.22 / style_nit<0.28`，`mode=shadow`；生成 `tencent/deepseek-v4.1-flash`，judge `deepseek-v4-pro` 单轮；首次误用 `.env` 的 hy4-flash 判分已废弃并用 `JUDGE_MODEL=deepseek-v4-pro` 重跑）：
+  - 官方 108：**P 35.4 / R 29.1 / Balanced 32.0**，findings 506，hit 179，matched GT 197，tokens 76.82M，平均 258.4s；main 39：31.6/25.5/28.2（253 findings）；small69 69：39.1/32.8/35.7（253 findings）。
+  - 对比：低于 2026-12-19 B 档基线 38.3/34.2/36.1（−2.9/−5.0/−4.1pp）；也低于 P 档 phase6 42.2/29.4/34.7（−6.8/−0.3/−2.7pp）。
+  - Phase 6 审计：verdicts 610，pass 541 / fail 69，coerced/synthetic 0，light 7 / deep 603，toolCalls 1103 / budget 1253，budgetExhausted 75/108，contextTruncated 16/108；pass reasonCodes none 364 / low_salience 110 / duplicate_root_cause 50 / style_nit 12 / generic_advice 4 / not_introduced 1。
+  - **shadow 验证失败（P 档阈值不迁移到 B 档）**：丢 19 条（duplicate 7 全非命中；low_salience 6 中 4 命中/4 GT；style_nit 6 中 3 命中/3 GT），selected 487，hit 172，GT 190 → P 35.3 / R 28.1 / Balanced 31.3，相对官方 Balanced −0.7pp。继续 shadow，不切 enforce；若要面向 B 档需重新按 B 档校准并至少移除/收紧 low_salience、style_nit 条件规则。
+- 归档：`bench/reviewAgent-bench/results/2026-12-25-aacr-b-phase6-refute-aacrcal/`（report + summary + 两份 deepseek-v4-pro metrics），bench README 历史表/目录表/配置表已更新。
+
+## 2026-12-25 · `reviews_eval` 口径离线重算 P 档最优配置
+
+- 报告/脚本/网格：`research/20261225-aacr-p-eval-calibration.{md,py,json}`（基于 P 档 2026-12-25 calibrated run：`reviews_all` 429 findings / `reviews_eval` 391 tips，judge deepseek-v4-pro；selection 先于呈现层过滤）。
+- 基线：eval 口径 P 43.22 / R 27.66 / Balanced 33.73（gen391/hit169/GT187；all 口径 42.19/29.44/34.68）。eval 相对 all 少 38 条（genericReview 7、confidence<0.5 32，其中 1 条重叠）。
+- 现有 knobs：eval 零损失最优 `minSalience=0.21/0.22`（gen388，P43.56/B33.84）；最高 Balanced `minSalience=.26/.27`（B33.87）丢 2 eval hit/2 GT。
+- 条件阈值（129,024 组合穷举）eval 最优零损失：`duplicate_root_cause 0.30 / low_salience 0.22 / style_nit 0.28 / generic_advice 0.35` → eval gen381/hit169/GT187，P44.36/R27.66/Balanced34.07（P +1.14pp、B +0.34pp，0 eval 命中/GT 损失）；all 口径因 `generic_advice<.35` 丢 2 all-only 命中（confidence<0.5，不在 eval），all 为 43.77/29.14/34.99。
+- 兼顾 all 的版本：去掉 `generic_advice`，eval 44.13/27.66/34.01，all 43.72/29.44/35.18（两口径零命中损失）。`maxPerPr=null` 仍最优。生产看 eval 才需要 `mode=enforce`；切 enforce 前仍需独立集 shadow 验证。
+
+## 2026-12-25 · 产品默认切至 P 档 eval 口径最优配置
+
+- 用户决策：`config init` 缺省模板采用 `reviews_eval` 口径 P 档离线最优配置；`priorityExperiment: "phase6-refute-ranked"`、`findingSelection:{enabled:true, mode:"enforce", minSalience:0.0, dropReasonCodes:[], maxPerPr:null, minSalienceByReasonCode:{duplicate_root_cause:0.30, low_salience:0.22, style_nit:0.28, generic_advice:0.35}}`；`confidence.min=0.5` / `severity.min=P3` / `genericReview` 呈现层过滤保持独立生效。
+- 实现/同步：`DEFAULT_LIMITS` 与 `configTemplate()` 切默认并重新生成根 `PiAgent.example.jsonc`（与模板逐字节同源单测通过）；`minSalienceByReasonCode` 解析缺省合并默认表，显式配置按 key 覆盖；历史六相位/总轮次/分片计时等夹具显式钉 `priorityExperiment:"none"` 保持基线断言。文档：ADR-0157 状态与文末修订、CONTEXT 术语表同步为“2026-12-25 起 MR 默认主路径”。
+- 验证：全量 `vitest run`（1767 项）、`npm run typecheck`、`npm run build` 见实施结果。回滚：`priorityExperiment:"none"` 与/或 `findingSelection.enabled:false` / `mode:"shadow"`。

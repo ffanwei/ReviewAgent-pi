@@ -186,11 +186,55 @@ describe("ADR-0157 分层核验与选择层（纯函数）", () => {
         [findingMergeKey(advice), metadata({ reasonCode: "generic_advice", salience: 0.3 })],
         [findingMergeKey(nit), metadata({ reasonCode: "style_nit", salience: 0.2 })],
       ]),
-      limits: { ...selectionLimits, mode: "shadow" },
+      limits: { ...selectionLimits, mode: "shadow", minSalienceByReasonCode: {} },
       reviewPriority: "precision",
     });
     expect(result.selected.map((item) => item.id)).toEqual(["F001", "F002"]);
     expect(result.audit.dropped).toBe(0);
+  });
+
+  test("applyFindingSelection：minSalienceByReasonCode 按 reasonCode 条件丢，等于阈值保留", () => {
+    const keepAtThreshold = finding({ id: "F001", title: "style-equal" });
+    const dropStyle = finding({ id: "F002", file: "src/Bar.java", line: 20, title: "style-low" });
+    const dropDuplicate = finding({
+      id: "F003",
+      severity: "P2",
+      file: "src/Baz.java",
+      line: 30,
+      title: "duplicate-low",
+    });
+    const keepOtherCode = finding({
+      id: "F004",
+      severity: "P2",
+      file: "src/Qux.java",
+      line: 40,
+      title: "generic-low",
+    });
+    const result = applyFindingSelection({
+      findings: [keepAtThreshold, dropStyle, dropDuplicate, keepOtherCode],
+      metadataByMergeKey: new Map([
+        [findingMergeKey(keepAtThreshold), metadata({ reasonCode: "style_nit", salience: 0.25 })],
+        [findingMergeKey(dropStyle), metadata({ reasonCode: "style_nit", salience: 0.24 })],
+        [
+          findingMergeKey(dropDuplicate),
+          metadata({ reasonCode: "duplicate_root_cause", salience: 0.29 }),
+        ],
+        [findingMergeKey(keepOtherCode), metadata({ reasonCode: "generic_advice", salience: 0.29 })],
+      ]),
+      limits: {
+        ...selectionLimits,
+        mode: "enforce",
+        minSalienceByReasonCode: { style_nit: 0.25, duplicate_root_cause: 0.3 },
+      },
+      reviewPriority: "precision",
+    });
+    expect(result.selected.map((item) => item.id)).toEqual(["F001", "F004"]);
+    expect(result.audit.droppedItems.some(
+      (item) => item.reason === "min_salience_by_reason:style_nit:0.240",
+    )).toBe(true);
+    expect(result.audit.droppedItems.some(
+      (item) => item.reason === "min_salience_by_reason:duplicate_root_cause:0.290",
+    )).toBe(true);
   });
 
   test("applyFindingSelection：recall 不硬丢 not_introduced；同键元数据保守合并", () => {

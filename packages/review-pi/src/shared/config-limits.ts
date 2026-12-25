@@ -25,6 +25,7 @@ import {
   type ReviewCategory,
   type ReviewSeverity,
 } from "../contracts/finding.js";
+import { VERIFICATION_REASON_CODES } from "../contracts/verification.js";
 
 /** 配置文件里 archive 大小单位：MiB（1 MiB = 1,048,576 字节）；内部一律字节 */
 const MIB = 1024 * 1024;
@@ -564,6 +565,7 @@ export interface FindingSelectionLimits {
   readonly shadowSelectedArtifact: string;
   readonly maxPerPr: number | null;
   readonly minSalience: number;
+  readonly minSalienceByReasonCode: Readonly<Record<string, number>>;
   readonly dropReasonCodes: readonly string[];
   readonly scoring: FindingSelectionScoringLimits;
 }
@@ -830,16 +832,21 @@ export const DEFAULT_LIMITS: Limits = {
   // 检视优先级（ADR-0155）：MR 缺省 precision（字节冻结现行行为），
   // repo 缺省 balanced。
   reviewPriority: { mr: "precision", repo: "balanced" },
-  priorityExperiment: "none",
+  // 2026-12-25 P 档 eval 口径最优默认：Phase 6 核验 + 条件 selection（enforce）。
+  priorityExperiment: "phase6-refute-ranked",
   findingSelection: {
-    enabled: false,
-    mode: "shadow",
+    enabled: true,
+    mode: "enforce",
     shadowSelectedArtifact: "reviews_shadow_selected.json",
     maxPerPr: null,
     minSalience: 0.0,
-    // 2026-12-23 实验校准：不默认按 reasonCode 无条件丢弃（AACR P shadow 中
-    // generic_advice/style_nit 丢弃吞掉了 8 条命中/9 GT；待基于持久化 verdict
-    // 的 salience/confidence 条件校准后再由配置显式开启）。
+    minSalienceByReasonCode: {
+      duplicate_root_cause: 0.30,
+      low_salience: 0.22,
+      style_nit: 0.28,
+      generic_advice: 0.35,
+    },
+    // 不按 reasonCode 无条件丢弃；只保留 Phase 6 事实硬丢 + 条件 salience 阈值。
     dropReasonCodes: [],
     scoring: {
       weights: {
@@ -1016,6 +1023,7 @@ const FINDING_SELECTION_KEYS = [
   "shadowSelectedArtifact",
   "maxPerPr",
   "minSalience",
+  "minSalienceByReasonCode",
   "dropReasonCodes",
   "scoring",
 ] as const;
@@ -1943,6 +1951,29 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     dropReasonCodesRaw === undefined
       ? DEFAULT_LIMITS.findingSelection.dropReasonCodes
       : (dropReasonCodesRaw as unknown[]).map(String);
+  const minSalienceByReasonCodeObj = optionalObject(
+    findingSelectionObj.minSalienceByReasonCode,
+    "limits.findingSelection.minSalienceByReasonCode",
+    warnings,
+  );
+  const minSalienceByReasonCode: Record<string, number> = {
+    ...DEFAULT_LIMITS.findingSelection.minSalienceByReasonCode,
+  };
+  for (const [reasonCode, rawThreshold] of Object.entries(minSalienceByReasonCodeObj)) {
+    if (!(VERIFICATION_REASON_CODES as readonly string[]).includes(reasonCode)) {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: limits.findingSelection.minSalienceByReasonCode.${reasonCode} ` +
+          `must be one of ${VERIFICATION_REASON_CODES.join(", ")}`,
+      );
+    }
+    minSalienceByReasonCode[reasonCode] = numberOr(
+      rawThreshold,
+      `limits.findingSelection.minSalienceByReasonCode.${reasonCode}`,
+      0,
+      1,
+      0,
+    );
+  }
   const scoringObj = optionalObject(
     findingSelectionObj.scoring,
     "limits.findingSelection.scoring",
@@ -1989,6 +2020,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       1,
       DEFAULT_LIMITS.findingSelection.minSalience,
     ),
+    minSalienceByReasonCode,
     dropReasonCodes,
     scoring: {
       weights,

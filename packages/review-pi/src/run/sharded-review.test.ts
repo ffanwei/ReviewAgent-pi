@@ -118,7 +118,7 @@ function splitRuntime(
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_LIMITS,
+      ...DEFAULT_LIMITS, priorityExperiment: "none",
       sessionArtifacts: {
         opencodeCompat: true,
         opencodeTrace: true,
@@ -707,7 +707,7 @@ test("F-04 warn：证据接地计数进审计，且不丢候选", async () => {
   const runtime: ReviewRuntime = {
     ...splitRuntime({ enabled: false, maxShardChars: 200 }),
     limits: {
-      ...DEFAULT_LIMITS,
+      ...DEFAULT_LIMITS, priorityExperiment: "none",
       evidence: { mode: "warn", minMatchChars: 10 },
       retry: { ...DEFAULT_LIMITS.retry, maxAttempts: 1, reviewTurnAttempts: 1 },
     },

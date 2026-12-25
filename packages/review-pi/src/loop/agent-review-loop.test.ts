@@ -119,7 +119,7 @@ function sixPhaseRuntime(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
     },
   };
@@ -144,7 +144,7 @@ function scriptedLoop(
     runtime ?? {
       ...DEFAULT_REVIEW_RUNTIME,
       limits: {
-        ...DEFAULT_REVIEW_RUNTIME.limits,
+        ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
         loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
       },
     };
@@ -175,7 +175,7 @@ function scriptedLoop(
 function runtimeWith(maxRounds: number): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
-    limits: { ...DEFAULT_REVIEW_RUNTIME.limits, loop: { maxRounds, phase5Sweep: false, stageCompression: "off" } },
+    limits: { ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none", loop: { maxRounds, phase5Sweep: false, stageCompression: "off" } },
   };
 }
 
@@ -323,7 +323,7 @@ test("Phase 5 二次扫描：新增候选并入主候选，PhaseRecord 仍为六
   const runtime: ReviewRuntime = {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       loop: { maxRounds: 3, phase5Sweep: true, stageCompression: "off" },
     },
   };
@@ -1175,7 +1175,7 @@ function compactRuntime(): ReviewRuntime {
   return {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
-      ...DEFAULT_REVIEW_RUNTIME.limits,
+      ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
       loop: { maxRounds: 1, phase5Sweep: false, stageCompression: "compact" },
     },
   };

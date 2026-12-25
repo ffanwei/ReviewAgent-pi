@@ -23,12 +23,18 @@ function load(limits: string) {
   return loadConfig({ configPath: path }).config;
 }
 
-test("ADR-0157 配置缺省关闭且新键可解析", () => {
+test("ADR-0157 配置缺省为 P 档 eval 最优默认且新键可解析", () => {
   const defaults = load("{}");
-  expect(defaults.limits.priorityExperiment).toBe("none");
-  expect(defaults.limits.findingSelection.enabled).toBe(false);
-  expect(defaults.limits.findingSelection.mode).toBe("shadow");
+  expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked");
+  expect(defaults.limits.findingSelection.enabled).toBe(true);
+  expect(defaults.limits.findingSelection.mode).toBe("enforce");
   expect(defaults.limits.findingSelection.maxPerPr).toBeNull();
+  expect(defaults.limits.findingSelection.minSalienceByReasonCode).toEqual({
+    duplicate_root_cause: 0.3,
+    low_salience: 0.22,
+    style_nit: 0.28,
+    generic_advice: 0.35,
+  });
   expect(defaults.limits.findingSelection.dropReasonCodes).toEqual([]);
   expect(defaults.limits.verification.contextMode).toBe("clean-pack");
   expect(defaults.limits.verification.deepConfidenceBelow).toBe(0.75);
@@ -40,6 +46,7 @@ test("ADR-0157 配置缺省关闭且新键可解析", () => {
       "mode": "enforce",
       "maxPerPr": 5,
       "minSalience": 0.4,
+      "minSalienceByReasonCode": { "style_nit": 0.25, "duplicate_root_cause": 0.3 },
       "scoring": { "weights": { "salience": 0.5 }, "duplicatePenalty": 0.3 }
     },
     "verification": {
@@ -53,6 +60,12 @@ test("ADR-0157 配置缺省关闭且新键可解析", () => {
   expect(configured.limits.findingSelection.enabled).toBe(true);
   expect(configured.limits.findingSelection.mode).toBe("enforce");
   expect(configured.limits.findingSelection.maxPerPr).toBe(5);
+  expect(configured.limits.findingSelection.minSalienceByReasonCode).toEqual({
+    duplicate_root_cause: 0.3,
+    low_salience: 0.22,
+    style_nit: 0.25,
+    generic_advice: 0.35,
+  });
   expect(configured.limits.findingSelection.scoring.weights.salience).toBe(0.5);
   expect(configured.limits.findingSelection.scoring.weights.confidence).toBe(0.2);
   expect(configured.limits.findingSelection.scoring.duplicatePenalty).toBe(0.3);
@@ -64,5 +77,6 @@ test("ADR-0157 配置缺省关闭且新键可解析", () => {
 
 test("非法 findingSelection.mode / verification.contextMode 显式报错", () => {
   expect(() => load(`{"findingSelection":{"mode":"bogus"}}`)).toThrow(ConfigError);
+  expect(() => load(`{"findingSelection":{"minSalienceByReasonCode":{"bogus":0.2}}}`)).toThrow(ConfigError);
   expect(() => load(`{"verification":{"contextMode":"bogus"}}`)).toThrow(ConfigError);
 });
