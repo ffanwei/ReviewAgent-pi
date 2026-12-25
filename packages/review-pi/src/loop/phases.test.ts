@@ -7,6 +7,13 @@ import {
   MR_PRECISION_PHASE6_VERDICT,
   MR_RECALL_PHASE5_SCOPE,
   MR_RECALL_PHASE6_VERDICT,
+  MR_SALIENCE_1A_CONFIDENCE_LINE,
+  MR_SALIENCE_1A_PHASE5_SCOPE,
+  MR_SALIENCE_1A_REPORT_GRANULARITY,
+  MR_SALIENCE_1B_CONFIDENCE_LINE,
+  MR_SALIENCE_1B_PHASE5_SCOPE,
+  MR_SALIENCE_1B_REPORT_GRANULARITY,
+  MR_PRECISION_CONFIDENCE_FIELD_LINE,
   PHASE_COUNT,
   PHASE_INSTRUCTIONS,
   PHASE_ORDER,
@@ -259,3 +266,144 @@ test("RM-02 combo：仅 balanced + 实验键生效，只换 Phase 5 类型闸句
     ),
   ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", "precision"));
 });
+
+
+test("salience-1a：仅 balanced + 实验键生效，替换 Phase 5 范围/粒度/confidence 句", () => {
+  const balanced = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+  );
+  const variant = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+    "salience-1a",
+  );
+  expect(variant).toContain(MR_SALIENCE_1A_PHASE5_SCOPE);
+  expect(variant).toContain(MR_SALIENCE_1A_REPORT_GRANULARITY);
+  expect(variant).toContain(MR_SALIENCE_1A_CONFIDENCE_LINE);
+  expect(variant).not.toContain(MR_BALANCED_PHASE5_SCOPE);
+  expect(variant).not.toContain("每个文件位置各报一条候选");
+  expect(variant).not.toBe(balanced);
+  expect(variant).toContain("宁缺毋滥");
+  expect(variant).not.toContain("不要因存疑而不报");
+
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(index, false, "off", "diff", "balanced", "salience-1a"),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "balanced"));
+  }
+  for (const priority of ["precision", "recall"] as const) {
+    expect(
+      buildStageInstruction(
+        CANDIDATES_PHASE_INDEX,
+        false,
+        "off",
+        "diff",
+        priority,
+        "salience-1a",
+      ),
+    ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", priority));
+  }
+  expect(
+    buildStageInstruction(
+      CANDIDATES_PHASE_INDEX,
+      false,
+      "off",
+      "repo",
+      "balanced",
+      "salience-1a",
+    ),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "balanced"));
+});
+
+test("salience-1b：仅 balanced + 实验键生效，保留合并与 confidence 句但取消低置信度硬抑制", () => {
+  const variant = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "balanced",
+    "salience-1b",
+  );
+  expect(variant).toContain(MR_SALIENCE_1B_PHASE5_SCOPE);
+  expect(variant).toContain(MR_SALIENCE_1B_REPORT_GRANULARITY);
+  expect(variant).toContain(MR_SALIENCE_1B_CONFIDENCE_LINE);
+  expect(variant).not.toContain(MR_BALANCED_PHASE5_SCOPE);
+  expect(variant).not.toContain("低于 0.5 或没有具体失败路径不要报");
+  expect(variant).not.toContain("每个文件位置各报一条候选");
+  expect(variant).not.toContain("维护者知道后会要求修改");
+  expect(variant).toContain("不要因存疑而不报");
+  expect(variant).toContain("同一根因出现在多个文件");
+
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(index, false, "off", "diff", "balanced", "salience-1b"),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "balanced"));
+  }
+  for (const priority of ["precision", "recall"] as const) {
+    expect(
+      buildStageInstruction(
+        CANDIDATES_PHASE_INDEX,
+        false,
+        "off",
+        "diff",
+        priority,
+        "salience-1b",
+      ),
+    ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", priority));
+  }
+  expect(
+    buildStageInstruction(
+      CANDIDATES_PHASE_INDEX,
+      false,
+      "off",
+      "repo",
+      "balanced",
+      "salience-1b",
+    ),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "balanced"));
+});
+
+test("precision-confidence：仅 precision + 实验键替换 Phase 5 confidence 句，保留 P 档范围与粒度", () => {
+  const precision = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "precision",
+  );
+  const variant = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "precision",
+    "precision-confidence",
+  );
+  expect(variant).toContain(MR_PRECISION_CONFIDENCE_FIELD_LINE);
+  expect(variant).not.toContain("- confidence: 0 到 1 之间的数字（不是百分比字符串）");
+  expect(variant).toContain(MR_PRECISION_PHASE5_SCOPE);
+  expect(variant).not.toContain("宁缺毋滥");
+  expect(variant).toContain("每个文件位置各报一条候选");
+  expect(variant.replace(MR_PRECISION_CONFIDENCE_FIELD_LINE, "- confidence: 0 到 1 之间的数字（不是百分比字符串）")).toBe(precision);
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(index, false, "off", "diff", "precision", "precision-confidence"),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "precision"));
+  }
+  for (const priority of ["balanced", "recall"] as const) {
+    expect(
+      buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", priority, "precision-confidence"),
+    ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", priority));
+  }
+  expect(
+    buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "precision", "precision-confidence"),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "precision"));
+});
+

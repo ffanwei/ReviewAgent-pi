@@ -673,6 +673,10 @@ export interface RunAudit {
   readonly rejectionCounts?: CandidateRejectionCounts;
   /** 证据接地计数（F-04；只在 mode 非 off 且检查过候选时在场） */
   readonly evidenceGrounding?: EvidenceGroundingAudit;
+  /** Phase 6 反驳式核验审计（ADR-0157；仅实验启用时在场） */
+  readonly verification?: import("./verification.js").VerificationAudit;
+  /** 确定性全局选择审计（ADR-0157；仅 phase6-refute-ranked 启用时在场） */
+  readonly findingSelection?: import("./verification.js").FindingSelectionAudit;
   /** 检索预算计数（F-08b）：只在配置了上限时出现 */
   readonly retrievalBudget?: RetrievalBudgetAudit;
   /** Skill 包检视留痕：本次 diff 未命中任何 skill 根时省键 */

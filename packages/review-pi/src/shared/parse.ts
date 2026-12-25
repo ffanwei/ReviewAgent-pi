@@ -6,6 +6,10 @@
 // stderr 可见性使用；「不重试 / 有界推进」语义不变。
 
 import type { ModelJsonFailureKind } from "../contracts/run.js";
+import {
+  VERIFICATION_REASON_CODES,
+  type VerificationReasonCode,
+} from "../contracts/verification.js";
 import { extractModelJson } from "./model-json.js";
 
 export type { ModelJsonFailureKind };
@@ -21,6 +25,15 @@ export interface CandidatesParseResult {
 export interface VerificationVerdict {
   readonly pass: boolean;
   readonly reason: string;
+  /** ADR-0157 可选字段：缺失时按 none / 无处理 */
+  readonly reasonCode?: VerificationReasonCode;
+  readonly counterEvidence?: readonly string[];
+  readonly salience?: number;
+  readonly duplicateOf?: string;
+  /** 内部标记：默认 KEEP 的合成裁决（不写入模型 JSON，不计入已验证元数据） */
+  readonly synthetic?: boolean;
+  /** 内部标记：模型 pass=false 被低价值/recall 保护规则改写为 pass=true */
+  readonly coerced?: true;
 }
 
 export interface VerificationParseResult {
@@ -121,6 +134,9 @@ export function parseVerificationReply(content: string): VerificationParseResult
       const mapped = mapVerdict(entry);
       if (mapped !== undefined) {
         verdicts.set(mapped.id, mapped.verdict);
+        if (mapped.note !== undefined) {
+          note = mapped.note;
+        }
       } else {
         note = "证据核验回复含非法裁决条目";
       }
@@ -173,19 +189,60 @@ function verificationNote(kind: ModelJsonFailureKind): string {
   }
 }
 
-function mapVerdict(entry: unknown): { id: string; verdict: VerificationVerdict } | undefined {
+function mapVerdict(
+  entry: unknown,
+): { id: string; verdict: VerificationVerdict; note?: string } | undefined {
   if (typeof entry !== "object" || entry === null) {
     return undefined;
   }
-  const record = entry as { id?: unknown; pass?: unknown; reason?: unknown };
+  const record = entry as {
+    id?: unknown;
+    pass?: unknown;
+    reason?: unknown;
+    reasonCode?: unknown;
+    counterEvidence?: unknown;
+    salience?: unknown;
+    duplicateOf?: unknown;
+  };
   if (typeof record.id !== "string" || record.id.length === 0) {
     return undefined;
   }
+  const reasonCode =
+    typeof record.reasonCode === "string" &&
+    (VERIFICATION_REASON_CODES as readonly string[]).includes(record.reasonCode)
+      ? (record.reasonCode as VerificationReasonCode)
+      : undefined;
+  const counterEvidence = Array.isArray(record.counterEvidence)
+    ? record.counterEvidence.filter((item): item is string => typeof item === "string")
+    : undefined;
+  let salience: number | undefined;
+  let note: string | undefined;
+  if (record.salience !== undefined && record.salience !== null) {
+    if (
+      typeof record.salience === "number" &&
+      Number.isFinite(record.salience) &&
+      record.salience >= 0 &&
+      record.salience <= 1
+    ) {
+      salience = record.salience;
+    } else {
+      note = "证据核验回复含非法 salience，已忽略该字段";
+    }
+  }
+  const duplicateOf =
+    typeof record.duplicateOf === "string" && record.duplicateOf.trim().length > 0
+      ? record.duplicateOf.trim()
+      : undefined;
   return {
     id: record.id,
+    ...(note !== undefined ? { note } : {}),
     verdict: {
       pass: record.pass === true,
       reason: typeof record.reason === "string" ? record.reason : "",
+      ...(reasonCode !== undefined ? { reasonCode } : {}),
+      ...(counterEvidence !== undefined ? { counterEvidence } : {}),
+      ...(salience !== undefined ? { salience } : {}),
+      ...(duplicateOf !== undefined ? { duplicateOf } : {}),
     },
   };
 }

@@ -19,9 +19,21 @@ import type {
   ShardTruncationRecord,
   SkillAttribution,
 } from "../contracts/run.js";
-import { buildReviewsExport, writeReviewsAll } from "../export/reviews.js";
+import type {
+  FindingSelectionAudit,
+  VerificationMetadata,
+} from "../contracts/verification.js";
+import {
+  applyFindingSelection,
+  mergeVerificationMetadata,
+} from "../finding/selection.js";
+import {
+  buildReviewsExport,
+  writeReviewsAll,
+  writeReviewsShadowSelected,
+} from "../export/reviews.js";
 import { attachSkillAttribution } from "../export/reviews-attribution.js";
-import { findingContentKey } from "../finding/finding-key.js";
+import { findingContentKey, findingMergeKey } from "../finding/finding-key.js";
 import {
   buildOpenCodeSession,
   writeOpenCodeSession,
@@ -234,6 +246,8 @@ export interface ReviewPassResult {
   readonly skillBashCalls: number;
   /** 本遍 skill 会话转录的绝对路径（按 skillPassLog 顺序） */
   readonly skillTranscriptPaths: readonly string[];
+  /** ADR-0157：路径修复后的内部验证元数据（分片聚合做全局选择用） */
+  readonly verificationMetadata?: ReadonlyMap<string, VerificationMetadata>;
 }
 
 export async function runReviewPass(input: ReviewPassInput): Promise<ReviewPassResult> {
@@ -707,6 +721,7 @@ async function executeReviewPass(
     ...(routingSessionId !== undefined ? { routingSessionId } : {}),
     ...(litePlan !== undefined ? { litePlan: litePlan.items } : {}),
     initialContextMessages,
+    mrDiff: input.diff,
     toolkit,
     toolBudget,
     apiKey: input.apiKey,
@@ -820,8 +835,53 @@ async function executeReviewPass(
       ...(repair?.suppressedFindingKeys ?? []),
     ]),
   ];
+  // ADR-0157：内部验证元数据按路径修复后的 findingMergeKey 关联；覆盖补漏未核验 -> 无元数据（fail-open KEEP）。
+  const reviewPriorityForSelection = reviewPriorityFor(input.reviewMode, input.runtime.limits.reviewPriority);
+  const verificationMetadata = new Map<string, VerificationMetadata>();
+  if (outcome.verificationByFinding !== undefined) {
+    outcomeFindings.forEach((finding, index) => {
+      const metadata = outcome.verificationByFinding?.[index];
+      if (metadata === undefined) {
+        return;
+      }
+      const key = findingMergeKey(finding);
+      const existing = verificationMetadata.get(key);
+      verificationMetadata.set(
+        key,
+        existing === undefined
+          ? metadata
+          : (mergeVerificationMetadata([existing, metadata], reviewPriorityForSelection) ?? metadata),
+      );
+    });
+  }
+  // 全局确定性选择层：仅 MR diff 主路径、单遍/聚合写者（persistReviews !== false）。
+  // 分片片内不执行，聚合层再跑；repo / skill-only bypass。
+  const selectionConfig = input.runtime.limits.findingSelection;
+  const selectionActive =
+    input.runtime.limits.priorityExperiment === "phase6-refute-ranked" &&
+    selectionConfig.enabled &&
+    input.reviewMode !== "repo" &&
+    input.skillOnly !== true &&
+    input.persistReviews !== false;
+  let officialFindings: readonly Finding[] = findings;
+  let selectionAudit: FindingSelectionAudit | undefined;
+  let shadowSelectedFindings: readonly Finding[] | undefined;
+  if (selectionActive) {
+    const selection = applyFindingSelection({
+      findings,
+      metadataByMergeKey: verificationMetadata,
+      limits: selectionConfig,
+      reviewPriority: reviewPriorityForSelection,
+    });
+    selectionAudit = selection.audit;
+    if (selectionConfig.mode === "shadow") {
+      shadowSelectedFindings = selection.selected;
+    } else {
+      officialFindings = selection.selected;
+    }
+  }
   const suppressedKeySet = new Set(suppressedFindingKeys);
-  const presentationFindings = findings.filter(
+  const presentationFindings = officialFindings.filter(
     (finding) => !suppressedKeySet.has(findingContentKey(finding)),
   );
   const genericReview = mergeGenericReviewSuppressions(
@@ -861,8 +921,8 @@ async function executeReviewPass(
     ...(input.sessionGroup !== undefined ? { group: input.sessionGroup } : {}),
     ...(input.sessionAttempt !== undefined ? { attempt: input.sessionAttempt } : {}),
   });
-  const tipsFilter = summarizeTipsFilter(findings, input.tipsConfidenceMin);
-  const severityFilter = summarizeSeverityFilter(findings, input.tipsSeverityMin);
+  const tipsFilter = summarizeTipsFilter(officialFindings, input.tipsConfidenceMin);
+  const severityFilter = summarizeSeverityFilter(officialFindings, input.tipsSeverityMin);
   const usageLedger = summarizeUsage(usageScope.ledger, { scope: usageScope.id });
   const tipsFormat = mergeTipsFormatAudits(outcome.audit.tipsFormat, repair?.audit.tipsFormat);
   const audit: RunAudit = {
@@ -877,6 +937,7 @@ async function executeReviewPass(
     ...(outcome.audit.skillPassLog !== undefined ? { skillPassLog: persisted.records } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
+    ...(selectionAudit !== undefined ? { findingSelection: selectionAudit } : {}),
     ...(genericReview !== undefined ? { genericReview } : {}),
     ...(pathRepair.repairs.length > 0 ? { pathRepairs: pathRepair.repairs } : {}),
     ...(skillReview !== undefined
@@ -908,7 +969,7 @@ async function executeReviewPass(
     rounds: outcome.rounds,
     toolCalls: outcome.toolCalls,
     usage,
-    findings,
+    findings: officialFindings,
     audit,
     // Ledger 快照经 outcome.audit 透传（恒投影——含空数组形态）
     ...(outcome.audit.ledger !== undefined ? { ledger: outcome.audit.ledger } : {}),
@@ -952,15 +1013,30 @@ async function executeReviewPass(
           modelId: input.modelId,
           finishedAt,
           runDir: input.runDir,
-          findings,
+          findings: officialFindings,
           skillByMergeKey: outcome.skillByMergeKey,
         });
+  if (shadowSelectedFindings !== undefined) {
+    await writeReviewsShadowSelected(
+      input.runDir,
+      selectionConfig.shadowSelectedArtifact,
+      buildReviewsExport({
+        generatedAt: finishedAt,
+        runId,
+        source: input.reviewMode === "repo" ? "repo-scan" : "mr",
+        caseId: input.caseId,
+        rep: input.rep,
+        model: input.modelId,
+        findings: attachSkillAttribution(shadowSelectedFindings, outcome.skillByMergeKey),
+      }),
+    );
+  }
 
   return {
     runId,
     startedAt: input.startedAt,
     finishedAt,
-    findings,
+    findings: officialFindings,
     presentationFindings,
     suppressedFindingKeys,
     skillByMergeKey: outcome.skillByMergeKey,
@@ -980,6 +1056,7 @@ async function executeReviewPass(
       outcome.skillPassLog.reduce((sum, entry) => sum + entry.requestCount, 0),
     skillBashCalls: outcome.skillBashCalls,
     skillTranscriptPaths: persisted.paths,
+    ...(verificationMetadata.size > 0 ? { verificationMetadata } : {}),
   };
 }
 

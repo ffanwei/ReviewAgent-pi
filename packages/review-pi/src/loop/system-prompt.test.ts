@@ -4,6 +4,14 @@ import {
   BALANCED_SYSTEM_PROMPT,
   BASE_P3_TAIL,
   COMBO_SYSTEM_PROMPT,
+  CONFIDENCE_RUBRIC,
+  CONFIDENCE_RUBRIC_1B,
+  CONFIDENCE_RUBRIC_PRECISION,
+  MR_SALIENCE_1A_SCOPE,
+  MR_SALIENCE_1B_SCOPE,
+  SALIENCE_1A_SYSTEM_PROMPT,
+  SALIENCE_1B_SYSTEM_PROMPT,
+  PRECISION_CONFIDENCE_SYSTEM_PROMPT,
   MR_BALANCED_SCOPE,
   MR_COMBO_SCOPE,
   MR_PRECISION_SCOPE,
@@ -155,3 +163,66 @@ test("RM-02 combo：仅 balanced + 实验键生效，类型闸放开、来源闸
     BALANCED_SYSTEM_PROMPT,
   );
 });
+
+
+test("salience-1a：仅 diff + balanced + 实验键生效，替换范围句与 confidence 刻度", () => {
+  expect(systemPromptFor("diff", "balanced", "salience-1a")).toBe(SALIENCE_1A_SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "precision", "salience-1a")).toBe(SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "recall", "salience-1a")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "balanced", "salience-1a")).toBe(
+    SCAN_BALANCED_SYSTEM_PROMPT,
+  );
+  expect(SALIENCE_1A_SYSTEM_PROMPT).toContain(MR_SALIENCE_1A_SCOPE);
+  expect(SALIENCE_1A_SYSTEM_PROMPT).toContain(CONFIDENCE_RUBRIC);
+  expect(SALIENCE_1A_SYSTEM_PROMPT).not.toContain(MR_BALANCED_SCOPE);
+  expect(SALIENCE_1A_SYSTEM_PROMPT).not.toContain(PRIORITY_SEVERITY_TAIL);
+  expect(SALIENCE_1A_SYSTEM_PROMPT).toContain(BASE_P3_TAIL);
+  expect(
+    SALIENCE_1A_SYSTEM_PROMPT
+      .replace(MR_SALIENCE_1A_SCOPE, MR_PRECISION_SCOPE)
+      .replace(CONFIDENCE_RUBRIC, "- confidence: 0 到 1 之间的数字"),
+  ).toBe(SYSTEM_PROMPT);
+});
+
+test("salience-1b：仅 diff + balanced + 实验键生效，放宽高信号口径且取消 <0.5 硬抑制", () => {
+  expect(systemPromptFor("diff", "balanced", "salience-1b")).toBe(SALIENCE_1B_SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "precision", "salience-1b")).toBe(SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "recall", "salience-1b")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "balanced", "salience-1b")).toBe(
+    SCAN_BALANCED_SYSTEM_PROMPT,
+  );
+  expect(SALIENCE_1B_SYSTEM_PROMPT).toContain(MR_SALIENCE_1B_SCOPE);
+  expect(SALIENCE_1B_SYSTEM_PROMPT).toContain(CONFIDENCE_RUBRIC_1B);
+  expect(SALIENCE_1B_SYSTEM_PROMPT).not.toContain(MR_BALANCED_SCOPE);
+  expect(SALIENCE_1B_SYSTEM_PROMPT).not.toContain("低于 0.5 不报");
+  expect(SALIENCE_1B_SYSTEM_PROMPT).not.toContain("维护者知道后会要求修改");
+  expect(SALIENCE_1B_SYSTEM_PROMPT).not.toContain(PRIORITY_SEVERITY_TAIL);
+  expect(
+    SALIENCE_1B_SYSTEM_PROMPT
+      .replace(MR_SALIENCE_1B_SCOPE, MR_PRECISION_SCOPE)
+      .replace(CONFIDENCE_RUBRIC_1B, "- confidence: 0 到 1 之间的数字"),
+  ).toBe(SYSTEM_PROMPT);
+});
+
+test("precision-confidence：仅 diff + precision + 实验键生效，只替换 confidence 刻度", () => {
+  expect(systemPromptFor("diff", "precision", "precision-confidence")).toBe(
+    PRECISION_CONFIDENCE_SYSTEM_PROMPT,
+  );
+  expect(systemPromptFor("diff", "balanced", "precision-confidence")).toBe(
+    BALANCED_SYSTEM_PROMPT,
+  );
+  expect(systemPromptFor("diff", "recall", "precision-confidence")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "precision", "precision-confidence")).toBe(SCAN_SYSTEM_PROMPT);
+  expect(PRECISION_CONFIDENCE_SYSTEM_PROMPT).toContain(CONFIDENCE_RUBRIC_PRECISION);
+  expect(PRECISION_CONFIDENCE_SYSTEM_PROMPT).toContain(MR_PRECISION_SCOPE);
+  expect(PRECISION_CONFIDENCE_SYSTEM_PROMPT).not.toContain(MR_SALIENCE_1A_SCOPE);
+  expect(PRECISION_CONFIDENCE_SYSTEM_PROMPT).not.toContain(MR_SALIENCE_1B_SCOPE);
+  expect(PRECISION_CONFIDENCE_SYSTEM_PROMPT).not.toContain("宁缺毋滥");
+  expect(
+    PRECISION_CONFIDENCE_SYSTEM_PROMPT.replace(
+      CONFIDENCE_RUBRIC_PRECISION,
+      "- confidence: 0 到 1 之间的数字",
+    ),
+  ).toBe(SYSTEM_PROMPT);
+});
+

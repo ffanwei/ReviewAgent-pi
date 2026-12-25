@@ -3,6 +3,13 @@ import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, FetchFunction } from "@earendil-works/pi-ai";
 import type { Finding } from "../contracts/finding.js";
 import type { LedgerEntry } from "../contracts/ledger.js";
+import type {
+  VerificationAudit,
+  VerificationDepth,
+  VerificationMetadata,
+  VerificationVerdictRecord,
+} from "../contracts/verification.js";
+import { buildVerificationPack, computeVerificationDepth, metadataFromVerdict } from "../finding/selection.js";
 import type { LlmMessage, LlmUsage } from "../contracts/llm.js";
 import { buildRunId } from "../audit/audit-writer.js";
 import { sessionAttachRunId, sessionEmit } from "../observability/session-record.js";
@@ -63,6 +70,7 @@ import {
   PHASE_ORDER,
   SCAN_PHASE_ORDER,
   SKILL_ONLY_VERIFICATION_INSTRUCTION,
+  buildRefutePhase6Instruction,
   buildStageInstruction,
 } from "./phases.js";
 import { createRequestProgress } from "../shared/request-progress.js";
@@ -145,6 +153,8 @@ export interface AgentReviewLoopInputs {
   readonly routingSessionId?: string;
   /** 初始上下文消息（MR 消息等 run 级组装，由调用方决定） */
   readonly initialContextMessages: readonly LlmMessage[];
+  /** 本遍原始 diff（ADR-0157 VerificationPack 的候选文件 hunk 来源） */
+  readonly mrDiff?: string;
   /** 八工具执行面（含 Ledger；唯一形态恒传 ledgerMode "enabled" 的 toolkit） */
   readonly toolkit: ReviewToolkit;
   /**
@@ -310,6 +320,8 @@ export interface AgentReviewLoopOutcome {
   readonly skillByMergeKey: ReadonlyMap<string, SkillAttribution>;
   /** 每个 skill 会话的独立转录原料（写盘在 run 层） */
   readonly skillTranscripts: readonly SkillPassTranscript[];
+  /** ADR-0157：与 findings 同序的内部验证元数据（仅反驳式实验启用时在场） */
+  readonly verificationByFinding?: readonly (VerificationMetadata | undefined)[];
 }
 
 /** 深解析阶段（0-based 指令下标）：候选与裁决的解析点 */
@@ -353,6 +365,30 @@ export async function runAgentReviewLoop(
   let roundCandidates: readonly unknown[] = [];
   let roundVerdicts: ReadonlyMap<string, VerificationVerdict> = new Map();
   let roundComplete = false;
+  let roundRepairAttempted = false;
+  // ADR-0157 反驳式核验的轮内状态
+  let phase1Summary = "";
+  let roundRiskClass: string | undefined;
+  let roundRiskReason: string | undefined;
+  let phase4Notes: string | undefined;
+  let phase4ToolFacts = "";
+  let roundVerificationDepths: ReadonlyMap<string, VerificationDepth> | undefined;
+  let roundContextTruncated = false;
+  let roundBudgetExhausted = false;
+  let roundVerifierToolBudget = 0;
+  let roundVerifierToolCalls = 0;
+  let roundVerificationAudited = false;
+  let verificationCandidates = 0;
+  let verificationLight = 0;
+  let verificationDeep = 0;
+  let verificationToolCalls = 0;
+  let verificationToolBudget = 0;
+  let verificationContextTruncated = false;
+  let verificationBudgetExhausted = false;
+  /** 逐候选裁决明细（ADR-0157 诊断持久化；与计数同时落审计）。 */
+  const verificationVerdicts: VerificationVerdictRecord[] = [];
+  /** 与 findings 同序的内部验证元数据（仅反驳式实验启用时填充） */
+  const verificationByFinding: (VerificationMetadata | undefined)[] = [];
   // Phase 5 六项镜头二次扫描（limits.loop.phase5Sweep）：主候选产出后再发一次
   // 补漏请求，新增候选按 (file, line, category) 与主候选合并，主候选永不被丢弃。
   let phase5SweepState: "idle" | "requested" | "completed" = "idle";
@@ -415,6 +451,14 @@ export async function runAgentReviewLoop(
     inputs.skillOnly === true
       ? "precision"
       : reviewPriorityFor(inputs.reviewMode, runtime.limits.reviewPriority);
+  // ADR-0157：仅 MR diff 默认主路径（含 rule-skill 候选）启用；repo / skill-only bypass。
+  const priorityExperiment = runtime.limits.priorityExperiment;
+  const refuteEnabled =
+    inputs.reviewMode !== "repo" &&
+    inputs.skillOnly !== true &&
+    (priorityExperiment === "phase6-refute" || priorityExperiment === "phase6-refute-ranked");
+  const verifierLimits = runtime.limits.verification;
+  const refuteCleanPack = refuteEnabled && verifierLimits.contextMode === "clean-pack";
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）
   // lite 固定 1 轮（大 diff 方案 §6），不因 complete=false 续轮。
   // skill-only 固定 1 轮（ADR-0153：没有通用轮次可言）。
@@ -644,6 +688,11 @@ export async function runAgentReviewLoop(
       return { kind: "run" };
     },
     onResult: (call, result) => {
+      if (refuteEnabled && phaseIndex === 3 && phase4ToolFacts.length < 16_000) {
+        const snippet =
+          result.length > 4_000 ? `${result.slice(0, 4_000)}\n…[truncated]` : result;
+        phase4ToolFacts += `${phase4ToolFacts.length > 0 ? "\n" : ""}[${call.name}] ${call.argumentsJson}\n${snippet}`;
+      }
       if (phase3Plan !== null) {
         const planIndex = matchExplorationPlanItem(call, phase3Plan);
         if (planIndex !== undefined) {
@@ -871,6 +920,21 @@ export async function runAgentReviewLoop(
     cacheBreaks: classifyCacheBreaks(requests),
     truncated,
     truncationReasons,
+    ...(refuteEnabled
+      ? {
+          verification: {
+            contextMode: verifierLimits.contextMode,
+            contextTruncated: verificationContextTruncated,
+            budgetExhausted: verificationBudgetExhausted,
+            candidates: verificationCandidates,
+            light: verificationLight,
+            deep: verificationDeep,
+            toolBudget: verificationToolBudget,
+            toolCalls: verificationToolCalls,
+            verdicts: verificationVerdicts,
+          } satisfies VerificationAudit,
+        }
+      : {}),
     ...(inputs.includeLedgerAudit ? { ledger: inputs.toolkit.ledger.snapshot() } : {}),
     ...(inputs.skillPass !== undefined ? { skillPassLog } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
@@ -941,6 +1005,7 @@ export async function runAgentReviewLoop(
     skillPassLog,
     skillByMergeKey,
     skillTranscripts,
+    ...(refuteEnabled ? { verificationByFinding } : {}),
   };
 
   /** 文本轮收尾当前阶段并推进；返回值即 shouldStopAfterTurn 的停止判定 */
@@ -1115,6 +1180,10 @@ export async function runAgentReviewLoop(
       }
       collectGenericReviewSuppression();
       await runRoundSkillPasses(seedMessages);
+      if (refuteCleanPack) {
+        await runIndependentVerificationRound();
+        return completeVerificationAndAdvance(followUp);
+      }
     }
 
     // Phase 4 收尾：把计划条目的执行 / 跳过结果固化进审计（R-29）。
@@ -1149,6 +1218,13 @@ export async function runAgentReviewLoop(
     }
 
     // Evidence Verification 收尾：有界修复 → 候选拦截链 → 轮次决策
+    return completeVerificationAndAdvance(followUp);
+  }
+
+  /** Evidence Verification 收尾：finalize → complete / maxRounds → 下一轮或停止。 */
+  async function completeVerificationAndAdvance(
+    followUp: (message: AgentMessage) => void,
+  ): Promise<boolean> {
     await finalizeRound();
     if (complete) {
       return true;
@@ -1180,9 +1256,26 @@ export async function runAgentReviewLoop(
     roundVerdicts = new Map();
     roundComplete = false;
     roundSkillBatches = [];
+    resetRoundVerificationState();
     emitPhase(phaseIndex);
     followUp(phaseMessage(phaseIndex));
     return false;
+  }
+
+  /** 清空轮内验证状态（ADR-0157）。 */
+  function resetRoundVerificationState(): void {
+    roundRepairAttempted = false;
+    phase1Summary = "";
+    roundRiskClass = undefined;
+    roundRiskReason = undefined;
+    phase4Notes = undefined;
+    phase4ToolFacts = "";
+    roundVerificationDepths = undefined;
+    roundContextTruncated = false;
+    roundBudgetExhausted = false;
+    roundVerifierToolBudget = 0;
+    roundVerifierToolCalls = 0;
+    roundVerificationAudited = false;
   }
 
   /**
@@ -1192,7 +1285,15 @@ export async function runAgentReviewLoop(
    * （不经 advancePhase——那里需要一次模型回复作入口）。
    */
   async function finalizeRound(): Promise<void> {
-    await maybeRepairInvalidCandidates();
+    if (!roundRepairAttempted) {
+      roundRepairAttempted = true;
+      await maybeRepairInvalidCandidates();
+    }
+    if (refuteEnabled) {
+      ensureRefuteDepths();
+      roundVerdicts = normalizeRefuteVerdicts(roundCandidates, roundVerdicts);
+      recordRoundVerificationAudit();
+    }
     const gate = applyCandidateGate({
       candidates: roundCandidates,
       verdicts: roundVerdicts,
@@ -1205,6 +1306,20 @@ export async function runAgentReviewLoop(
         ? { evidence: inputs.evidenceGrounding }
         : {}),
     });
+    const metadataForGate: (VerificationMetadata | undefined)[] = refuteEnabled
+      ? gate.findings.map((_, index) => {
+          const verdict = gate.acceptedVerdicts[index];
+          if (verdict === undefined || verdict.synthetic === true) {
+            return undefined;
+          }
+          const candidateId = gate.acceptedCandidateIds[index];
+          const depth =
+            (candidateId !== undefined
+              ? roundVerificationDepths?.get(candidateId)
+              : undefined) ?? "deep";
+          return metadataFromVerdict(verdict, refuteEnabled ? depth : "deep");
+        })
+      : [];
     // tips 四段式格式：确定性修复 → 一次有界短修复；失败保留原文并留痕。
     // 放在候选门之后：只修最终会产出的 findings，不浪费在被拒候选上。
     const tipsRepair = inputs.tipsFormatRepair;
@@ -1228,6 +1343,11 @@ export async function runAgentReviewLoop(
       }
     }
     findings.push(...gateFindings);
+    if (refuteEnabled) {
+      for (let index = 0; index < gateFindings.length; index += 1) {
+        verificationByFinding.push(metadataForGate[index]);
+      }
+    }
     const suppressedFindings = gateFindings.filter((finding) =>
       suppressedCandidateIds.has(finding.id),
     );
@@ -1327,6 +1447,511 @@ export async function runAgentReviewLoop(
       await finalizeRound();
     }
     // 正常路径：Phase 6 回复经 shouldStopAfterTurn → advancePhase 完成解析与收口
+  }
+
+  /** 规范 Phase 6 裁决（ADR-0157）：低价值不硬丢、recall 保留来源语义、缺失默认 KEEP。 */
+  function normalizeRefuteVerdicts(
+    candidates: readonly unknown[],
+    verdicts: ReadonlyMap<string, VerificationVerdict>,
+  ): ReadonlyMap<string, VerificationVerdict> {
+    const normalized = new Map<string, VerificationVerdict>();
+    for (const [id, verdict] of verdicts) {
+      const reasonCode = verdict.reasonCode ?? "none";
+      const valueReason =
+        reasonCode === "generic_advice" ||
+        reasonCode === "style_nit" ||
+        reasonCode === "low_salience" ||
+        reasonCode === "duplicate_root_cause";
+      if (
+        !verdict.pass &&
+        (valueReason || (reviewPriority === "recall" && reasonCode === "not_introduced"))
+      ) {
+        // 低价值不能误杀真实缺陷；recall 档不因 not_introduced 硬丢（ADR-0157）。
+        normalized.set(id, { ...verdict, pass: true, coerced: true });
+      } else {
+        normalized.set(id, verdict);
+      }
+    }
+    const positionalUsable = normalized.size === candidates.length;
+    if (!positionalUsable) {
+      const lowerKeys = new Set([...normalized.keys()].map((key) => key.toLowerCase()));
+      candidates.forEach((candidate, index) => {
+        const id = readCandidateId(candidate, round, index);
+        if (!lowerKeys.has(id.toLowerCase())) {
+          normalized.set(id, {
+            pass: true,
+            reason: "默认 KEEP：Phase 6 未提供该候选裁决",
+            reasonCode: "none",
+            synthetic: true,
+          });
+        }
+      });
+    }
+    return normalized;
+  }
+
+  /** 历史对照 / 逐候选深度：缺省按候选字段与 riskClass 计算 L0 深度。 */
+  function ensureRefuteDepths(): void {
+    if (roundVerificationDepths !== undefined) {
+      return;
+    }
+    const depths = new Map<string, VerificationDepth>();
+    roundCandidates.forEach((candidate, index) => {
+      const id = readCandidateId(candidate, round, index);
+      depths.set(id, computeVerificationDepth(candidate, verifierLimits, roundRiskClass));
+    });
+    roundVerificationDepths = depths;
+  }
+
+  /** 每轮 Phase 6 收口时累计审计计数（只记一次）。 */
+  function recordRoundVerificationAudit(): void {
+    if (roundVerificationAudited) {
+      return;
+    }
+    roundVerificationAudited = true;
+    verificationCandidates += roundCandidates.length;
+    let light = 0;
+    roundCandidates.forEach((candidate, index) => {
+      const id = readCandidateId(candidate, round, index);
+      const depth = roundVerificationDepths?.get(id) ?? "deep";
+      if (depth === "light") {
+        light += 1;
+      }
+      const record =
+        typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
+          ? (candidate as Record<string, unknown>)
+          : {};
+      const verdict = roundVerdicts.get(id);
+      const metadata = metadataFromVerdict(
+        verdict ?? {
+          pass: true,
+          reason: "默认 KEEP：Phase 6 未提供该候选裁决",
+          reasonCode: "none",
+        },
+        depth,
+      );
+      const confidence =
+        typeof record.confidence === "number" && Number.isFinite(record.confidence)
+          ? record.confidence
+          : undefined;
+      verificationVerdicts.push({
+        id,
+        round,
+        ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
+        file: typeof record.file === "string" ? record.file : "",
+        line: typeof record.line === "number" ? record.line : 0,
+        title: typeof record.title === "string" ? record.title : "",
+        severity: typeof record.severity === "string" ? record.severity : "",
+        category: typeof record.category === "string" ? record.category : "",
+        rule: typeof record.rule === "string" ? record.rule : "",
+        ...(confidence !== undefined ? { confidence } : {}),
+        pass: metadata.pass,
+        reason: metadata.reason,
+        reasonCode: metadata.reasonCode,
+        counterEvidence: metadata.counterEvidence,
+        ...(metadata.salience !== undefined ? { salience: metadata.salience } : {}),
+        ...(metadata.duplicateOf !== undefined ? { duplicateOf: metadata.duplicateOf } : {}),
+        verificationDepth: metadata.verificationDepth,
+        ...(verdict?.coerced === true ? { coerced: true as const } : {}),
+        ...(verdict?.synthetic === true ? { synthetic: true as const } : {}),
+      });
+    });
+    verificationLight += light;
+    verificationDeep += roundCandidates.length - light;
+    verificationToolCalls += roundVerifierToolCalls;
+    verificationToolBudget += roundVerifierToolBudget;
+    if (roundContextTruncated) {
+      verificationContextTruncated = true;
+    }
+    if (roundBudgetExhausted) {
+      verificationBudgetExhausted = true;
+    }
+  }
+
+  /** Phase 4 原始事实（工具结果优先，模型 notes 仅作低信任背景）。 */
+  function composePhase4Facts(): string | undefined {
+    const parts: string[] = [];
+    if (phase4ToolFacts.trim().length > 0) {
+      parts.push(phase4ToolFacts.trim());
+    }
+    if (phase4Notes !== undefined && phase4Notes.trim().length > 0) {
+      parts.push(`[Phase 4 model notes (low trust background only)]\n${phase4Notes.trim()}`);
+    }
+    return parts.length > 0 ? parts.join("\n\n") : undefined;
+  }
+
+  /**
+   * ADR-0157 独立验证会话（clean-pack）：
+   * 每个 shard 每轮新建独立 Agent，种子只有 VerificationPack；复用同一 system prompt / 工具。
+   */
+  async function runIndependentVerificationRound(): Promise<void> {
+    phaseIndex = VERIFICATION_PHASE_INDEX;
+    resetPhaseCounters();
+    emitPhase(phaseIndex);
+    if (!roundRepairAttempted) {
+      roundRepairAttempted = true;
+      await maybeRepairInvalidCandidates();
+    }
+    if (roundCandidates.length === 0) {
+      roundVerdicts = new Map();
+      roundComplete = true;
+      roundVerificationDepths = new Map();
+      roundVerifierToolBudget = 0;
+      recordRoundVerificationAudit();
+      phaseLog.push({
+        round,
+        phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+        requestCount: phaseRequestCount,
+        note: "无候选，跳过 Phase 6 验证",
+      });
+      return;
+    }
+    const phase4Facts = composePhase4Facts();
+    const pack = buildVerificationPack({
+      candidates: roundCandidates,
+      diff: inputs.mrDiff ?? "",
+      round,
+      ...(phase1Summary.trim().length > 0 ? { prSummary: phase1Summary } : {}),
+      ...(roundRiskClass !== undefined ? { riskClass: roundRiskClass } : {}),
+      ...(roundRiskReason !== undefined ? { riskReason: roundRiskReason } : {}),
+      ...(phase4Facts !== undefined ? { phase4Facts } : {}),
+      reviewPriority,
+      limits: verifierLimits,
+    });
+    roundVerificationDepths = pack.depthsById;
+    roundContextTruncated = pack.contextTruncated;
+    let deepCount = 0;
+    for (const depth of pack.depthsById.values()) {
+      if (depth === "deep") {
+        deepCount += 1;
+      }
+    }
+    const diffStats = diffStatsOf(inputs.mrDiff ?? "");
+    const sizeBonus =
+      diffStats.files > verifierLimits.sizeMediumMaxFiles ||
+      diffStats.changedLines > verifierLimits.sizeLargeChangedLines
+        ? verifierLimits.toolBudgetSizeBonus.large
+        : diffStats.files > verifierLimits.sizeSmallMaxFiles
+          ? verifierLimits.toolBudgetSizeBonus.medium
+          : verifierLimits.toolBudgetSizeBonus.small;
+    const shardRaw =
+      verifierLimits.toolBudgetPerShardBase +
+      Math.ceil(verifierLimits.toolBudgetPerShardPerDeep * deepCount);
+    const shardBudget =
+      Math.max(
+        verifierLimits.toolBudgetMinPerShard,
+        Math.min(verifierLimits.toolBudgetMaxPerShard, shardRaw),
+      ) + sizeBonus;
+    const perPrBudget = Math.min(
+      verifierLimits.toolBudgetMaxPerPr,
+      verifierLimits.toolBudgetPerPrBase + verifierLimits.toolBudgetPerPrPerDeep * deepCount,
+    );
+    const effectiveBudget = Math.max(0, Math.min(shardBudget, perPrBudget));
+    roundVerifierToolBudget = effectiveBudget;
+    roundVerifierToolCalls = 0;
+    roundBudgetExhausted = false;
+    let verifierBudgetUsed = 0;
+    const lookupCache = new Map<string, string>();
+
+    const verifierTools = buildAgentTools(inputs.toolkit, {
+      beforeExecute: (call) => {
+        const skippedByRetrieval = retrievalSkip(call);
+        if (skippedByRetrieval !== undefined) {
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: skippedByRetrieval,
+          });
+          return { kind: "skip", text: skippedByRetrieval };
+        }
+        const cacheKey = `${call.name}\0${call.argumentsJson}`;
+        if (verifierLimits.shareLookupsAcrossCandidates && lookupCache.has(cacheKey)) {
+          const text =
+            "Already loaded: an identical lookup result is already in this verification session. Reuse it and proceed.";
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: text,
+          });
+          return { kind: "skip", text };
+        }
+        if (verifierBudgetUsed >= effectiveBudget) {
+          roundBudgetExhausted = true;
+          const text =
+            `Verification tool budget exhausted (${String(verifierBudgetUsed)}/${String(effectiveBudget)}). ` +
+            "Stop tool exploration and output verdicts from current evidence; default KEEP when there is no concrete counter-evidence.";
+          toolCallLog.push({
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+            resultSummary: text,
+          });
+          return { kind: "skip", text };
+        }
+        if (inputs.toolBudget !== undefined) {
+          const budgetCall = toBudgetCall(call, phaseIndex + 1, inputs.toolBudget);
+          const decision = inputs.toolBudget.admit(budgetCall);
+          if (!decision.allowed) {
+            roundBudgetExhausted = true;
+            appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+            const text = budgetDeniedText(decision.reason ?? "total", inputs.toolBudget.snapshot());
+            toolCallLog.push({
+              name: call.name,
+              argumentsJson: call.argumentsJson,
+              resultSummary: text,
+            });
+            return { kind: "skip", text };
+          }
+        }
+        attemptedToolCalls += 1;
+        executedToolCalls += 1;
+        executedToolNameCounts[call.name] = (executedToolNameCounts[call.name] ?? 0) + 1;
+        verifierBudgetUsed += 1;
+        roundVerifierToolCalls += 1;
+        return { kind: "run" };
+      },
+      onResult: (call, result) => {
+        if (inputs.toolBudget !== undefined) {
+          inputs.toolBudget.record(toBudgetCall(call, phaseIndex + 1, inputs.toolBudget));
+        }
+        noteRetrievalResult(call, result);
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: result,
+        });
+        if (verifierLimits.shareLookupsAcrossCandidates) {
+          lookupCache.set(`${call.name}\0${call.argumentsJson}`, result);
+        }
+      },
+      onError: (call, text) => {
+        toolCallLog.push({
+          name: call.name,
+          argumentsJson: call.argumentsJson,
+          resultSummary: text,
+        });
+      },
+      progress: { emit: emitProgress, limits: progressLimits },
+    });
+
+    const verifierStreamFn: StreamFn = reviewStreamFn({
+      apiKey: inputs.apiKey,
+      ...(inputs.fetch !== undefined ? { fetch: inputs.fetch } : {}),
+      maxOutputTokens: runtime.maxOutputTokens,
+      ...(runtime.contextWindow !== undefined ? { contextWindow: runtime.contextWindow } : {}),
+      ...(inputs.routingSessionId !== undefined
+        ? { routingSessionId: inputs.routingSessionId }
+        : {}),
+      ...reviewTurnStreamOptions(runtime, { phase: () => 6 }),
+      timeline: {
+        scope: () => ({
+          site: "main",
+          ...(inputs.shard !== undefined ? { shard: inputs.shard } : {}),
+          round,
+          phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+          phaseIndex: phaseIndex + 1,
+          ...(inputs.routingSessionId !== undefined
+            ? { routingSessionId: inputs.routingSessionId }
+            : {}),
+        }),
+      },
+    });
+
+    const verifier = new Agent({
+      initialState: {
+        systemPrompt: inputs.systemPrompt,
+        model,
+        messages: [],
+        tools: verifierTools,
+      },
+      streamFn: verifierStreamFn,
+      toolExecution: "sequential",
+      onPayload: (payload) => {
+        const wire = auditWireCapture(payload);
+        requests.push(wire);
+        const requestId = requests.length;
+        const sessionId = `session-${buildRunId(firstRequestAt ?? new Date())}`;
+        sessionEmit(
+          "llm.request",
+          {
+            model: wire.model,
+            effort: wire.effort,
+            messages: wire.messages,
+            tools: wire.tools,
+            wireBody: wire.wireBody,
+          },
+          {
+            sessionId,
+            site: "main",
+            requestId,
+            requestKey: `${sessionId}:r${requestId}`,
+            round,
+            phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+            ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
+            ...(inputs.sessionGroup !== undefined ? { group: inputs.sessionGroup } : {}),
+            ...(inputs.sessionAttempt !== undefined ? { attempt: inputs.sessionAttempt } : {}),
+          },
+        );
+        phaseRequestCount += 1;
+        requestProgress.start();
+      },
+      shouldStopAfterTurn: (context): boolean => {
+        const turnUsage = piUsageToLlmUsage(context.message.usage);
+        usageScope.ledger.record({
+          scope: usageScope.id,
+          source: "agent",
+          modelId: model.id,
+          usage: turnUsage,
+          attempts: 1,
+          phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+          round,
+          ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
+        });
+        requestProgress.end(turnUsage);
+        const sessionId = `session-${buildRunId(firstRequestAt ?? new Date())}`;
+        const requestId = requests.length;
+        sessionEmit(
+          "llm.response",
+          {
+            messageId: context.message.responseId ?? null,
+            finish: context.message.stopReason,
+            ...(context.message.errorMessage !== undefined
+              ? { errorMessage: context.message.errorMessage }
+              : {}),
+            usage: turnUsage,
+            contentBlocks: context.message.content.length,
+          },
+          {
+            sessionId,
+            site: "main",
+            requestId,
+            requestKey: `${sessionId}:r${requestId}`,
+            round,
+            phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+            ...(inputs.shard !== undefined ? { shard: inputs.shard.index } : {}),
+            ...(inputs.sessionGroup !== undefined ? { group: inputs.sessionGroup } : {}),
+            ...(inputs.sessionAttempt !== undefined ? { attempt: inputs.sessionAttempt } : {}),
+          },
+        );
+        if (context.message.stopReason === "length") {
+          truncated = true;
+          appendReason(truncationReasons, TRUNCATION_MODEL_LENGTH);
+        }
+        return !context.message.content.some((block) => block.type === "toolCall");
+      },
+    });
+
+    const instruction = buildRefutePhase6Instruction(reviewPriority);
+    let promptMessage: AgentMessage = {
+      role: "user",
+      content: `${instruction}\n\nVerificationPack:\n${pack.packJson}`,
+      timestamp: Date.now(),
+    };
+    let parsed: ReturnType<typeof parseVerificationReply> = {
+      verdicts: new Map(),
+      complete: false,
+      failure: "empty",
+    };
+    let recovery: PhaseRecord["parseRecovery"];
+    const notes: string[] = [];
+    if (pack.contextTruncated) {
+      notes.push("VerificationPack 超过上限已截断（contextTruncated=true）");
+    }
+    const removeVerifierAbort = bindAgentAbort(inputs.abortSignal, verifier);
+    try {
+      for (;;) {
+        if (isSignalAborted(inputs.abortSignal)) {
+          throw new Error(abortMessage(inputs.abortSignal));
+        }
+        await verifier.prompt(promptMessage);
+        if (isSignalAborted(inputs.abortSignal)) {
+          throw new Error(abortMessage(inputs.abortSignal));
+        }
+        const assistant = [...verifier.state.messages]
+          .reverse()
+          .find((message): message is AssistantMessage => message.role === "assistant");
+        if (assistant !== undefined && assistant.stopReason === "error") {
+          throw new Error(
+            `检视回合失败：${assistant.errorMessage ?? "provider 返回 error 停因"}`,
+          );
+        }
+        const replyText = assistant !== undefined ? assistantText(assistant) : "";
+        let current = parseVerificationReply(replyText);
+        if (current.failure !== undefined && current.failure !== "truncated") {
+          const salvaged = salvageVerificationReply(replyText);
+          if (salvaged !== undefined) {
+            const reparsed = parseVerificationReply(
+              JSON.stringify({ verdicts: salvaged.entries, complete: salvaged.complete }),
+            );
+            if (reparsed.failure === undefined) {
+              current = reparsed;
+              recovery = "offline";
+            }
+          }
+        }
+        if (
+          current.failure !== undefined &&
+          current.failure !== "truncated" &&
+          phaseParseRetries < MAX_PHASE_PARSE_RETRIES
+        ) {
+          phaseParseRetries += 1;
+          promptMessage = parseRetryMessage(VERIFICATION_PHASE_INDEX, current.note);
+          continue;
+        }
+        if (
+          current.failure !== undefined &&
+          current.failure !== "truncated" &&
+          shortRepairCalls < MAX_SHORT_REPAIRS_PER_RUN &&
+          replyText.length <= MAX_SALVAGE_INPUT_CHARS
+        ) {
+          shortRepairCalls += 1;
+          const repaired = await shortRepairReply(replyText);
+          if (repaired !== undefined) {
+            const reparsed = parseVerificationReply(repaired);
+            if (reparsed.failure === undefined) {
+              current = reparsed;
+              recovery = recovery ?? "short-llm";
+            }
+          }
+        }
+        parsed = current;
+        break;
+      }
+    } finally {
+      removeVerifierAbort();
+    }
+    if (roundBudgetExhausted) {
+      notes.push(
+        `验证工具预算耗尽（${String(roundVerifierToolCalls)}/${String(effectiveBudget)}），未核验候选默认 KEEP`,
+      );
+    }
+    if (parsed.note !== undefined) {
+      notes.push(parsed.note);
+    }
+    if (parsed.failure !== undefined) {
+      notes.push("Phase 6 反驳式核验未取得有效裁决，默认 KEEP 全部候选");
+    }
+    const recoverySource =
+      recovery ??
+      (phaseParseRetries > 0 && parsed.failure === undefined ? "retry" : undefined);
+    phaseLog.push({
+      round,
+      phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+      requestCount: phaseRequestCount,
+      ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
+      ...(parsed.failure !== undefined
+        ? { parseFailure: { expected: "verdicts", kind: parsed.failure } }
+        : {}),
+      ...(recoverySource !== undefined || parsed.failure !== undefined
+        ? {
+            ...(phaseParseRetries > 0 ? { parseRetries: phaseParseRetries } : {}),
+            parseRecovered: parsed.failure === undefined,
+            ...(recoverySource !== undefined ? { parseRecovery: recoverySource } : {}),
+          }
+        : {}),
+    });
+    roundVerdicts = parsed.verdicts;
+    // 无有效裁决时走默认 KEEP 兜底，不再放大为整轮重跑。
+    roundComplete = parsed.failure !== undefined ? true : parsed.complete;
   }
 
   /** 确定性接受（ADR-0153 决策 5）：只补缺失裁决；已有裁决（含显式 pass:false）保留 */
@@ -1648,12 +2273,44 @@ export async function runAgentReviewLoop(
    */
   function parsePhaseSupport(replyText: string): string | undefined {
     if (phaseIndex === 0) {
+      const parsed = extractJsonObject(replyText);
+      if (isRecord(parsed)) {
+        if (refuteEnabled && typeof parsed.summary === "string") {
+          phase1Summary = parsed.summary;
+        }
+        if (typeof parsed.riskClass === "string") {
+          phase1RiskClass = parsed.riskClass;
+          roundRiskClass = parsed.riskClass;
+          if (refuteEnabled && typeof parsed.reason === "string") {
+            roundRiskReason = parsed.reason;
+          }
+        }
+      }
       if (!compactStages) {
         return undefined;
       }
-      const parsed = extractJsonObject(replyText);
-      if (isRecord(parsed) && typeof parsed.riskClass === "string") {
-        phase1RiskClass = parsed.riskClass;
+      return undefined;
+    }
+    if (phaseIndex === 1) {
+      if (refuteEnabled) {
+        const parsed = extractJsonObject(replyText);
+        if (isRecord(parsed)) {
+          if (typeof parsed.riskClass === "string") {
+            roundRiskClass = parsed.riskClass;
+          }
+          if (typeof parsed.reason === "string") {
+            roundRiskReason = parsed.reason;
+          }
+        }
+      }
+      return undefined;
+    }
+    if (phaseIndex === 3) {
+      if (refuteEnabled) {
+        const parsed = extractJsonObject(replyText);
+        if (isRecord(parsed) && typeof parsed.notes === "string") {
+          phase4Notes = parsed.notes;
+        }
       }
       return undefined;
     }
@@ -1813,7 +2470,9 @@ export async function runAgentReviewLoop(
     const format =
       index === CANDIDATES_PHASE_INDEX
         ? '{"candidates":[<候选对象>]}'
-        : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
+        : refuteEnabled
+          ? '{"verdicts":[{"id":"…","pass":true,"reason":"…","reasonCode":"none","counterEvidence":[],"salience":0.8,"duplicateOf":null}],"complete":true}'
+          : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
     return {
       role: "user",
       content: [
@@ -1848,7 +2507,9 @@ export async function runAgentReviewLoop(
     const format =
       phaseIndex === CANDIDATES_PHASE_INDEX
         ? '{"candidates":[<候选对象>]}'
-        : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
+        : refuteEnabled
+          ? '{"verdicts":[{"id":"…","pass":true,"reason":"…","reasonCode":"none","counterEvidence":[],"salience":0.8,"duplicateOf":null}],"complete":true}'
+          : '{"verdicts":[{"id":"…","pass":true,"reason":"…"}],"complete":true}';
     const replyRepairExtras = thinkingExtrasFor(
       "reply-repair",
       model.id,
@@ -1919,14 +2580,16 @@ ${raw}`,
     const instruction =
       inputs.skillOnly === true && index === VERIFICATION_PHASE_INDEX
         ? SKILL_ONLY_VERIFICATION_INSTRUCTION
-        : buildStageInstruction(
-            index,
-            runtime.limits.testFiles.skip,
-            runtime.limits.loop.stageCompression,
-            inputs.reviewMode,
-            reviewPriority,
-            runtime.limits.priorityExperiment,
-          );
+        : refuteEnabled && index === VERIFICATION_PHASE_INDEX
+          ? buildRefutePhase6Instruction(reviewPriority)
+          : buildStageInstruction(
+              index,
+              runtime.limits.testFiles.skip,
+              runtime.limits.loop.stageCompression,
+              inputs.reviewMode,
+              reviewPriority,
+              runtime.limits.priorityExperiment,
+            );
     const strategyBrief = inputs.phaseBrief?.(index);
     const content = [instruction, strategyBrief, skillBrief]
       .filter((part): part is string => part !== undefined && part.trim().length > 0)
@@ -2270,6 +2933,23 @@ function toBudgetCall(
     return { name: call.name, kind: "callChain", phase, hopDepth };
   }
   return { name: call.name, kind: "shared", phase };
+}
+
+/** diff 文件数 / 变更行数（ADR-0157 工具预算 sizeBonus 用；不含 +++/--- 头）。 */
+function diffStatsOf(diff: string): { readonly files: number; readonly changedLines: number } {
+  let files = 0;
+  let changedLines = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      files += 1;
+    } else if (
+      (line.startsWith("+") && !line.startsWith("+++")) ||
+      (line.startsWith("-") && !line.startsWith("---"))
+    ) {
+      changedLines += 1;
+    }
+  }
+  return { files, changedLines };
 }
 
 /** 拒绝时回给模型的动态剩余（仅在拒绝路径出现，成功调用不追加）。 */

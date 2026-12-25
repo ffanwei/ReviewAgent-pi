@@ -64,6 +64,33 @@ export const PHASE_INSTRUCTIONS: readonly string[] = [
 ] as const;
 
 /**
+ * Phase 6 反驳式核验指令（ADR-0157；仅实验开关 phase6-refute / phase6-refute-ranked）。
+ * 默认 PHASE_INSTRUCTIONS 字节不变。
+ */
+export function buildRefutePhase6Instruction(priority: ReviewPriorityMode = "precision"): string {
+  const sourceRule =
+    priority === "recall"
+      ? "recall 档保留既有来源语义：不要仅因候选不是本次变更引入或加重（not_introduced）判 pass=false；但位置不在本遍 diff 变更 hunk 内（out_of_hunk）、证据无法在给定代码事实中成立等事实问题仍可判 pass=false。"
+      : "若候选不是本次变更引入或加重（not_introduced）、位置不在本遍 diff 变更 hunk 内（out_of_hunk）、或所引证据与代码事实不符，判 pass=false。";
+  return `Phase 6 of 6 - Evidence Verification（反驳式独立核验）.
+你是独立验证者，只根据本次提供的 VerificationPack（候选、变更摘要/风险、Phase 4 原始事实、候选文件 diff hunks）与允许的工具结果核验候选；不要假设候选一定正确。默认 KEEP：只有发现具体、可复核的反证时才判 pass=false。
+候选字段 verificationDepth 标明核验层级：
+- light：不得调用工具；只基于 VerificationPack 内的 diff hunk/代码事实检查 claim 是否被直接推翻、是否 out-of-hunk/已有/泛化建议；无具体反证则 KEEP（pass=true）。
+- deep：可调用工具主动查 guard、caller、类型/DB 约束、测试期望、配置或仓库意图反证，遵守工具预算；无具体反证则 KEEP（pass=true）。
+两层都必须满足：
+- pass 只表示事实/证据/来源是否成立；salience 只表示是否值得维护者评论。低价值不得把 pass 置为 false。
+- 事实/来源不成立 → pass=false，reasonCode 取 wrong_claim | impossible_failure_path | evidence_insufficient | out_of_hunk | not_introduced；counterEvidence 给出具体 file:line 与代码事实（light 层引用 VerificationPack 中的 hunk 事实即可）。
+- 价值/范围原因 → 保持 pass=true，reasonCode 取 generic_advice | style_nit | low_salience | duplicate_root_cause；其中 duplicate_root_cause 仅同 shard 可带可选 duplicateOf（填另一候选 id）。
+- 无问题 → pass=true，reasonCode="none"。
+- ${sourceRule}
+- salience：0.7–1.0 具体触发路径+实质后果且维护者大概率处理；0.4–0.69 真实但影响较小/边缘/非阻塞；0.0–0.39 泛化防御、风格/文档、设计偏好、纯猜测、已有问题或低价值可维护性。
+- counterEvidence 为字符串数组（可为空）；salience 为 0 到 1 的数字；duplicateOf 可为 null。
+只回一个 JSON 对象：{"verdicts": [{"id": "<候选 id>", "pass": true | false, "reason": "<简短中文理由>", "reasonCode": "none" | "wrong_claim" | "impossible_failure_path" | "evidence_insufficient" | "out_of_hunk" | "not_introduced" | "generic_advice" | "style_nit" | "duplicate_root_cause" | "low_salience", "counterEvidence": ["file:line ..."], "salience": 0.82, "duplicateOf": null}, ...], "complete": true | false}
+使用候选清单里的原 id（不要重新编号）；每条候选恰好一条裁决。
+"complete" 为 true 表示核验完成、无需下一轮；false 表示需要再评审一轮。`;
+}
+
+/**
  * Skill-only 的 Phase 6 指令（ADR-0153 决策 3/5）。
  *
  * 只在 `--skill-only` 生效（替换 `PHASE_INSTRUCTIONS[5]`）；默认路径的字节
@@ -163,6 +190,33 @@ export const MR_COMBO_PHASE5_SCOPE = MR_BALANCED_PHASE5_SCOPE.replace(
 export const MR_RECALL_PHASE5_SCOPE =
   "只报本次 diff 新增/修改行直接支撑、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；search_code 的命中只能作为上下文，不能单独发起候选。";
 
+/** RQ-01 实验 salience-1a：高信号范围句、同根因合并与 confidence 刻度（仅 balanced + 实验键）。 */
+export const MR_SALIENCE_1A_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、由本次变更引入或加重、且有具体失败场景的实质问题。只有当你判断维护者知道后会要求修改时才报告；宁缺毋滥，没有符合标准的问题就少报或不报，不凑数。不报：风格、命名、格式、注释/文档、测试缺失，泛化防御性校验（缺少空值检查/限流/鉴权/异常兜底等），可观测性/日志/指标，设计偏好或替代实现，仅凭猜测的边界情况，以及仓库中本来存在的问题。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。";
+
+export const MR_SALIENCE_1A_REPORT_GRANULARITY =
+  "报告粒度：同一根因出现在多个文件或多个 hunk 时，合并为一条候选，file/line 指向最主要位置，并在 description 或 evidence 中列出其他受影响位置；同一文件内不同位置若是不同根因才分别报告；不要为同一根因重复报多条候选。输出候选前，确认本遍 diff 的每个变更文件都单独过过一遍。";
+
+export const MR_SALIENCE_1A_CONFIDENCE_LINE =
+  "- confidence: 0 到 1 的确定性分数（定义见系统提示；不是严重度，也不是修复把握；低于 0.5 或没有具体失败路径不要报）";
+
+/** RQ-01 实验 salience-1b：保留同根因合并与 confidence 刻度，但放宽高信号范围、取消 <0.5 硬抑制。 */
+export const MR_SALIENCE_1B_PHASE5_SCOPE =
+  "只报本次 diff 新增/修改行直接支撑、由本次变更引入或加重、且有具体失败场景的实质问题。只要能在本次 diff 上指出具体触发路径和失败后果就应报告（包括依赖 diff 外合理假设、但很可能成立的缺陷）；无法确定是否为作者有意为之的行为，以「事实+后果」陈述报出、交由作者确认，不要因存疑而不报，也不要把「可能是设计意图」当作不报的理由。不报：风格、命名、格式、注释/文档、测试缺失，泛化防御性校验（缺少空值检查/限流/鉴权/异常兜底等），可观测性/日志/指标，设计偏好或替代实现，仅凭猜测且没有具体触发路径的边界情况，以及仓库中本来存在的问题。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。";
+
+export const MR_SALIENCE_1B_REPORT_GRANULARITY = MR_SALIENCE_1A_REPORT_GRANULARITY;
+
+export const MR_SALIENCE_1B_CONFIDENCE_LINE =
+  "- confidence: 0 到 1 的确定性分数（定义见系统提示；不是严重度，也不是修复把握；按证据强度如实评分，不要用低置信度凑数，但确有具体触发路径与失败后果的问题不要仅因置信度偏低而省略）";
+
+/** RQ-01 实验 precision-confidence：只替换 precision 档 Phase 5 的 confidence 字段说明。 */
+export const MR_PRECISION_CONFIDENCE_FIELD_LINE =
+  "- confidence: 0 到 1 的确定性分数（定义见系统提示；不是严重度，也不是修复把握；按证据强度如实评分，不要用低置信度凑数）";
+
+
+const MR_REPORT_GRANULARITY = `报告粒度与逐文件义务：同一根因出现在多个文件或多个 hunk 时，每个文件位置各报一条候选——不得因为另一个文件已报而省略本文件，也不得把跨文件重复折叠成一条；同一文件内不同位置的问题也各报一条，不要合并成一条候选。输出候选前，确认本遍 diff 的每个变更文件都单独过过一遍：检视实现文件不等于检视它的头文件/接口/配置对应物，文件只是本片中较小或次要的成员，不是跳过它的理由。跨文件观察（不一致、漏改、契约破坏）仍然鼓励，但意见要逐文件逐位置分别提交。`;
+const MR_CONFIDENCE_FIELD_LINE = "- confidence: 0 到 1 之间的数字（不是百分比字符串）";
+
 /** MR precision Phase 6 判句（base 原文） */
 export const MR_PRECISION_PHASE6_VERDICT =
   "若候选不是本次变更引入或加重、位置不在本遍 diff 的变更 hunk 内、或只有 search_code 上下文而没有 diff 证据，判 pass=false。";
@@ -252,6 +306,33 @@ function applyMrPriority(
   priority: ReviewPriorityMode,
   experiment: PriorityExperiment = "none",
 ): string {
+  if (
+    experiment === "salience-1a" &&
+    priority === "balanced" &&
+    index === CANDIDATES_PHASE_INDEX
+  ) {
+    return instruction
+      .replace(MR_PRECISION_PHASE5_SCOPE, MR_SALIENCE_1A_PHASE5_SCOPE)
+      .replace(MR_REPORT_GRANULARITY, MR_SALIENCE_1A_REPORT_GRANULARITY)
+      .replace(MR_CONFIDENCE_FIELD_LINE, MR_SALIENCE_1A_CONFIDENCE_LINE);
+  }
+  if (
+    experiment === "salience-1b" &&
+    priority === "balanced" &&
+    index === CANDIDATES_PHASE_INDEX
+  ) {
+    return instruction
+      .replace(MR_PRECISION_PHASE5_SCOPE, MR_SALIENCE_1B_PHASE5_SCOPE)
+      .replace(MR_REPORT_GRANULARITY, MR_SALIENCE_1B_REPORT_GRANULARITY)
+      .replace(MR_CONFIDENCE_FIELD_LINE, MR_SALIENCE_1B_CONFIDENCE_LINE);
+  }
+  if (
+    experiment === "precision-confidence" &&
+    priority === "precision" &&
+    index === CANDIDATES_PHASE_INDEX
+  ) {
+    return instruction.replace(MR_CONFIDENCE_FIELD_LINE, MR_PRECISION_CONFIDENCE_FIELD_LINE);
+  }
   if (
     experiment === "combo-type-gate" &&
     priority === "balanced" &&

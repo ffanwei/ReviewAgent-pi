@@ -1,0 +1,174 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, expect, test } from "vitest";
+import type { Finding } from "../contracts/finding.js";
+import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
+import { goldenFixture } from "../testing/golden.js";
+import { repoFixturePath } from "../testing/repos.js";
+import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
+import { runReview } from "./review-run.js";
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const DIFF_FILE = "src/main/java/com/alibaba/fastjson/serializer/ObjectArrayCodec.java";
+
+function candidate(overrides: Partial<Finding> & { readonly id: string; readonly line: number; readonly title: string }): unknown {
+  const overrideEvidence = overrides.evidence;
+  return {
+    severity: "P2",
+    category: "可维护",
+    file: DIFF_FILE,
+    description: "该变更引入可疑逻辑，需要确认。",
+    evidence:
+      overrideEvidence ??
+      [`${DIFF_FILE}:${String(overrides.line)} parser.parseArray(componentClass, array, fieldName);`],
+    rule: "MAINT-001",
+    confidence: 0.8,
+    tips: {
+      review: "#### [问题描述]\n\n可疑逻辑。\n\n#### [影响评估]\n\n可能影响行为。",
+      suggestion: "#### [重构思路]\n\n确认参数。\n\n#### [修改示例]\n\n不适用：人工确认。",
+      subcategory: "逻辑错误",
+    },
+    ...overrides,
+  };
+}
+
+const CANDIDATES = [
+  candidate({ id: "F001", line: 177, title: "parseArray 参数改为 componentClass 可能导致行为变化" }),
+  candidate({
+    id: "F002",
+    line: 179,
+    title: "返回值强转可能引入运行时异常风险",
+    rule: "REL-001",
+    evidence: [`${DIFF_FILE}:179 return (T) toObjectArray(parser, componentClass, array);`],
+  }),
+];
+
+function reply(text: string): FakeReply {
+  return { text, usage: { promptTokens: 10, completionTokens: 2, cacheReadTokens: 0 } };
+}
+
+function script(): FakeReply[] {
+  return [
+    reply('{"summary":"修改 parseArray 参数"}'),
+    reply('{"riskClass":"Low","reason":"低风险"}'),
+    reply('{"neededContext":[],"reason":"无"}'),
+    reply('{"notes":"已获取的上下文"}'),
+    reply(JSON.stringify({ candidates: CANDIDATES })),
+    reply(
+      JSON.stringify({
+        verdicts: [
+          {
+            id: "F001",
+            pass: true,
+            reason: "证据成立",
+            reasonCode: "none",
+            counterEvidence: [],
+            salience: 0.8,
+            duplicateOf: null,
+          },
+          {
+            id: "F002",
+            pass: true,
+            reason: "属泛化建议",
+            reasonCode: "generic_advice",
+            counterEvidence: [],
+            salience: 0.4,
+            duplicateOf: null,
+          },
+        ],
+        complete: true,
+      }),
+    ),
+  ];
+}
+
+function runtime(mode: "shadow" | "enforce"): ReviewRuntime {
+  return {
+    ...DEFAULT_REVIEW_RUNTIME,
+    limits: {
+      ...DEFAULT_REVIEW_RUNTIME.limits,
+      loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, maxRounds: 1, phase5Sweep: false, stageCompression: "off" },
+      retry: { ...DEFAULT_REVIEW_RUNTIME.limits.retry, streamAttempts: 1 },
+      priorityExperiment: "phase6-refute-ranked",
+      findingSelection: {
+        ...DEFAULT_REVIEW_RUNTIME.limits.findingSelection,
+        enabled: true,
+        mode,
+        dropReasonCodes: ["generic_advice", "style_nit"],
+      },
+    },
+  };
+}
+
+test("review-run + phase6-refute-ranked shadow：正式输出不变，另落 reviews_shadow_selected.json 与选择审计", async () => {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-shadow-"));
+  tempDirs.push(runsRoot);
+  const scripted = fakeFetch(script());
+  const result = await runReview({
+    runtime: runtime("shadow"),
+    caseId: "REFUTE-SHADOW",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const exports = JSON.parse(readFileSync(result.reviewsPath, "utf8")) as { findings: Finding[] };
+  const shadowPath = path.join(runsRoot, "runs", "reviews_shadow_selected.json");
+  const shadow = JSON.parse(readFileSync(shadowPath, "utf8")) as { findings: Finding[] };
+  const auditDoc = JSON.parse(readFileSync(result.auditPath, "utf8")) as {
+    findingSelection?: { mode?: string; dropped?: number };
+    verification?: {
+      contextMode?: string;
+      verdicts?: { id: string; title: string; reasonCode: string; salience?: number }[];
+    };
+  };
+  expect(exports.findings).toHaveLength(2);
+  expect(shadow.findings).toHaveLength(1);
+  expect(shadow.findings[0]?.title).toContain("parseArray");
+  expect(auditDoc.findingSelection?.mode).toBe("shadow");
+  expect(auditDoc.findingSelection?.dropped).toBe(1);
+  expect(auditDoc.verification?.contextMode).toBe("clean-pack");
+  expect(auditDoc.verification?.verdicts).toHaveLength(2);
+  expect(auditDoc.verification?.verdicts?.[0]).toMatchObject({
+    id: "F001",
+    reasonCode: "none",
+    salience: 0.8,
+  });
+  expect(auditDoc.verification?.verdicts?.[1]).toMatchObject({
+    id: "F002",
+    reasonCode: "generic_advice",
+    salience: 0.4,
+  });
+});
+
+test("review-run + phase6-refute-ranked enforce：选择结果成为 reviews_all 唯一输出", async () => {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-enforce-"));
+  tempDirs.push(runsRoot);
+  const scripted = fakeFetch(script());
+  const result = await runReview({
+    runtime: runtime("enforce"),
+    caseId: "REFUTE-ENFORCE",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const exports = JSON.parse(readFileSync(result.reviewsPath, "utf8")) as { findings: Finding[] };
+  expect(exports.findings).toHaveLength(1);
+  expect(exports.findings[0]?.title).toContain("parseArray");
+});

@@ -532,10 +532,69 @@ export interface ReviewPriorityLimits {
 }
 
 /**
- * RM-02 实验杠杆（**仅实验，不产品化**）：当前只有 combo-type-gate 一值。
+ * 实验杠杆（**仅实验，不产品化**）：combo-type-gate（RM-02）与 salience-1a（RQ-01）。
  * 不进配置模板 / 示例 / ADR；实验结束后删除或另立产品决策。
  */
-export type PriorityExperiment = "none" | "combo-type-gate";
+export type PriorityExperiment =
+  | "none"
+  | "combo-type-gate"
+  | "salience-1a"
+  | "salience-1b"
+  | "precision-confidence"
+  | "phase6-refute"
+  | "phase6-refute-ranked";
+
+export interface FindingSelectionScoringLimits {
+  readonly weights: {
+    readonly salience: number;
+    readonly confidence: number;
+    readonly severity: number;
+    readonly coreCategory: number;
+    readonly ruleValue: number;
+  };
+  readonly severity: Readonly<Record<string, number>>;
+  readonly coreCategoryBonus: Readonly<Record<string, number>>;
+  readonly ruleValueDefault: number;
+  readonly duplicatePenalty: number;
+}
+
+export interface FindingSelectionLimits {
+  readonly enabled: boolean;
+  readonly mode: "shadow" | "enforce";
+  readonly shadowSelectedArtifact: string;
+  readonly maxPerPr: number | null;
+  readonly minSalience: number;
+  readonly dropReasonCodes: readonly string[];
+  readonly scoring: FindingSelectionScoringLimits;
+}
+
+export interface VerificationLimits {
+  readonly contextMode: "clean-pack" | "history";
+  readonly contextPackMaxChars: number;
+  readonly confidenceScale: string;
+  readonly confidenceCalibration: string;
+  readonly deepConfidenceBelow: number;
+  readonly highRiskCategories: readonly string[];
+  readonly highRiskRulePrefixes: readonly string[];
+  readonly toolBudgetPerCandidate: number;
+  readonly toolBudgetPerCandidateHighRisk: number;
+  readonly toolBudgetPerShardBase: number;
+  readonly toolBudgetPerShardPerDeep: number;
+  readonly toolBudgetMinPerShard: number;
+  readonly toolBudgetMaxPerShard: number;
+  readonly toolBudgetSizeBonus: {
+    readonly small: number;
+    readonly medium: number;
+    readonly large: number;
+  };
+  readonly sizeSmallMaxFiles: number;
+  readonly sizeMediumMaxFiles: number;
+  readonly sizeLargeChangedLines: number;
+  readonly toolBudgetPerPrBase: number;
+  readonly toolBudgetPerPrPerDeep: number;
+  readonly toolBudgetMaxPerPr: number;
+  readonly shareLookupsAcrossCandidates: boolean;
+}
 
 /** 按路径取优先级：repo 用 repo 键；diff / 缺省用 mr 键。 */
 export function reviewPriorityFor(
@@ -594,8 +653,10 @@ export interface Limits {
   readonly sessionAffinity: SessionAffinityLimits;
   readonly sessionArtifacts: SessionArtifactsLimits;
   readonly reviewPriority: ReviewPriorityLimits;
-  /** RM-02 实验杠杆；缺省 "none"。 */
+  /** RM-02 / ADR-0157 实验杠杆；缺省 "none"。 */
   readonly priorityExperiment: PriorityExperiment;
+  readonly findingSelection: FindingSelectionLimits;
+  readonly verification: VerificationLimits;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -770,10 +831,65 @@ export const DEFAULT_LIMITS: Limits = {
   // repo 缺省 balanced。
   reviewPriority: { mr: "precision", repo: "balanced" },
   priorityExperiment: "none",
+  findingSelection: {
+    enabled: false,
+    mode: "shadow",
+    shadowSelectedArtifact: "reviews_shadow_selected.json",
+    maxPerPr: null,
+    minSalience: 0.0,
+    // 2026-12-23 实验校准：不默认按 reasonCode 无条件丢弃（AACR P shadow 中
+    // generic_advice/style_nit 丢弃吞掉了 8 条命中/9 GT；待基于持久化 verdict
+    // 的 salience/confidence 条件校准后再由配置显式开启）。
+    dropReasonCodes: [],
+    scoring: {
+      weights: {
+        salience: 0.4,
+        confidence: 0.2,
+        severity: 0.2,
+        coreCategory: 0.1,
+        ruleValue: 0.1,
+      },
+      severity: { P0: 1.0, P1: 0.8, P2: 0.2, P3: 0.0 },
+      coreCategoryBonus: {
+        安全: 1.0,
+        可靠性: 1.0,
+        性能: 1.0,
+        可测试性: 0.5,
+        可移植: 0.5,
+        可维护: 0.0,
+        可读性: 0.0,
+      },
+      ruleValueDefault: 0.5,
+      duplicatePenalty: 0.2,
+    },
+  },
+  verification: {
+    contextMode: "clean-pack",
+    contextPackMaxChars: 32_000,
+    confidenceScale: "legacy",
+    confidenceCalibration: "identity",
+    deepConfidenceBelow: 0.75,
+    highRiskCategories: ["安全", "可靠性", "性能", "可移植"],
+    highRiskRulePrefixes: [],
+    toolBudgetPerCandidate: 2,
+    toolBudgetPerCandidateHighRisk: 3,
+    toolBudgetPerShardBase: 2,
+    toolBudgetPerShardPerDeep: 1.5,
+    toolBudgetMinPerShard: 4,
+    toolBudgetMaxPerShard: 12,
+    toolBudgetSizeBonus: { small: 0, medium: 4, large: 8 },
+    sizeSmallMaxFiles: 5,
+    sizeMediumMaxFiles: 15,
+    sizeLargeChangedLines: 500,
+    toolBudgetPerPrBase: 6,
+    toolBudgetPerPrPerDeep: 2,
+    toolBudgetMaxPerPr: 30,
+    shareLookupsAcrossCandidates: true,
+  },
 };
 
 
-const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity", "sessionArtifacts", "reviewPriority", "priorityExperiment"] as const;
+const LIMITS_KEYS = ["loop", "timeouts", "retry", "confidence", "severity", "testFiles", "mrFilter", "findingScope", "genericReview", "evidence", "boundary", "mrSkip", "split", "lite", "exploration", "toolBudget", "archive", "micro", "retrieval", "thinking", "coverage", "repoScan", "languageRules", "sessionAffinity", "sessionArtifacts", "reviewPriority", "priorityExperiment", "findingSelection", "verification"] as const;
 const LOOP_KEYS = ["maxRounds", "phase5Sweep", "stageCompression"] as const;
 const TIMEOUT_KEYS = [
   "skillPassMs",
@@ -894,6 +1010,53 @@ const LANGUAGE_RULES_KEYS = ["mr", "repo"] as const;
 const SESSION_AFFINITY_KEYS = ["mr", "repo"] as const;
 const SESSION_ARTIFACTS_KEYS = ["opencodeCompat", "opencodeTrace", "cwdIndex", "legacyNativeTranscripts"] as const;
 const REVIEW_PRIORITY_KEYS = ["mr", "repo"] as const;
+const FINDING_SELECTION_KEYS = [
+  "enabled",
+  "mode",
+  "shadowSelectedArtifact",
+  "maxPerPr",
+  "minSalience",
+  "dropReasonCodes",
+  "scoring",
+] as const;
+const FINDING_SELECTION_SCORING_KEYS = [
+  "weights",
+  "severity",
+  "coreCategoryBonus",
+  "ruleValueDefault",
+  "duplicatePenalty",
+] as const;
+const FINDING_SELECTION_WEIGHT_KEYS = [
+  "salience",
+  "confidence",
+  "severity",
+  "coreCategory",
+  "ruleValue",
+] as const;
+const VERIFICATION_KEYS = [
+  "contextMode",
+  "contextPackMaxChars",
+  "confidenceScale",
+  "confidenceCalibration",
+  "deepConfidenceBelow",
+  "highRiskCategories",
+  "highRiskRulePrefixes",
+  "toolBudgetPerCandidate",
+  "toolBudgetPerCandidateHighRisk",
+  "toolBudgetPerShardBase",
+  "toolBudgetPerShardPerDeep",
+  "toolBudgetMinPerShard",
+  "toolBudgetMaxPerShard",
+  "toolBudgetSizeBonus",
+  "sizeSmallMaxFiles",
+  "sizeMediumMaxFiles",
+  "sizeLargeChangedLines",
+  "toolBudgetPerPrBase",
+  "toolBudgetPerPrPerDeep",
+  "toolBudgetMaxPerPr",
+  "shareLookupsAcrossCandidates",
+] as const;
+const VERIFICATION_SIZE_BONUS_KEYS = ["small", "medium", "large"] as const;
 
 
 export function parseLimits(raw: unknown, warnings: string[]): Limits {
@@ -1732,21 +1895,213 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
   };
 
-  // RM-02 实验杠杆：不进模板/示例；只接受显式实验值。
+  // 实验杠杆：不进模板/示例；只接受显式实验值。
   const priorityExperimentRaw = limits.priorityExperiment;
   if (
     priorityExperimentRaw !== undefined &&
     priorityExperimentRaw !== "none" &&
-    priorityExperimentRaw !== "combo-type-gate"
+    priorityExperimentRaw !== "combo-type-gate" &&
+    priorityExperimentRaw !== "salience-1a" &&
+    priorityExperimentRaw !== "salience-1b" &&
+    priorityExperimentRaw !== "precision-confidence" &&
+    priorityExperimentRaw !== "phase6-refute" &&
+    priorityExperimentRaw !== "phase6-refute-ranked"
   ) {
     throw new ConfigError(
-      `${CONFIG_FILE_NAME}: limits.priorityExperiment must be "none" or "combo-type-gate" (got ${describe(priorityExperimentRaw)})`,
+      `${CONFIG_FILE_NAME}: limits.priorityExperiment must be "none", "combo-type-gate", "salience-1a", "salience-1b", "precision-confidence", "phase6-refute" or "phase6-refute-ranked" (got ${describe(priorityExperimentRaw)})`,
     );
   }
   const priorityExperiment: PriorityExperiment =
     priorityExperimentRaw === undefined
       ? DEFAULT_LIMITS.priorityExperiment
       : priorityExperimentRaw;
+
+  const findingSelectionObj = optionalObject(
+    limits.findingSelection,
+    "limits.findingSelection",
+    warnings,
+  );
+  assertKnownKeys(findingSelectionObj, FINDING_SELECTION_KEYS, "limits.findingSelection", warnings);
+  const selectionModeRaw = findingSelectionObj.mode;
+  if (selectionModeRaw !== undefined && selectionModeRaw !== "shadow" && selectionModeRaw !== "enforce") {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.findingSelection.mode must be "shadow" or "enforce"`,
+    );
+  }
+  const maxPerPrRaw = findingSelectionObj.maxPerPr;
+  const maxPerPr =
+    maxPerPrRaw === undefined
+      ? DEFAULT_LIMITS.findingSelection.maxPerPr
+      : maxPerPrRaw === null
+        ? null
+        : intOr(maxPerPrRaw, "limits.findingSelection.maxPerPr", 1, 10_000, 0);
+  const dropReasonCodesRaw = findingSelectionObj.dropReasonCodes;
+  if (dropReasonCodesRaw !== undefined && !Array.isArray(dropReasonCodesRaw)) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: limits.findingSelection.dropReasonCodes must be an array`);
+  }
+  const dropReasonCodes =
+    dropReasonCodesRaw === undefined
+      ? DEFAULT_LIMITS.findingSelection.dropReasonCodes
+      : (dropReasonCodesRaw as unknown[]).map(String);
+  const scoringObj = optionalObject(
+    findingSelectionObj.scoring,
+    "limits.findingSelection.scoring",
+    warnings,
+  );
+  assertKnownKeys(
+    scoringObj,
+    FINDING_SELECTION_SCORING_KEYS,
+    "limits.findingSelection.scoring",
+    warnings,
+  );
+  const weightsObj = optionalObject(
+    scoringObj.weights,
+    "limits.findingSelection.scoring.weights",
+    warnings,
+  );
+  assertKnownKeys(
+    weightsObj,
+    FINDING_SELECTION_WEIGHT_KEYS,
+    "limits.findingSelection.scoring.weights",
+    warnings,
+  );
+  const defaultWeights = DEFAULT_LIMITS.findingSelection.scoring.weights;
+  const weights: FindingSelectionScoringLimits["weights"] = {
+    salience: numberOr(weightsObj.salience, "limits.findingSelection.scoring.weights.salience", 0, 1, defaultWeights.salience),
+    confidence: numberOr(weightsObj.confidence, "limits.findingSelection.scoring.weights.confidence", 0, 1, defaultWeights.confidence),
+    severity: numberOr(weightsObj.severity, "limits.findingSelection.scoring.weights.severity", 0, 1, defaultWeights.severity),
+    coreCategory: numberOr(weightsObj.coreCategory, "limits.findingSelection.scoring.weights.coreCategory", 0, 1, defaultWeights.coreCategory),
+    ruleValue: numberOr(weightsObj.ruleValue, "limits.findingSelection.scoring.weights.ruleValue", 0, 1, defaultWeights.ruleValue),
+  };
+  const findingSelection: FindingSelectionLimits = {
+    enabled: boolOr(findingSelectionObj.enabled, "limits.findingSelection.enabled", DEFAULT_LIMITS.findingSelection.enabled),
+    mode: (selectionModeRaw as "shadow" | "enforce" | undefined) ?? DEFAULT_LIMITS.findingSelection.mode,
+    shadowSelectedArtifact:
+      typeof findingSelectionObj.shadowSelectedArtifact === "string" &&
+      findingSelectionObj.shadowSelectedArtifact.trim() !== ""
+        ? findingSelectionObj.shadowSelectedArtifact.trim()
+        : DEFAULT_LIMITS.findingSelection.shadowSelectedArtifact,
+    maxPerPr,
+    minSalience: numberOr(
+      findingSelectionObj.minSalience,
+      "limits.findingSelection.minSalience",
+      0,
+      1,
+      DEFAULT_LIMITS.findingSelection.minSalience,
+    ),
+    dropReasonCodes,
+    scoring: {
+      weights,
+      severity: numberRecordOr(
+        optionalObject(scoringObj.severity, "limits.findingSelection.scoring.severity", warnings),
+        "limits.findingSelection.scoring.severity",
+        DEFAULT_LIMITS.findingSelection.scoring.severity,
+        warnings,
+      ),
+      coreCategoryBonus: numberRecordOr(
+        optionalObject(
+          scoringObj.coreCategoryBonus,
+          "limits.findingSelection.scoring.coreCategoryBonus",
+          warnings,
+        ),
+        "limits.findingSelection.scoring.coreCategoryBonus",
+        DEFAULT_LIMITS.findingSelection.scoring.coreCategoryBonus,
+        warnings,
+      ),
+      ruleValueDefault: numberOr(
+        scoringObj.ruleValueDefault,
+        "limits.findingSelection.scoring.ruleValueDefault",
+        0,
+        1,
+        DEFAULT_LIMITS.findingSelection.scoring.ruleValueDefault,
+      ),
+      duplicatePenalty: numberOr(
+        scoringObj.duplicatePenalty,
+        "limits.findingSelection.scoring.duplicatePenalty",
+        0,
+        1,
+        DEFAULT_LIMITS.findingSelection.scoring.duplicatePenalty,
+      ),
+    },
+  };
+
+  const verificationObj = optionalObject(limits.verification, "limits.verification", warnings);
+  assertKnownKeys(verificationObj, VERIFICATION_KEYS, "limits.verification", warnings);
+  const contextModeRaw = verificationObj.contextMode;
+  if (contextModeRaw !== undefined && contextModeRaw !== "clean-pack" && contextModeRaw !== "history") {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.verification.contextMode must be "clean-pack" or "history"`,
+    );
+  }
+  const sizeBonusObj = optionalObject(
+    verificationObj.toolBudgetSizeBonus,
+    "limits.verification.toolBudgetSizeBonus",
+    warnings,
+  );
+  assertKnownKeys(
+    sizeBonusObj,
+    VERIFICATION_SIZE_BONUS_KEYS,
+    "limits.verification.toolBudgetSizeBonus",
+    warnings,
+  );
+  const defaultVerification = DEFAULT_LIMITS.verification;
+  const verification: VerificationLimits = {
+    contextMode: (contextModeRaw as "clean-pack" | "history" | undefined) ?? defaultVerification.contextMode,
+    contextPackMaxChars: intOr(
+      verificationObj.contextPackMaxChars,
+      "limits.verification.contextPackMaxChars",
+      1000,
+      200_000,
+      defaultVerification.contextPackMaxChars,
+    ),
+    confidenceScale:
+      typeof verificationObj.confidenceScale === "string" && verificationObj.confidenceScale.trim() !== ""
+        ? verificationObj.confidenceScale.trim()
+        : defaultVerification.confidenceScale,
+    confidenceCalibration:
+      typeof verificationObj.confidenceCalibration === "string" && verificationObj.confidenceCalibration.trim() !== ""
+        ? verificationObj.confidenceCalibration.trim()
+        : defaultVerification.confidenceCalibration,
+    deepConfidenceBelow: numberOr(
+      verificationObj.deepConfidenceBelow,
+      "limits.verification.deepConfidenceBelow",
+      0,
+      1,
+      defaultVerification.deepConfidenceBelow,
+    ),
+    highRiskCategories: stringListOr(
+      verificationObj.highRiskCategories,
+      "limits.verification.highRiskCategories",
+      defaultVerification.highRiskCategories,
+    ),
+    highRiskRulePrefixes: stringListOr(
+      verificationObj.highRiskRulePrefixes,
+      "limits.verification.highRiskRulePrefixes",
+      defaultVerification.highRiskRulePrefixes,
+    ),
+    toolBudgetPerCandidate: intOr(verificationObj.toolBudgetPerCandidate, "limits.verification.toolBudgetPerCandidate", 0, 20, defaultVerification.toolBudgetPerCandidate),
+    toolBudgetPerCandidateHighRisk: intOr(verificationObj.toolBudgetPerCandidateHighRisk, "limits.verification.toolBudgetPerCandidateHighRisk", 0, 20, defaultVerification.toolBudgetPerCandidateHighRisk),
+    toolBudgetPerShardBase: intOr(verificationObj.toolBudgetPerShardBase, "limits.verification.toolBudgetPerShardBase", 0, 100, defaultVerification.toolBudgetPerShardBase),
+    toolBudgetPerShardPerDeep: numberOr(verificationObj.toolBudgetPerShardPerDeep, "limits.verification.toolBudgetPerShardPerDeep", 0, 20, defaultVerification.toolBudgetPerShardPerDeep),
+    toolBudgetMinPerShard: intOr(verificationObj.toolBudgetMinPerShard, "limits.verification.toolBudgetMinPerShard", 0, 100, defaultVerification.toolBudgetMinPerShard),
+    toolBudgetMaxPerShard: intOr(verificationObj.toolBudgetMaxPerShard, "limits.verification.toolBudgetMaxPerShard", 0, 100, defaultVerification.toolBudgetMaxPerShard),
+    toolBudgetSizeBonus: {
+      small: intOr(sizeBonusObj.small, "limits.verification.toolBudgetSizeBonus.small", 0, 100, defaultVerification.toolBudgetSizeBonus.small),
+      medium: intOr(sizeBonusObj.medium, "limits.verification.toolBudgetSizeBonus.medium", 0, 100, defaultVerification.toolBudgetSizeBonus.medium),
+      large: intOr(sizeBonusObj.large, "limits.verification.toolBudgetSizeBonus.large", 0, 100, defaultVerification.toolBudgetSizeBonus.large),
+    },
+    sizeSmallMaxFiles: intOr(verificationObj.sizeSmallMaxFiles, "limits.verification.sizeSmallMaxFiles", 1, 10_000, defaultVerification.sizeSmallMaxFiles),
+    sizeMediumMaxFiles: intOr(verificationObj.sizeMediumMaxFiles, "limits.verification.sizeMediumMaxFiles", 1, 10_000, defaultVerification.sizeMediumMaxFiles),
+    sizeLargeChangedLines: intOr(verificationObj.sizeLargeChangedLines, "limits.verification.sizeLargeChangedLines", 1, 1_000_000, defaultVerification.sizeLargeChangedLines),
+    toolBudgetPerPrBase: intOr(verificationObj.toolBudgetPerPrBase, "limits.verification.toolBudgetPerPrBase", 0, 100, defaultVerification.toolBudgetPerPrBase),
+    toolBudgetPerPrPerDeep: numberOr(verificationObj.toolBudgetPerPrPerDeep, "limits.verification.toolBudgetPerPrPerDeep", 0, 20, defaultVerification.toolBudgetPerPrPerDeep),
+    toolBudgetMaxPerPr: intOr(verificationObj.toolBudgetMaxPerPr, "limits.verification.toolBudgetMaxPerPr", 0, 200, defaultVerification.toolBudgetMaxPerPr),
+    shareLookupsAcrossCandidates: boolOr(
+      verificationObj.shareLookupsAcrossCandidates,
+      "limits.verification.shareLookupsAcrossCandidates",
+      defaultVerification.shareLookupsAcrossCandidates,
+    ),
+  };
 
 
   if (
@@ -1761,7 +2116,34 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     );
   }
 
-  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity, sessionArtifacts, reviewPriority, priorityExperiment };
+  return { loop, timeouts, retry, confidence, severity, testFiles, mrFilter, findingScope, genericReview, evidence, boundary, mrSkip, split, lite, exploration, toolBudget, archive, micro, retrieval, thinking, coverage, repoScan, languageRules, sessionAffinity, sessionArtifacts, reviewPriority, priorityExperiment, findingSelection, verification };
+}
+
+function stringListOr(value: unknown, path: string, fallback: readonly string[]): readonly string[] {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must be an array of strings`);
+  }
+  return value.map((item) => String(item).trim()).filter((item) => item.length > 0);
+}
+
+function numberRecordOr(
+  obj: Record<string, unknown>,
+  path: string,
+  fallback: Readonly<Record<string, number>>,
+  warnings: string[],
+): Readonly<Record<string, number>> {
+  if (obj === undefined) {
+    return fallback;
+  }
+  assertKnownKeys(obj, Object.keys({ ...fallback, ...obj }), path, warnings);
+  const out: Record<string, number> = { ...fallback };
+  for (const [key, value] of Object.entries(obj)) {
+    out[key] = numberOr(value, `${path}.${key}`, 0, 1, fallback[key] ?? 0);
+  }
+  return out;
 }
 
 /**

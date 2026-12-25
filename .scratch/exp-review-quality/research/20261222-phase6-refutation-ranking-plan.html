@@ -1,0 +1,899 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Phase 6 核验与排序方案</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="ReviewAgent-pi 的 Phase 6 反驳式核验与全局排序取舍方案决策定稿。页面用流程图说明独立 Phase 6 验证会话、VerificationPack、light/deep 分层核验、内部验证元数据合并，以及分片合并后的确定性 keep/drop 选择、shadow 双轨与预算。包含输出 schema、配置开关、P/B/R 三档首轮实验步骤、逐档验收阈值和风险控制。">
+<style>
+  :root {
+    --bg: #edf3f4;
+    --surface: #ffffff;
+    --surface-2: #e4edef;
+    --ink: #102225;
+    --muted: #536a6e;
+    --line: #cbdadd;
+    --line-strong: #9fb6ba;
+    --accent: #0d7474;
+    --accent-soft: #d9f0ee;
+    --amber: #a84e08;
+    --amber-soft: #fff0d6;
+    --red: #a92318;
+    --red-soft: #fde4e1;
+    --green: #136c46;
+    --green-soft: #dff3e8;
+    --code-bg: #102225;
+    --code-ink: #e4f0ef;
+    --diagram-bg: #f8fbfb;
+    --hero-grid: rgba(13, 116, 116, 0.08);
+    --shadow: 0 14px 40px rgba(16, 34, 37, 0.08);
+    --radius: 16px;
+    --radius-sm: 10px;
+    --font-display: "Space Grotesk", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-body: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0b1718;
+      --surface: #122325;
+      --surface-2: #183033;
+      --ink: #e5f1f0;
+      --muted: #9bb4b5;
+      --line: #284347;
+      --line-strong: #43686d;
+      --accent: #55cec3;
+      --accent-soft: #123a3b;
+      --amber: #f0b04c;
+      --amber-soft: #3a2a12;
+      --red: #ff8f85;
+      --red-soft: #3d1c1b;
+      --green: #78dda8;
+      --green-soft: #123326;
+      --code-bg: #081011;
+      --code-ink: #dceceb;
+      --diagram-bg: #0e1d1f;
+      --hero-grid: rgba(85, 206, 195, 0.08);
+      --shadow: 0 16px 44px rgba(0, 0, 0, 0.28);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0b1718;
+    --surface: #122325;
+    --surface-2: #183033;
+    --ink: #e5f1f0;
+    --muted: #9bb4b5;
+    --line: #284347;
+    --line-strong: #43686d;
+    --accent: #55cec3;
+    --accent-soft: #123a3b;
+    --amber: #f0b04c;
+    --amber-soft: #3a2a12;
+    --red: #ff8f85;
+    --red-soft: #3d1c1b;
+    --green: #78dda8;
+    --green-soft: #123326;
+    --code-bg: #081011;
+    --code-ink: #dceceb;
+    --diagram-bg: #0e1d1f;
+    --hero-grid: rgba(85, 206, 195, 0.08);
+    --shadow: 0 16px 44px rgba(0, 0, 0, 0.28);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.68;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 28px 64px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1180px; margin: 0 auto; display: grid; gap: 30px; }
+  .hero {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    background-color: var(--surface);
+    background-image:
+      linear-gradient(var(--hero-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--hero-grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+    padding: clamp(24px, 5vw, 54px);
+    box-shadow: var(--shadow);
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.75fr);
+    gap: 32px;
+    align-items: center;
+  }
+  .eyebrow {
+    margin: 0 0 12px;
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+  h1 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 4.4vw, 3.35rem);
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
+  .lede {
+    margin: 18px 0 0;
+    max-width: 64ch;
+    color: var(--muted);
+    font-size: clamp(1rem, 1.7vw, 1.14rem);
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 5px 11px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .chip.accent { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .chip.warn { border-color: var(--amber); background: var(--amber-soft); color: var(--amber); }
+  .hero-side {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    padding: 20px;
+    display: grid;
+    gap: 10px;
+  }
+  .hero-side h2 { margin: 0 0 4px; font-family: var(--font-display); font-size: 1rem; letter-spacing: 0.01em; }
+  .flow-step {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    padding: 9px 11px;
+    font-size: 0.88rem;
+  }
+  .flow-step b {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+  .flow-arrow { color: var(--muted); text-align: center; font-size: 0.8rem; line-height: 1; }
+  section {
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: var(--surface);
+    padding: clamp(20px, 3.6vw, 36px);
+    box-shadow: 0 4px 18px rgba(16, 34, 37, 0.04);
+    min-width: 0;
+  }
+  .section-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .section-kicker {
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+  h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.35rem, 2.3vw, 1.9rem);
+    letter-spacing: -0.02em;
+    line-height: 1.18;
+  }
+  h3 {
+    margin: 24px 0 10px;
+    font-family: var(--font-display);
+    font-size: 1.08rem;
+    letter-spacing: -0.01em;
+  }
+  p { margin: 0 0 12px; color: var(--muted); }
+  p strong, li strong { color: var(--ink); }
+  ul { margin: 0; padding-left: 1.2em; color: var(--muted); }
+  li { margin: 5px 0; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    padding: 18px;
+    min-width: 0;
+  }
+  .card.accent { border-color: var(--accent); background: var(--accent-soft); }
+  .card.warn { border-color: var(--amber); background: var(--amber-soft); }
+  .card.danger { border-color: var(--red); background: var(--red-soft); }
+  .card.good { border-color: var(--green); background: var(--green-soft); }
+  .card h3 { margin: 0 0 8px; }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+  .label {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--muted);
+    font-size: 0.74rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-family: var(--font-mono);
+  }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); margin: 14px 0; }
+  table { width: 100%; border-collapse: collapse; min-width: 640px; font-size: 0.92rem; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--surface-2); color: var(--ink); font-family: var(--font-body); font-weight: 700; font-size: 0.82rem; }
+  tr:last-child td { border-bottom: 0; }
+  td { color: var(--muted); }
+  td strong { color: var(--ink); }
+  .num { font-variant-numeric: tabular-nums; font-family: var(--font-mono); white-space: nowrap; }
+  .good-text { color: var(--green); font-weight: 700; }
+  .warn-text { color: var(--amber); font-weight: 700; }
+  .bad-text { color: var(--red); font-weight: 700; }
+  .diagram-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--diagram-bg);
+    padding: 14px;
+    overflow-x: auto;
+    margin: 14px 0 18px;
+    min-width: 0;
+  }
+  .diagram-card pre.mermaid {
+    margin: 0;
+    min-width: 520px;
+    color: var(--ink);
+    font-family: var(--font-body);
+  }
+  .callout {
+    border-left: 4px solid var(--accent);
+    background: var(--accent-soft);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    padding: 14px 16px;
+    margin: 14px 0;
+    color: var(--ink);
+  }
+  .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+  .callout.danger { border-left-color: var(--red); background: var(--red-soft); }
+  .callout p { margin: 0; color: inherit; }
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: var(--ink);
+  }
+  pre.code {
+    margin: 12px 0;
+    padding: 16px;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    border-radius: var(--radius);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    line-height: 1.65;
+  }
+  pre.code code { background: transparent; border: 0; color: inherit; padding: 0; }
+  .stats-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+  .stat {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 16px;
+  }
+  .stat .name { font-weight: 700; color: var(--ink); margin-bottom: 2px; }
+  .stat .sub { color: var(--muted); font-size: 0.8rem; margin-bottom: 10px; }
+  .stat .metric { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; font-size: 0.82rem; }
+  .stat .metric span:first-child { color: var(--muted); }
+  .stat .metric span:last-child { color: var(--ink); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; }
+  .pill {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 0.73rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .pill.light { background: var(--green-soft); color: var(--green); }
+  .pill.deep { background: var(--amber-soft); color: var(--amber); }
+  .pill.blue { background: var(--accent-soft); color: var(--accent); }
+  .pill.red { background: var(--red-soft); color: var(--red); }
+  .steps { display: grid; gap: 10px; counter-reset: step; }
+  .step {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: start;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 13px 14px;
+    background: var(--surface-2);
+  }
+  .step .n {
+    counter-increment: step;
+    width: 28px; height: 28px; border-radius: 9px;
+    display: grid; place-items: center;
+    background: var(--accent); color: var(--surface);
+    font-family: var(--font-mono); font-weight: 700; font-size: 0.8rem;
+  }
+  .step .n::before { content: counter(step); }
+  .step strong { display: block; color: var(--ink); }
+  .step span { color: var(--muted); font-size: 0.88rem; }
+  .step .eta { color: var(--accent); font-family: var(--font-mono); font-size: 0.78rem; white-space: nowrap; }
+  .closing {
+    border: 1px solid var(--accent);
+    border-radius: 20px;
+    background: var(--accent-soft);
+    padding: clamp(20px, 3.2vw, 32px);
+  }
+  .closing h2 { margin-bottom: 8px; }
+  .closing p { color: var(--ink); margin: 0; max-width: 86ch; }
+  footer { color: var(--muted); font-size: 0.8rem; padding: 0 4px 8px; }
+  footer a { color: var(--accent); }
+  @media (max-width: 880px) {
+    .hero { grid-template-columns: minmax(0, 1fr); }
+    .hero-side { order: 2; }
+    .grid-2, .grid-3, .stats-grid { grid-template-columns: minmax(0, 1fr); }
+    .step { grid-template-columns: 30px minmax(0, 1fr); }
+    .step .eta { grid-column: 2; }
+  }
+  @media (max-width: 480px) {
+    body { font-size: 15px; }
+    section { border-radius: 16px; }
+    .hero { border-radius: 18px; }
+    .flow-step { font-size: 0.82rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+
+<div class="page">
+  <header class="hero">
+    <div>
+      <p class="eyebrow">ReviewAgent-pi · exp/review-quality · 2026-12-22 · 决策定稿</p>
+      <h1>Phase 6 核验与排序方案</h1>
+      <p class="lede">在 Phase 6 位置使用独立验证会话做带代码上下文的反驳式核验，再用确定性全局排序决定报什么、报多少。不新增评审阶段，不新增 critic / verifier 生成调用，不让提示词独自承担取舍。</p>
+      <div class="chips">
+        <span class="chip accent">独立 Phase 6 验证会话</span>
+        <span class="chip">VerificationPack</span>
+        <span class="chip">light / deep 分层</span>
+        <span class="chip">0 调用确定性选择</span>
+        <span class="chip warn">工具调用有预算</span>
+      </div>
+    </div>
+    <aside class="hero-side" aria-label="方案流程概览">
+      <h2>从候选到可发布意见</h2>
+      <div class="flow-step"><b>1</b><span>Phase 5 生成候选</span></div>
+      <div class="flow-arrow">↓</div>
+      <div class="flow-step"><b>2</b><span>L0 确定性预检 + 分流</span></div>
+      <div class="flow-arrow">↓</div>
+      <div class="flow-step"><b>3</b><span>VerificationPack → 独立 Phase 6 会话</span></div>
+      <div class="flow-arrow">↓</div>
+      <div class="flow-step"><b>4</b><span>合并验证元数据</span></div>
+      <div class="flow-arrow">↓</div>
+      <div class="flow-step"><b>5</b><span>全局排序、去重、预算（keep / drop）</span></div>
+      <div class="flow-arrow">↓</div>
+      <div class="flow-step"><b>6</b><span>输出 + 可审计取舍记录</span></div>
+    </aside>
+  </header>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">01 · 为什么</span>
+      <h2>提示词已经证明能提精度，但还没解决取舍</h2>
+    </div>
+    <p>CRB 50 PR · core profile · 单判官 <code>deepseek-v4-pro</code>。1A/1B 都只改 balanced 提示词，结果说明：收紧或放宽 prompt 能移动 P/R 旋钮，但无法同时保住精度与召回。</p>
+    <div class="stats-grid">
+      <div class="stat">
+        <div class="name">baseline balanced</div>
+        <div class="sub">409 findings · 8.18 / PR</div>
+        <div class="metric"><span>P / R / F2</span><span>27.7 / 65.8 / 51.6</span></div>
+        <div class="metric"><span>core TP / FP / FN</span><span>104 / 272 / 54</span></div>
+      </div>
+      <div class="stat">
+        <div class="name">1A salience-1a</div>
+        <div class="sub">149 findings · 2.98 / PR</div>
+        <div class="metric"><span>P / R / F2</span><span>48.1 / 47.5 / 47.6</span></div>
+        <div class="metric"><span>core TP / FP / FN</span><span>75 / 81 / 83</span></div>
+      </div>
+      <div class="stat">
+        <div class="name">1B salience-1b</div>
+        <div class="sub">232 findings · 4.64 / PR</div>
+        <div class="metric"><span>P / R / F2</span><span>37.2 / 54.4 / 49.8</span></div>
+        <div class="metric"><span>core TP / FP / FN</span><span>86 / 145 / 72</span></div>
+      </div>
+    </div>
+    <div class="callout">
+      <p><strong>关键判断：</strong>1A 把 precision 拉到 48.1%，但丢了 29 条 core TP；1B 相对 1A 增加 83 条 findings，只换回 TP +11 / FP +64。继续在提示词上收紧或放松，新增的主要是低质量候选。下一步需要的是“能读 diff/代码的反驳式核验”加上“PR 级全局取舍”。</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">02 · 架构</span>
+      <h2>总体流程：独立 Phase 6 验证会话，前后各加一层</h2>
+    </div>
+    <div class="diagram-card">
+      <pre class="mermaid">
+flowchart LR
+  P5["Phase 5 候选"] --> L0["L0 确定性预检 / 分流"]
+  L0 --> PACK["构建 VerificationPack"]
+  PACK --> P6["独立 Phase 6 验证会话（每 shard / 每轮）"]
+  P6 --> MERGE["分片合并 保留内部验证元数据"]
+  MERGE --> SEL["确定性全局选择（keep / drop）"]
+  SEL --> OUT["reviews_all / tips / audit"]
+  SEL -. shadow .-> SH["reviews_shadow_selected.json"]
+</pre>
+    </div>
+    <div class="grid-2">
+      <div class="card good">
+        <span class="label">范围内</span>
+        <h3>做三件事</h3>
+        <ul>
+          <li>首版覆盖 MR diff 默认主路径的 <strong>precision / balanced / recall 三档</strong>（含并入主 Phase 6 的 rule-skill 候选）；repo 扫描与 skill-only 路径首版 bypass；</li>
+          <li>把 Phase 6 从“证据是否支撑”升级为“先证伪、默认 KEEP、具体反证才 DROP”，使用独立验证会话与干净 VerificationPack；</li>
+          <li>按候选风险与确定性分层，高置信明确候选不触发工具探索；分片合并后做确定性打分、去重、排序和预算（首版 keep / drop）。</li>
+        </ul>
+      </div>
+      <div class="card danger">
+        <span class="label">边界外</span>
+        <h3>不做三件事</h3>
+        <ul>
+          <li>不新增 critic / verifier / 二次生成阶段或 panel 投票；</li>
+          <li>不把 Phase 1–4 原始对话或 Phase 5 长篇推理历史原样带进验证会话；</li>
+          <li>不以高 confidence 直接跳过全部核验或最终取舍；不改变现有 <code>complete=false</code> 多轮与 <code>maxRounds</code> 语义。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">03 · 上下文</span>
+      <h2>Phase 6 看什么：独立验证会话与 VerificationPack</h2>
+    </div>
+    <p>Phase 6 改为<strong>独立验证会话</strong>：每个 shard 每轮新建一个会话，复用同一套 system prompt / 工具，但种子只有结构化 <code>VerificationPack</code>，不携带 Phase 1–4 原始对话与 Phase 5 推理历史。目标是避免“这是我自己提出的候选”带来的自证偏差，同时保留 diff/代码证据，避免退化成只看 finding 文本的离线 critic。同会话 + 反锚定 prompt 仅保留为 <code>contextMode=history</code> 对照。</p>
+    <div class="diagram-card">
+      <pre class="mermaid">
+flowchart TD
+  subgraph BAD["不建议：完整历史原样复用"]
+    A1["Phase 1–5 全部对话"] --> A2["含前文自我论证与推理"]
+    A2 --> A3["自证偏差 + 上下文膨胀"]
+  end
+  subgraph GOOD["推荐：VerificationPack 种子"]
+    B0["每 shard 每轮新建验证会话"] --> B4["Phase 6 独立核验"]
+    B1["候选清单（不含 tips）+ verificationDepth"] --> B4
+    B2["Phase 1 摘要 / Phase 2 riskClass / Phase 4 原始事实"] --> B4
+    B3["候选文件 diff hunk"] --> B4
+  end
+</pre>
+    </div>
+    <div class="grid-2">
+      <div class="card good">
+        <span class="label">带入 VerificationPack</span>
+        <h3>保留事实上下文</h3>
+        <ul>
+          <li>候选字段：<code>id / file / line / title / description / evidence / severity / confidence / rule / verificationDepth</code>；<strong>不含 tips</strong>（选择后输出沿用原 Finding.tips）；</li>
+          <li>Phase 1 简短 <code>prSummary</code>；Phase 2 <code>riskClass</code>（可带短 reason）；</li>
+          <li>Phase 4 <strong>原始事实材料</strong>：真实检索到的 <code>file:line</code> 片段、符号定义、caller/callee、测试/配置片段，优先来自 Context Ledger / 工具结果；</li>
+          <li>候选所在文件的全部 diff hunk（同文件多个候选共享，原始代码不给模型转述）；</li>
+          <li>配置 <code>contextPackMaxChars=32,000</code>；超限时先删无关/远离候选的 hunk，始终保留锚定 hunk，标 <code>contextTruncated=true</code> 并在工具预算允许时升级为 deep。</li>
+        </ul>
+      </div>
+      <div class="card danger">
+        <span class="label">不带入验证会话</span>
+        <h3>隔离前文立场</h3>
+        <ul>
+          <li>Phase 1–4 原始对话历史（只带筛选后的摘要/风险/原始事实产物）；</li>
+          <li>Phase 3 <code>neededContext</code> 检索计划（中间意图，不是证据）；</li>
+          <li>Phase 5 推理链、自我论证、失败探索与 <code>tips</code> 生成文案；</li>
+          <li>Phase 4 若拿不到原始结果只能带模型 <code>notes</code>：标低信任背景，不能作为唯一证据；</li>
+          <li>无关的大段仓库上下文、模型在上一阶段对候选的价值判断。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout warn">
+      <p><strong>成本提示：</strong>独立验证会话只替代 Phase 6 位置，不新增 critic 阶段；但 deep 候选调工具时每次工具调用都会产生一轮新的模型请求，计入 token 与耗时，不是免费。预算按 deep 候选数和 PR 规模动态分配，多个候选共享查询结果，超限默认 KEEP。</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">04 · 分层</span>
+      <h2>三层验证：先确定性，再轻核验，最后深反驳</h2>
+    </div>
+    <div class="diagram-card">
+      <pre class="mermaid">
+flowchart TD
+  C["候选 findings"] --> L0["L0 确定性预检 0 token"]
+  L0 --> Q{"verificationDepth"}
+  Q -- "light" --> L1["L1 轻量核验 不调工具"]
+  Q -- "deep" --> L2["L2 深度反驳 动态工具预算"]
+  L1 --> V["verdict pass / reasonCode / salience"]
+  L2 --> CAP["超预算或无具体反证 默认 KEEP"]
+  CAP --> V
+</pre>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>层级</th>
+            <th>做什么</th>
+            <th>覆盖对象</th>
+            <th>工具探索</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>L0 确定性预检</strong><br><span class="pill blue">0 token</span></td>
+            <td>file:line 落在 diff hunk/允许范围；evidence 非空合法；精确 <code>findingMergeKey</code> 去重；计算 <code>verificationDepth</code>（light/deep）</td>
+            <td>全部候选</td>
+            <td>不需要</td>
+          </tr>
+          <tr>
+            <td><strong>L1 轻量核验</strong><br><span class="pill light">light</span></td>
+            <td>只基于 VerificationPack 中的 diff hunk/代码事实，检查 claim 是否被推翻、是否 out-of-hunk/已有/泛化建议；无具体反证则 KEEP</td>
+            <td><b>light 必须同时满足：</b>P2/P3、非高风险类别、confidence ≥ 0.75、证据直引本文件 hunk/位置、无跨文件证据引用</td>
+            <td>不调工具</td>
+          </tr>
+          <tr>
+            <td><strong>L2 深度反驳</strong><br><span class="pill deep">deep</span></td>
+            <td>主动找 guard / caller / 类型或 DB 约束 / 测试期望 / 配置 / 仓库意图反证；DROP 必须给出具体 file:line 证据</td>
+            <td><b>其余全部 deep：</b>P0/P1、高风险类别、riskClass=High、confidence &lt; 0.75、跨文件依赖、证据不直接或无法判定；<b>大 PR 只放大预算，不单独强制所有候选 deep</b></td>
+            <td>允许，动态预算：按 deep 候选数 + 文件/行数分配；每 PR 硬上限 30 次；单候选 1–2 次（高风险最多 3）；超限默认 KEEP</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="grid-3">
+      <div class="card">
+        <span class="label">保守默认</span>
+        <h3>高风险/不确定一律 deep</h3>
+        <p>P0/P1、高风险类别 <code>{安全, 可靠性, 性能, 可移植}</code>、<code>riskClass=High</code>、<code>confidence &lt; 0.75</code>、跨文件引用/证据不直接或无法判定，全部 deep；可用 <code>highRiskRulePrefixes</code> 扩展。不因 confidence 高而跳过深核验。</p>
+      </div>
+      <div class="card">
+        <span class="label">明确条件才 light</span>
+        <h3>省略工具探索而非免检</h3>
+        <p>只有同时满足 P2/P3、非高风险类别、confidence ≥ 0.75、证据直引候选文件 hunk/位置、无跨文件证据引用，才走 L1；只做一致性核验，不调工具。</p>
+      </div>
+      <div class="card warn">
+        <span class="label">永远保留</span>
+        <h3>不跳过 L0 / 事实核验</h3>
+        <p>高 confidence 不能证明真实或值得评论；CRB 0.8+ 命中约 70–76%，AACR ≥0.9 约 60–72%，且 FP 主体是 valid_not_in_golden。大 PR 只通过 <code>sizeBonus</code> 增加预算，不改变 light/deep 条件。</p>
+      </div>
+    </div>
+    <div class="callout">
+      <p><strong>动态工具预算：</strong>按 shard 预算 <code>clamp(2 + ceil(1.5 × D), 4, 12) + sizeBonus</code>（D = deep 候选数；small ≤5 files = 0、medium 6–15 files = 4、large &gt;15 files 或 &gt;500 changed lines = 8），每 PR 总上限 <code>min(30, 6 + 2 × D_total)</code>；单候选 1–2 次（高风险最多 3 次）。现有 <code>tool-budget.ts</code> 的 <code>phase6Pool</code> 作为 run 级硬上限，动态 shard/PR 子预算与 run 上限取更小值；多个候选共享文件/调用链查询，按唯一工具查询次数计预算，超限默认 KEEP 并记 <code>budgetExhausted=true</code>。</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">05 · 输出</span>
+      <h2>Phase 6 裁决 schema：兼容旧格式，增加价值维度</h2>
+    </div>
+    <p>保留现有 <code>pass</code> 路径；新增字段全部可选。旧格式缺失时按原行为处理，<code>complete=false</code> 仍走原轮次与 <code>maxRounds</code> 语义。事实有效性与“值得评论”严格分开：<code>pass</code> 只表示事实/证据/来源是否成立，<code>salience</code> 才表示是否值得维护者评论；Phase 6 不得仅因低价值把 <code>pass</code> 置为 false。</p>
+    <pre class="code"><code>{
+  "verdicts": [
+    {
+      "id": "F001",
+      "pass": true,
+      "reason": "简短中文理由",
+      "reasonCode": "none",
+      "counterEvidence": [],
+      "salience": 0.82,
+      "duplicateOf": null
+    }
+  ],
+  "complete": true
+}</code></pre>
+    <div class="grid-2">
+      <div class="card">
+        <span class="label">reasonCode 边界</span>
+        <h3>事实/来源 vs 价值/范围</h3>
+        <ul>
+          <li><strong>事实/来源不成立 → <code>pass=false</code> 直接丢弃：</strong><code>wrong_claim</code> / <code>impossible_failure_path</code> / <code>evidence_insufficient</code> / <code>out_of_hunk</code> / <code>not_introduced</code>；其中 <code>not_introduced</code> 仅适用于 precision / balanced，recall 档保留其既有来源语义，不因“非本次引入”硬丢；</li>
+          <li><strong>价值/范围原因 → 保持 <code>pass=true</code>，由选择层决定：</strong><code>generic_advice</code> / <code>style_nit</code>（可配置 DROP）、<code>low_salience</code>（按 salience/预算，不做硬丢）、<code>duplicate_root_cause</code>（仅同 shard 可带可选 <code>duplicateOf</code>；跨 shard 不自动合并）；</li>
+          <li>缺失 <code>reasonCode</code> 视为 <code>none</code>；缺失 <code>salience</code> 排序时回退 <code>confidence</code>；解析 / salvage / repair 必须保留新字段；</li>
+          <li>旧格式 <code>pass=false</code> 仍按原路径丢弃；显式非法 <code>salience</code> 忽略该字段并审计。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="label">salience 刻度</span>
+        <h3>是否值得维护者评论</h3>
+        <ul>
+          <li><strong>0.7–1.0：</strong>具体触发路径 + 实质后果 + 维护者大概率会处理；</li>
+          <li><strong>0.4–0.69：</strong>真实但影响较小、边缘或非阻塞；</li>
+          <li><strong>0.0–0.39：</strong>泛化防御、风格/文档、设计偏好、纯猜测、已有问题、低价值可维护性；</li>
+          <li>低价值不改变 <code>pass</code>；它只影响选择层的评分、预算与 <code>low_salience</code> 原因。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">06 · 选择层</span>
+      <h2>分片合并后的确定性全局排序/取舍</h2>
+    </div>
+    <p>Phase 6 只做片内事实核验；分片合并后、<code>reviews_all</code> 导出前做 PR 级确定性取舍。首版覆盖 MR diff 默认主路径的 precision / balanced / recall 三档（含 rule-skill 候选），repo 扫描与 skill-only bypass。所有选择步骤都是纯 TypeScript 确定性逻辑，0 模型调用，可回放、可解释；裁决元数据为内部数据，不扩展公开 <code>Finding</code> 契约。recall 档沿用其既有 Phase 6 来源语义（<code>not_introduced</code> 不作 hard drop）。</p>
+    <div class="diagram-card">
+      <pre class="mermaid">
+flowchart LR
+  M["合并后候选"] --> H["硬过滤：pass=false 事实/来源失败"]
+  H --> D["精确 findingMergeKey 去重"]
+  D --> S["确定性打分排序"]
+  S --> B["预算 minSalience / maxPerPr"]
+  B --> K["keep + 原 tips"]
+  B --> X["drop + audit"]
+  K --> OUT["reviews_all（enforce）"]
+  B -. shadow .-> SH["reviews_shadow_selected.json + audit"]
+</pre>
+    </div>
+    <pre class="code"><code>score = 0.40 * salience
+      + 0.20 * calibrated_confidence
+      + 0.20 * severity_weight
+      + 0.10 * core_category_bonus
+      + 0.10 * rule_value_bonus
+      - duplicate_penalty</code></pre>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>分量</th><th>首版默认值（可配置）</th></tr></thead>
+        <tbody>
+          <tr><td><code>calibrated_confidence</code></td><td>identity（直接使用旧刻度 confidence；配置 <code>confidenceScale=legacy</code>，后续用离线标签拟合校准映射）</td></tr>
+          <tr><td><code>severity_weight</code></td><td>P0=1.0，P1=0.8，P2=0.2，P3=0</td></tr>
+          <tr><td><code>core_category_bonus</code></td><td>安全 / 可靠性 / 性能=1.0；可测试性 / 可移植=0.5；可维护 / 可读性=0</td></tr>
+          <tr><td><code>rule_value_bonus</code></td><td>首版全部 0.5（中性），配置表留给后续离线校准</td></tr>
+          <tr><td><code>duplicate_penalty</code></td><td>仅 <code>reasonCode=duplicate_root_cause</code> 时 -0.20</td></tr>
+          <tr><td>缺失字段 / tie-break</td><td>缺失 salience 回退 confidence；缺失 reasonCode=none；同分按 score 降序 → severity 降序 → confidence 降序 → file/line → id</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="grid-3">
+      <div class="card">
+        <span class="label">Step 1</span>
+        <h3>内部元数据跨 shard 合并</h3>
+        <p>用内部记录按 <code>findingMergeKey</code> 关联 <code>reasonCode / counterEvidence / salience / verificationDepth</code>，不依赖会被重编号的临时 id，并要穿过路径修复；不扩展公开 Finding。同键多条保守合并：任一 hard <code>pass=false</code> → 丢弃；否则 <code>pass=true</code>；salience 取最高；任一条 deep 则 deep；counterEvidence 并集。coverage-repair 与无元数据候选默认 KEEP，审计标 <code>unverified=true</code>，排序 salience 回退 confidence。</p>
+      </div>
+      <div class="card">
+        <span class="label">Step 2</span>
+        <h3>硬过滤与精确去重</h3>
+        <p><code>pass=false</code> 且事实/来源不成立直接丢弃（precision/balanced 含 <code>not_introduced</code>；recall 保留来源语义，不含此硬丢）；<code>pass=true</code> 时选择层再按配置丢弃 <code>generic_advice / style_nit</code>。<code>low_salience / duplicate_root_cause</code> 不做硬丢，只进入评分/预算。首版只做精确 <code>findingMergeKey</code> 去重；跨文件/跨 shard 根因合并暂不做，Phase 6 的 <code>duplicate_root_cause</code> 只作信号和审计。</p>
+      </div>
+      <div class="card">
+        <span class="label">Step 3</span>
+        <h3>预算、keep/drop、shadow 留痕</h3>
+        <p>首版只实现 <code>keep / drop</code>，<code>inline / summary</code> 路由字段预留但不启用。首轮 <code>maxPerPr=null</code>、<code>minSalience=0</code> 观察硬 drop/去重/排序；后续再测 3/5/8 预算。shadow 在输出不变的同时落 <code>reviews_shadow_selected.json</code> + <code>selection audit</code>；enforce 才让选择结果成为 <code>reviews_all</code> 及 tips/summary 的输入。</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">07 · 配置</span>
+      <h2>实验开关：全部缺省关闭，可一键回滚</h2>
+    </div>
+    <pre class="code"><code>"limits": {
+  "priorityExperiment": "none",
+  "findingSelection": {
+    "enabled": false,
+    "mode": "shadow",
+    "shadowSelectedArtifact": "reviews_shadow_selected.json",
+    "maxPerPr": null,
+    "minSalience": 0.0,
+    "dropReasonCodes": ["generic_advice", "style_nit"],
+    "scoring": {
+      "weights": {
+        "salience": 0.4, "confidence": 0.2, "severity": 0.2,
+        "coreCategory": 0.1, "ruleValue": 0.1
+      },
+      "severity": { "P0": 1.0, "P1": 0.8, "P2": 0.2, "P3": 0.0 },
+      "coreCategoryBonus": {
+        "安全": 1.0, "可靠性": 1.0, "性能": 1.0,
+        "可测试性": 0.5, "可移植": 0.5,
+        "可维护": 0.0, "可读性": 0.0
+      },
+      "ruleValueDefault": 0.5,
+      "duplicatePenalty": 0.2
+    }
+  },
+  "verification": {
+    "contextMode": "clean-pack",
+    "contextPackMaxChars": 32000,
+    "confidenceScale": "legacy",
+    "confidenceCalibration": "identity",
+    "deepConfidenceBelow": 0.75,
+    "highRiskCategories": ["安全", "可靠性", "性能", "可移植"],
+    "highRiskRulePrefixes": [],
+    "toolBudgetPerCandidate": 2,
+    "toolBudgetPerCandidateHighRisk": 3,
+    "toolBudgetPerShardBase": 2,
+    "toolBudgetPerShardPerDeep": 1.5,
+    "toolBudgetMinPerShard": 4,
+    "toolBudgetMaxPerShard": 12,
+    "toolBudgetSizeBonus": { "small": 0, "medium": 4, "large": 8 },
+    "sizeSmallMaxFiles": 5,
+    "sizeMediumMaxFiles": 15,
+    "sizeLargeChangedLines": 500,
+    "toolBudgetPerPrBase": 6,
+    "toolBudgetPerPrPerDeep": 2,
+    "toolBudgetMaxPerPr": 30,
+    "shareLookupsAcrossCandidates": true
+  }
+}</code></pre>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>开关</th><th>作用</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>priorityExperiment = phase6-refute</code></td><td>启用 Phase 6 独立验证会话 / 新裁决 / salience 字段</td><td>只对实验档生效，不改默认输出；<code>complete</code> / <code>maxRounds</code> 语义不变</td></tr>
+          <tr><td><code>priorityExperiment = phase6-refute-ranked</code></td><td>Phase 6 + 全局选择层</td><td>首轮实验使用本档 + <code>mode=shadow</code> 双轨评估</td></tr>
+          <tr><td><code>contextMode</code></td><td><code>clean-pack</code> 默认；<code>history</code> 仅对照</td><td>clean-pack = 每 shard 每轮独立验证会话；history = 同会话 + 反锚定 prompt</td></tr>
+          <tr><td><code>mode</code></td><td><code>shadow</code> 只计算并落 <code>reviews_shadow_selected.json</code> + audit；<code>enforce</code> 生效</td><td>首轮先 shadow，确认收益后再 enforce</td></tr>
+          <tr><td>硬丢事实码</td><td><code>pass=false</code> + 事实/来源原因固定硬丢</td><td>与 <code>dropReasonCodes</code> 独立；<code>evidence_insufficient</code> 随 <code>pass=false</code> 硬丢</td></tr>
+          <tr><td>作用范围</td><td>MR diff 默认主路径的 precision / balanced / recall 三档（含 rule-skill 候选）</td><td>三档均跑首轮 shadow 对照；repo 扫描与 skill-only 首版 bypass；recall 保留既有来源语义</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">08 · 实施</span>
+      <h2>落地路线与工作量</h2>
+    </div>
+    <div class="diagram-card">
+      <pre class="mermaid">
+flowchart LR
+  S0["离线验证确定性部分 0 token"] --> S1["L0 / 选择层 / 元数据 / shadow 双轨"]
+  S1 --> S2["VerificationPack + 独立 Phase 6 会话"]
+  S2 --> S3["P/B/R 三档 phase6-refute-ranked shadow"]
+  S3 --> S4["小样本配对 10–12 PR（三档同批）"]
+  S4 --> G{"逐档达标?"}
+  G -- "是" --> S5["达标档全量 CRB 50 PR → AACR 108"]
+  G -- "否" --> S3
+  S5 --> S6["灰度 enforce"]
+</pre>
+    </div>
+    <div class="steps">
+      <div class="step">
+        <div class="n"></div>
+        <div><strong>离线验证确定性部分</strong><span>用 baseline / 1A / 1B / P-confidence 现有结果评估选择层阈值、权重、精确去重与 audit 结构；不声称离线能模拟 Phase 6 新裁决。</span></div>
+        <div class="eta">0.5 天</div>
+      </div>
+      <div class="step">
+        <div class="n"></div>
+        <div><strong>L0 预检 + 分流 + 全局选择模块</strong><span>纯函数、单测、内部验证元数据、评分表、audit、shadow 双轨；首版 keep / drop，不启用 summary。</span></div>
+        <div class="eta">0.5–1 天</div>
+      </div>
+      <div class="step">
+        <div class="n"></div>
+        <div><strong>VerificationPack + 独立验证会话</strong><span>每 shard 每轮新建会话；携带候选（不含 tips）、Phase 1 摘要、Phase 2 riskClass、Phase 4 原始事实、候选文件 diff hunks；不带 Phase 3 计划 / 原始历史 / Phase 5；截断标 <code>contextTruncated</code>；保留 history 对照。</span></div>
+        <div class="eta">1–2 天</div>
+      </div>
+      <div class="step">
+        <div class="n"></div>
+        <div><strong>Phase 6 schema + light/deep + 工具预算</strong><span>新裁决字段、salvage / repair 兼容、<code>complete/maxRounds</code> 不变、动态预算与 <code>phase6Pool</code> 取更小值、共享查询计数、审计。</span></div>
+        <div class="eta">1–2 天</div>
+      </div>
+      <div class="step">
+        <div class="n"></div>
+        <div><strong>内部元数据跨 shard 合并 + 选择层接线</strong><span>保守同键合并、路径修复后仍保持关联、未核验候选 fail-open、<code>reviews_all</code> 前接线、shadow 产物与 audit。</span></div>
+        <div class="eta">0.5–1 天</div>
+      </div>
+      <div class="step">
+        <div class="n"></div>
+        <div><strong>小样本配对 → 全量验证</strong><span>P / B / R 三档分别跑 baseline vs <code>phase6-refute-ranked</code> shadow；10–12 个分层 PR（小/中/大，含至少 1 个极端大 PR）三档同批筛选 → 达标档进入各自 CRB 50 PR → AACR 108。每档一次生成同时产出 <code>reviews_all</code>（Phase 6-only）与 <code>reviews_shadow_selected.json</code>（Phase 6 + 选择）。</span></div>
+        <div class="eta">1–2 天</div>
+      </div>
+    </div>
+    <div class="callout warn">
+      <p><strong>成本提示：</strong>三档首轮均跑会产生约单档 3 倍的生成 / 判分 / Phase 6 调用成本；因此三档先跑同一批 10–12 PR 小样本，逐档达标后才烧各自全量 50 PR / AACR。首版代码实现仍是一套共享逻辑，三档只通过 <code>reviewPriority.mr</code> 与各自 Phase 6 来源语义区分。</p>
+    </div>
+    <div class="callout">
+      <p><strong>总量：</strong>推荐版 MVP（独立验证会话 + VerificationPack + 分层 + 内部元数据接线 + 选择层）约 <strong>4–6 个工程日</strong>；同历史 + 反锚定 prompt 只作为 <code>contextMode=history</code> 对照，不再作为推荐简化路径。三档首轮实验的 LLM 成本另计，难点主要在评估与阈值标定，不在代码量。</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <span class="section-kicker">09 · 验收与风险</span>
+      <h2>怎么证明它值得启用</h2>
+    </div>
+    <div class="grid-2">
+      <div class="card good">
+        <span class="label">首轮三档验收</span>
+        <h3>质量与成本一起看</h3>
+        <ul>
+          <li><strong>precision 档：</strong>相对 baseline（core <code>P31.5 / R58.9 / F1 41.1 / F2 50.2</code>，TP93/FP202/FN65）达到 core <code>P ≥ 40%</code>、<code>R ≥ 55%</code>、<code>F1 ≥ 43%</code>、<code>F2 ≥ 50.2</code>（目标 52+）；</li>
+          <li><strong>balanced 档：</strong>相对 baseline（core <code>P27.7 / R65.8 / F1 39.0 / F2 51.6</code>，TP104/FP272/FN54）达到 core <code>P ≥ 35%</code>、<code>R ≥ 62.5%</code>、<code>F1 ≥ 42%</code>、<code>F2 ≥ 51.6</code>（目标 54）；</li>
+          <li><strong>recall 档：</strong>相对 baseline（core <code>P22.9 / R68.4 / F1 34.3 / F2 49.0</code>，TP108/FP363/FN50）达到 core <code>P ≥ 30%</code>、<code>R ≥ 65%</code>、<code>F1 ≥ 40%</code>、<code>F2 ≥ 49.0</code>（目标 51）；三档均不出现 strict / all 反向大幅恶化；</li>
+          <li><strong>误杀约束：</strong>每档被 DROP 的原 TP ≤ 5 条（约 ≤5%）；</li>
+          <li><strong>成本：</strong>每档总 token 相对各自基线 ≤ +15%；单 PR token 硬上限 ≤ +50%；无新增 timeout / error / salvage 恶化；工具调用次数/PR、light/deep 比例入报告；</li>
+          <li><strong>解释性：</strong>reasonCode 分布、被 DROP 的候选中有多少原 TP、shadow 双轨差异；</li>
+          <li><strong>扩展：</strong>达标档跑 CRB 50 PR 后补 AACR 108，要求 P/R/B 不出现超过 1pp 的回退并检查 FP 分桶；</li>
+          <li><strong>实验顺序：</strong>P/B/R 各自 baseline vs <code>phase6-refute-ranked</code> shadow；同一批 10–12 个分层 PR 三档先筛，逐档达标后进入全量 50 PR + AACR。</li>
+        </ul>
+      </div>
+      <div class="card warn">
+        <span class="label">风险控制</span>
+        <h3>默认保守，先 shadow</h3>
+        <ul>
+          <li><strong>自证偏差：</strong>默认独立验证会话 + VerificationPack；同历史只作对照；</li>
+          <li><strong>元数据丢失：</strong>内部 wrapper 关联并在路径修复后保持；缺失/未核验候选 fail-open KEEP 并审计；</li>
+          <li><strong>工具 token：</strong>每 PR / 每 shard / 每候选上限，与 <code>phase6Pool</code> 取更小值，超限默认 KEEP；</li>
+          <li><strong>过度过滤：</strong>P0/P1/高风险默认 deep，低价值不改变 <code>pass</code>；监控被 DROP 的 TP；</li>
+          <li><strong>解析失败：</strong>新字段可选且 salvage 保留，旧 <code>pass</code> 路径兼容，<code>complete/maxRounds</code> 不变；</li>
+          <li><strong>过拟合 CRB：</strong>AACR + 真实 PR 抽样；权重/阈值可配置；rule_value 首版中性。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout">
+      <p><strong>防退化纪律：</strong>任一档核心线不达标，先调选择层权重/预算或 Phase 6 判据，不直接进产品默认；<code>shadow</code> 双轨产物让“核验收益”和“选择收益”可分开复盘。recall 档沿用其来源语义，避免用 precision 的来源闸把 R 的召回上限人为削掉。</p>
+    </div>
+  </section>
+
+  <section class="closing">
+    <h2>一句话总结</h2>
+    <p>在 Phase 6 位置使用<strong>独立验证会话 + VerificationPack</strong>，把现有 Phase 6 升级为“默认 KEEP、具体反证才 DROP、输出 reasonCode + salience”的核验器；分片合并后用 0 模型调用的确定性全局选择层做 keep/drop、排序和预算。首版限定 MR diff 主路径的 precision / balanced / recall 三档（repo/skill-only bypass）、先 shadow 双轨、三档先小样本同批筛选再逐档全量，用 light/deep 分层和工具预算控制成本，最后用 CRB + AACR + 真实样本三层验证。</p>
+  </section>
+
+  <footer>
+    <p>依据：<code>.scratch/exp-review-quality/research/20261222-phase6-refutation-global-ranking-industry.md</code>、<code>20261222-industry-ai-code-review-noise-reduction.md</code>、CRB 1A/1B / precision-confidence 归档报告；ADR-0157：<code>docs/adr/0157-phase6-refutation-and-finding-selection.md</code>。参考实践：Kodus verifier、Ellipsis find_bugs、OpenAI Codex review rubric、Qodo PR-Agent、CodeRabbit profile、Atlassian Comment Ranker。</p>
+  </footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+<script>
+  (function () {
+    if (!window.mermaid) return;
+    var root = document.documentElement;
+    var explicit = root.getAttribute('data-theme');
+    var dark = explicit === 'dark' || (!explicit && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: dark ? 'dark' : 'default',
+      flowchart: { curve: 'basis', useMaxWidth: true }
+    });
+    function render() {
+      if (window.mermaid && window.mermaid.run) {
+        window.mermaid.run({ querySelector: '.mermaid' }).catch(function () {});
+      }
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);
+    else render();
+  })();
+</script>
+</body>
+</html>
+

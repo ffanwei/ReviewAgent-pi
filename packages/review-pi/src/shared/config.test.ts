@@ -414,6 +414,27 @@ describe("loadConfig：失败策略", () => {
     }).config;
     expect(combo.limits.priorityExperiment).toBe("combo-type-gate");
 
+    const salience = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"priorityExperiment":"salience-1a"}`),
+      ),
+    }).config;
+    expect(salience.limits.priorityExperiment).toBe("salience-1a");
+
+    const salience1b = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"priorityExperiment":"salience-1b"}`),
+      ),
+    }).config;
+    expect(salience1b.limits.priorityExperiment).toBe("salience-1b");
+
+    const precisionConf = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"priorityExperiment":"precision-confidence"}`),
+      ),
+    }).config;
+    expect(precisionConf.limits.priorityExperiment).toBe("precision-confidence");
+
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"priorityExperiment":"bogus"}`)),

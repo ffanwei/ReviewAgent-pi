@@ -24,7 +24,15 @@ const KNOWN_CANDIDATE_FIELDS = new Set([
   "tips_placeholder",
 ]);
 
-const KNOWN_VERDICT_FIELDS = new Set(["id", "pass", "reason"]);
+const KNOWN_VERDICT_FIELDS = new Set([
+  "id",
+  "pass",
+  "reason",
+  "reasonCode",
+  "counterEvidence",
+  "salience",
+  "duplicateOf",
+]);
 
 export interface SalvagedVerification {
   readonly entries: readonly unknown[];

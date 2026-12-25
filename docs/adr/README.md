@@ -1,6 +1,6 @@
 # ADR 阅读约定
 
-本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0155）。
+本目录是本仓（pi 内核线）的架构决策记录，编号连续（当前至 0157）。
 
 ## 记录纪律
 
@@ -168,6 +168,7 @@
 | [ADR-0154](0154-skill-session-timeout-default-3000s.md) | 规则 Skill 会话缺省总超时 1200 s → 3000 s（高峰会话级失败复盘）；删死常量 `SKILL_PASS_TIMEOUT_MS`；组硬限 / `mrHardMs` / 单请求超时不连带调整；单请求级放宽以生产 Overlay 交付 |
 | [ADR-0155](0155-review-priority-switch.md) | 检视优先级开关：`limits.reviewPriority.{mr,repo}` 三档 `precision / balanced / recall`；MR 缺省 precision、Repo 缺省 balanced；MR recall 保持 C-13 实测臂（不加 A3）；Repo balanced/recall 的 scan Phase 6 只去定性判据（合入时 0153 → 0155 改号，0153 已被 skill-only 占用） |
 | [ADR-0156](0156-unified-review-session.md) | 统一检视会话：一次逻辑检视一个 `runs/session-<aggRunId>.jsonl`（JSONL 事件流 + snapshot），`limits.sessionArtifacts` 默认关闭旧 OpenCode 兼容 / trace / cwd 索引 / 独立原生转录，`run.json.sessionFile` 为入口；`export` 缺省/`--jsonl` 导出统一 JSONL，`--html` 生成 `<taskId>_session.html` 单文件回放页 |
+| [ADR-0157](0157-phase6-refutation-and-finding-selection.md) | Phase 6 独立验证会话 + VerificationPack + light/deep 分层核验 + 确定性全局选择层（`findingSelection` keep/drop、shadow 双轨）；首轮覆盖 P/B/R 三档，confidence 保留概念不换新刻度 |
 
 ## 历史路径口径（ADR-0035，2026-11-03）
 

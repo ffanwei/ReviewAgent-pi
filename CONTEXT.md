@@ -23,6 +23,10 @@ _Avoid_: Diff-only
 本次检视会话已加载上下文（文件/区间/符号/证据）的登记账；重复请求返回引用而非原文。
 _Avoid_: 上下文缓存（与前缀缓存混淆）
 
+**VerificationPack（验证上下文包）**:
+Phase 6 独立验证会话的结构化种子材料（ADR-0157 定稿术语，实验开关控制，默认关闭）：候选字段（`id / file / line / title / description / evidence / severity / confidence / rule / verificationDepth`，不含 `tips`）、每条候选的验证深度、Phase 1 简短变更摘要、Phase 2 `riskClass`、Phase 4 原始检索事实（`file:line` 片段、符号定义、caller/callee、测试/配置片段，优先来自 Context Ledger / 工具结果）与候选文件的 diff hunk。**不带** Phase 1–4 原始对话、Phase 3 `neededContext` 计划与 Phase 5 推理/自证历史；超限按锚定 hunk 优先截断并标 `contextTruncated`。
+_Avoid_: 完整会话历史、把 Phase 4 模型 notes 当作唯一证据、把 `tips` 带入事实核验
+
 **Stable Prefix（Zone A）**:
 一次模型请求中字节级稳定不变的头部：检视角色、政策、工具与输出 Schema。
 _Avoid_: 系统提示词（过窄，仅指角色描述）、Immutable Prefix
@@ -62,6 +66,26 @@ _Avoid_: 评论、告警、issue（泛化）
 
 **Risk Class**:
 变更的风险分级（Low / Medium / High），决定 C 级上下文加载深度与证据等级。
+
+**Confidence（Finding 置信度）**:
+Finding 的 0–1 字段，语义为“基于可见 diff/代码证据，该问题事实成立且由本次变更引入或加重的确定性”；不是严重度，也不是修复把握。保留概念与字段，但当前生产默认使用旧刻度、不采用已验证会通胀的 `precision-confidence` 数值刻度；只作辅助路由/排序特征，不作独立硬门控。
+_Avoid_: 以 confidence 代替证据核验、把 confidence 当严重度或修复把握、把自评分当校准概率
+
+**Verification Depth（验证深度，`verificationDepth`）**:
+L0 确定性预检为每条候选计算的 `light | deep` 标签（ADR-0157 定稿术语，实验开关控制，默认关闭）：仅当候选为 P2/P3、非高风险类别、`confidence >= 0.75`、证据直引候选文件 hunk/位置且无跨文件证据引用时才为 `light`；其余（P0/P1、高风险类别、`riskClass=High`、低 confidence、跨文件依赖、证据不直接或无法判定）全部 `deep`。大 PR 只放大工具预算，不单独改变深度。
+_Avoid_: 高 confidence 直接免检、把大 PR 一律标 deep
+
+**Salience（评论显著性）**:
+Phase 6 verdict 的 0–1 价值评分（ADR-0157 定稿术语，实验开关控制，默认关闭），表示“是否值得维护者评论/处理”；与 `pass`（事实/证据/来源是否成立）正交。低价值不改变 `pass`，只影响选择层的评分、预算与 `low_salience` 原因；`salience` 缺失时排序回退到 confidence。
+_Avoid_: 用 salience 代替 pass、把低 salience 当事实错误、把 salience 当严重度
+
+**Finding Selection（`findingSelection` / 全局选择层）**:
+分片合并后、`reviews_all` 导出前的 0 模型调用纯确定性取舍（ADR-0157 定稿术语，实验开关控制，默认关闭）：先按 `pass=false` 事实/来源原因硬过滤，再按配置 `dropReasonCodes` 丢弃（默认空；2026-12-23 实验校准发现无条件丢 `generic_advice / style_nit` 在 AACR 会丢命中，待基于 salience/confidence 条件化），精确 `findingMergeKey` 去重，按 salience / calibrated confidence / severity / core category / rule value 评分并应用 `minSalience` / `maxPerPr`，输出 `keep / drop` 与逐条审计。验证元数据为内部数据，不扩展公开 `Finding` 契约；未核验（如 coverage-repair）候选默认 KEEP；首版覆盖 MR diff 主路径的 precision / balanced / recall 三档（含 rule-skill 候选），`summary / inline` 路由预留不启用，repo 扫描与 skill-only bypass；recall 保留其既有 Phase 6 来源语义（`not_introduced` 不作 hard drop）。
+_Avoid_: 把选择层当呈现层过滤、用模糊相似度猜跨文件根因、自动丢弃未核验候选
+
+**Shadow / Enforce（双轨 / 生效模式）**:
+`findingSelection.mode` 的两种运行模式（ADR-0157 定稿术语，实验开关控制，默认关闭）：`shadow` 不改变正式输出，只落 `reviews_shadow_selected.json` 与 selection audit，供同一次生成同时评估“Phase 6 后全量（`reviews_all`）”与“选择后”；`enforce` 才让选择结果成为 `reviews_all`、tips / summary 的输入。
+_Avoid_: 在 shadow 模式改变正式输出、把 shadow 双轨结果当作已生效产品行为
 
 **Diff 检视技能（Diff Review Skill）**:
 仓内 `.agents/skills/` 下**开发态验证技能**（OpenCode / Codex / Claude Code 可加载），既不是产品运行时的一部分，也不是被检视项目携带的规则 Skill。职责固定为「已知真值 → 构造缺陷 diff → 真跑一次 Review CLI → 判定并归档」；共享执行层 `.agents/skills/_shared/review-eval.mjs` 负责构造 diff、调用 `review-pi`、读取 findings、按真值判定与写归档。

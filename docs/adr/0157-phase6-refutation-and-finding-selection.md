@@ -1,0 +1,88 @@
+# 0157. Phase 6 反驳式核验与确定性全局选择层（P/B/R 三档）
+
+**状态**：已接受（2026-12-22，用户决策；已实现，实验开关控制，默认关闭）
+**范围**：MR diff 默认主路径（precision / balanced / recall 三档，含 rule-skill 候选）；repo 扫描与 skill-only 首版 bypass。不改默认生成提示词、公开 `Finding` 契约、现有 `complete=false` / `maxRounds` 语义、呈现侧过滤口径。
+**依据**：`.scratch/exp-review-quality/research/20261222-phase6-refutation-ranking-plan.html`、`20261222-phase6-refutation-global-ranking-industry.md`；CRB 1A/1B 与 `precision-confidence` 归档报告。
+
+## Context
+
+现有 CRB 实验表明：prompt-only 收紧/放宽（1A/1B）只能在 P/R 间移动，且 `precision-confidence` 单独重写 confidence 概念/刻度只带来分数通胀与更多 FP（TP/FN 不变、FP 202→237、core F2 50.2→48.3），不能靠提示词/自评分完成取舍。
+
+需要同时解决三件事：
+
+1. Phase 6 目前与 Phase 1–5 共用同一 Agent 会话历史，候选带着“自己刚提出的结论/自我论证”进入核验，存在自证偏差；只看 finding 文本的离线 critic 又缺少 diff/代码上下文，实测未超过 confidence。
+2. 需要可解释的“事实有效性”与“是否值得评论”两层裁决；低价值不能误杀真实缺陷，也不能用高 confidence 免检。
+3. 分片合并后缺少确定性的全局排序/预算/取舍；同时必须守住 token 与工具调用成本（总量小幅增长可接受，单 PR 不得无界 +50% 以上）。
+
+## Decision
+
+1. **首版范围与配置**
+   - 覆盖 MR diff 默认主路径的 `reviewPriority.mr = precision | balanced | recall` 三档（含并入主 Phase 6 的 rule-skill 候选）；repo 扫描与 `--skill-only` 首版 bypass。
+   - 通过 `limits.priorityExperiment = phase6-refute | phase6-refute-ranked` 与 `limits.findingSelection.enabled / mode` 实验开关控制，全部缺省关闭，可一键回滚。
+   - **recall 档保留既有 Phase 6 来源语义**：`not_introduced` 不作 hard drop；precision / balanced 保留来源硬丢，避免用统一来源闸削掉 R 的召回上限。三档共享同一套实现，通过 `reviewPriority.mr` 区分 Phase 6 来源判据。
+2. **Phase 6 独立验证会话与 VerificationPack**
+   - 每个 shard 每轮新建独立验证会话，复用同一套 system prompt / 工具；种子只含结构化 `VerificationPack`，不携带 Phase 1–4 原始对话与 Phase 5 推理/自证历史。`contextMode=clean-pack` 默认，`history` 仅作对照。
+   - `VerificationPack` 包含：候选字段 `id / file / line / title / description / evidence / severity / confidence / rule / verificationDepth`（**不含 `tips`**）；Phase 1 简短摘要、Phase 2 `riskClass`、Phase 4 原始检索事实（优先 Context Ledger / 工具结果，模型 notes 仅低信任背景）、候选文件全部 diff hunk；上限 `contextPackMaxChars=32,000`，超限优先保留候选锚定 hunk，标 `contextTruncated=true`，工具预算允许时升级 deep。
+   - 保留现有 `complete=false` 与 `maxRounds` 语义：验证会话返回未完成时仍按现有轮次规则进入下一轮，不修改解析/续轮规则。
+3. **三层核验与动态工具预算**
+   - L0（0 token，全部候选）：`file:line` 落在 diff hunk/允许范围、evidence 合法、精确 `findingMergeKey` 去重、计算 `verificationDepth`。
+   - light 仅当同时满足：P2/P3、非高风险类别、`confidence >= deepConfidenceBelow(0.75)`、证据直引候选文件 hunk/位置、无跨文件证据引用；其余全部 deep（P0/P1、高风险类别 `{安全, 可靠性, 性能, 可移植}`、`riskClass=High`、低 confidence、跨文件依赖、证据不直接/无法判定）。
+   - 大 PR 只通过 `sizeBonus` 放大预算，不单独强制所有候选 deep。
+   - 工具预算：每 shard `clamp(2 + ceil(1.5 × D), 4, 12) + sizeBonus`（small ≤5 files=0、medium 6–15 files=4、large >15 files 或 >500 lines=8）；每 PR `min(30, 6 + 2 × D_total)`；单候选 1–2 次、高风险最多 3 次。现有 `tool-budget.ts` 的 `phase6Pool` 作为 run 级硬上限，与 shard/PR 子预算取更小值；多候选共享查询按唯一工具查询计数；超限默认 KEEP 并审计 `budgetExhausted=true`。
+4. **Phase 6 裁决 schema**
+   - 保留 `pass / reason / complete`；新增可选字段 `reasonCode / counterEvidence / salience / duplicateOf`；解析、salvage、repair 必须保留新字段。缺失 `reasonCode` 视为 `none`；缺失/非法 `salience` 排序时回退 confidence 并留痕。
+   - **`pass` 只表示事实/证据/来源是否成立；`salience` 只表示是否值得维护者评论**。低价值不改变 `pass`。
+   - `pass=false` + 事实/来源不成立（`wrong_claim / impossible_failure_path / evidence_insufficient / out_of_hunk`，P/B 另含 `not_introduced`）→ 硬丢；`generic_advice / style_nit` 可由选择层配置 `dropReasonCodes` 丢弃（**默认配置暂为空，见文末修订**）；`low_salience / duplicate_root_cause` 不硬丢，只作评分/预算信号。`duplicateOf` 仅同 shard 可选，跨 shard 不自动合并。
+   - 旧格式 `pass=false` 路径兼容；默认 KEEP，只有具体反证才 DROP。
+5. **确定性全局选择层（findingSelection）**
+   - 分片合并后、`reviews_all` 导出前执行；0 模型调用，纯 TypeScript 确定性逻辑。验证元数据为内部数据，不扩展公开 `Finding` 契约。
+   - 内部元数据按 `findingMergeKey` 关联并穿过路径修复；同键多条保守合并：任一 hard `pass=false` → 丢弃，否则 `pass=true`；`salience` 取最高；任一条 deep 则 deep；`counterEvidence` 并集。coverage-repair 等未核验候选默认 KEEP，审计标 `unverified=true`，排序 salience 回退 confidence。
+   - 首版只做精确 `findingMergeKey` 去重和 `keep / drop`；不做跨文件/跨 shard 模糊根因合并；`inline / summary` 路由字段预留但不启用。
+   - 评分默认（可配置）：`0.40 salience + 0.20 calibrated_confidence(identity=旧刻度 confidence) + 0.20 severity_weight + 0.10 core_category_bonus + 0.10 rule_value_bonus − duplicate_penalty`。默认值：severity P0=1.0/P1=0.8/P2=0.2/P3=0；core category 安全/可靠性/性能=1.0、可测试性/可移植=0.5、可维护/可读性=0；rule_value 首版全 0.5 中性；`duplicate_root_cause` penalty=0.20；tie-break：score→severity→confidence→file/line→id。
+   - 首轮 `minSalience=0`、`maxPerPr=null`，先观察硬 drop/去重/排序；后续再测 3/5/8 预算。`shadow` 不改变正式输出，只落 `reviews_shadow_selected.json + selection audit`；`enforce` 才把选择结果作为 `reviews_all` 及 tips/summary 输入。
+6. **confidence 保留与校准**
+   - 保留 `Finding.confidence` 字段与概念语义（事实成立且由本次变更引入/加重的确定性，不是严重度/修复把握）。
+   - 生产默认继续沿用旧刻度提示词，不把 `precision-confidence` 数值刻度合入；`calibrated_confidence` 首版 identity，后续用离线标签拟合校准映射；`deepConfidenceBelow` 绑定刻度/校准版本。confidence 仅作辅助路由/排序特征，不作独立硬门控。
+7. **实验与验收**
+   - P/B/R 三档各自 baseline vs `phase6-refute-ranked` + `mode=shadow`；同一批 10–12 个分层 PR（小/中/大，含至少 1 个极端大 PR）三档先筛；逐档达标后才跑各自 CRB 50 PR → AACR 108；三档全量成本约为单档 3 倍，先小样本门控。
+   - 逐档 core 验收线：
+     - P（baseline P31.5/R58.9/F1 41.1/F2 50.2）：`P≥40 / R≥55 / F1≥43 / F2≥50.2`（目标 52+）；
+     - B（baseline P27.7/R65.8/F1 39.0/F2 51.6）：`P≥35 / R≥62.5 / F1≥42 / F2≥51.6`（目标 54）；
+     - R（baseline P22.9/R68.4/F1 34.3/F2 49.0）：`P≥30 / R≥65 / F1≥40 / F2≥49.0`（目标 51）。
+   - 每档 dropped TP ≤5；总 token 相对各自基线 ≤+15%；单 PR ≤+50%；无 timeout/error/salvage 恶化；AACR P/R/B 回退 ≤1pp。
+   - 未达标不进入产品默认。
+
+## Consequences
+
+### 正面
+
+- Phase 6 通过独立验证会话 + VerificationPack 真正隔离 Phase 5 自证立场，同时保留 diff/代码事实，避免退化成无上下文 critic；
+- 事实有效性与评论价值分离，`reasonCode` / `counterEvidence` / `salience` 可解释、可离线回放；
+- 选择层 0 模型调用，可确定性回放与审计；`shadow` 双轨一次生成可分离 Phase 6 与选择层收益；
+- recall 档保留来源语义，允许在同一框架下比较 P/B/R 三档，避免用 precision 的来源闸人为削掉 R 上限。
+
+### 风险与限制
+
+1. **独立验证会话成本**：deep 工具轮次会新增模型请求与 token；三档首轮实验成本约 3 倍，由小样本门控降低风险；`phase6Pool` 与动态子预算取更小值，超限默认 KEEP。
+2. **salience 自评分偏差**：与 confidence 类似，Phase 6 自报 salience 可能通胀；必须通过 shadow/CRB/AACR 与 dropped-TP 监控验证，权重可配置，rule_value 首版保持中性。
+3. **元数据丢失/错配**：路径修复会改变 `findingMergeKey`；内部元数据必须随修复保持关联，同键冲突按保守规则合并，未核验候选 fail-open。
+4. **跨文件根因合并未解决**：首版只做精确 `findingMergeKey`；模糊相似度跨文件合并收益小且误合并风险高，列为后续能力。
+5. **R 档收益不确定性**：R 相对 B 多 106 条 findings 仅多 4 条 core TP（3.8% 边际命中），但多 91 条 FP；R 首轮以独立验收线评估，不预设一定优于 B。
+6. **summary 路由未实现**：首版只有 keep/drop，`inline / summary` 预留字段；产品 summary findings 载体确定后再启用。
+7. **兼容与回滚**：新字段全部可选，旧 `pass` 路径/旧格式可回放；`priorityExperiment` / `findingSelection.mode` 缺省关闭可回滚。
+
+### 不做什么
+
+- 不新增 critic / verifier 二次生成阶段或 panel 投票；
+- 不把 Phase 1–4 原始对话或 Phase 5 推理历史带入验证会话；
+- 不用低价值/风格/泛化原因把 `pass` 置 false；
+- 不做跨文件模糊相似度根因合并；
+- 不用高 confidence 或 salience 直接免检；
+- 不改变 repo 扫描 / skill-only / 现有 `complete` 续轮语义；
+- 不把 `precision-confidence` 数值刻度合入默认提示词。
+
+## 修订（2026-12-23，首轮 P/R + 小样本校准）
+
+- CRB R 50 PR 判分明显回退（core R 68.4→63.3、F2 49.0→46.5），Phase 6 仅保留为 precision 场景候选，recall 档不启用。
+- `findingSelection.dropReasonCodes` 默认由 `["generic_advice","style_nit"]` 改为 `[]`：AACR P 离线重放显示 shadow 丢弃 11 条中 8 条为命中（覆盖 9 GT，enforce 估算 Balanced 34.2→33.0），CRB P 丢弃 8 条全为 FP；无条件按原因码丢弃不可取，待基于持久化 `verification.verdicts[]`（salience/reasonCode/counterEvidence）做条件化校准后再由配置显式启用。
+- `findingSelection.mode` 默认及实验配置继续保持 `shadow`；选择层结果不进入 `reviews_all`/官方判分。

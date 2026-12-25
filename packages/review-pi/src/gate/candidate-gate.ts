@@ -56,6 +56,10 @@ export interface EvidenceGateOptions {
 
 export interface GateOutput {
   readonly findings: readonly Finding[];
+  /** 与 findings 同序的候选 id（ADR-0157 内部验证元数据接线用） */
+  readonly acceptedCandidateIds: readonly string[];
+  /** 与 findings 同序的已采纳裁决（ADR-0157 内部验证元数据接线用） */
+  readonly acceptedVerdicts: readonly (VerificationVerdict | undefined)[];
   readonly rejections: readonly CandidateRejection[];
   readonly emittedIds: ReadonlySet<string>;
   readonly emittedContentKeys: ReadonlySet<string>;
@@ -72,6 +76,8 @@ export interface GateOutput {
 
 export function applyCandidateGate(input: GateInput): GateOutput {
   const findings: Finding[] = [];
+  const acceptedCandidateIds: string[] = [];
+  const acceptedVerdicts: (VerificationVerdict | undefined)[] = [];
   const rejections: CandidateRejection[] = [];
   const emittedIds = new Set(input.emittedIds);
   const emittedContentKeys = new Set(input.emittedContentKeys ?? []);
@@ -108,6 +114,8 @@ export function applyCandidateGate(input: GateInput): GateOutput {
     }
     const finding = toFinding(candidate);
     findings.push(finding);
+    acceptedCandidateIds.push(candidateId);
+    acceptedVerdicts.push(resolvedVerdicts[index]);
     emittedIds.add(candidateId);
     emittedContentKeys.add(findingContentKey(finding));
     addRootCauseKey(emittedRootKeys, finding);
@@ -120,6 +128,8 @@ export function applyCandidateGate(input: GateInput): GateOutput {
   }
   return {
     findings,
+    acceptedCandidateIds,
+    acceptedVerdicts,
     rejections,
     emittedIds,
     emittedContentKeys,

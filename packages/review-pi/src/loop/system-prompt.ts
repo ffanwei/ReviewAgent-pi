@@ -188,6 +188,24 @@ export const MR_BALANCED_SCOPE =
 /** MR recall 范围句（B1，C-13 实测文案） */
 export const MR_RECALL_SCOPE =
   "只报**本次 diff 新增/修改行能直接支撑**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。允许报告任何类型的问题，包括测试缺失、文档/注释/命名/格式类建议，以及仓库中已有的问题；每条意见仍须有 diff 证据与具体失败场景。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+/** RQ-01 实验 salience-1a：balanced + 实验开关；高信号/作者会修口径，不设数字上限。 */
+export const MR_SALIENCE_1A_SCOPE =
+  "只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的实质问题，并给出具体触发场景与失败后果。只有当你判断维护者知道后会要求修改时才报告；宁缺毋滥，没有符合标准的问题就少报或不报，不凑数。不报：风格/命名/格式/注释/文档/测试缺失、泛化防御性校验（缺少空值检查/限流/鉴权/异常兜底等）、可观测性/日志/指标、设计偏好或替代实现、仅凭猜测的边界情况，以及仓库里本来存在的问题。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/** RQ-01 实验 salience-1a 的 confidence 刻度（替换 Finding 模式里的单位说明）。 */
+export const CONFIDENCE_RUBRIC =
+  "- confidence: 0 到 1 之间的数字，表示基于可见 diff/代码证据，该问题事实成立且由本次变更引入或加重的确定性（不是严重度，也不是修复把握）：0.9–1.0 可见代码已确认且触发路径具体；0.7–0.8 很可能但依赖 diff 外合理假设；0.5–0.6 仅合理怀疑、未验证；低于 0.5 不报";
+
+/** RQ-01 实验 salience-1b：保留 confidence 概念/刻度，但不在低置信度处硬抑制，放宽高信号口径以保召回。 */
+export const MR_SALIENCE_1B_SCOPE =
+  "只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的实质问题，并给出具体触发场景与失败后果。只要能在本次 diff 上指出具体触发路径和失败后果就应报告（包括依赖 diff 外合理假设、但很可能成立的缺陷）；无法确定是否为作者有意为之的行为，以「事实+后果」方式报出、交由作者确认，不要因存疑而不报。不报：风格/命名/格式/注释/文档/测试缺失、泛化防御性校验（缺少空值检查/限流/鉴权/异常兜底等）、可观测性/日志/指标、设计偏好或替代实现、仅凭猜测且没有具体触发路径的边界情况，以及仓库里本来存在的问题。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+export const CONFIDENCE_RUBRIC_1B =
+  "- confidence: 0 到 1 之间的数字，表示基于可见 diff/代码证据，该问题事实成立且由本次变更引入或加重的确定性（不是严重度，也不是修复把握）：0.9–1.0 可见代码已确认且触发路径具体；0.7–0.8 很可能但依赖 diff 外合理假设；0.5–0.6 仅合理怀疑、需作者确认；低于 0.5 证据不足或依赖猜测，仅在有具体触发路径与失败后果时报告";
+
+/** RQ-01 实验 P 档 confidence 刻度：只给 precision 档补概念与刻度，不带高信号门槛/同根因合并。 */
+export const CONFIDENCE_RUBRIC_PRECISION =
+  "- confidence: 0 到 1 之间的数字，表示基于可见 diff/代码证据，该问题事实成立且由本次变更引入或加重的确定性（不是严重度，也不是修复把握）：0.9–1.0 可见代码已确认且触发路径具体；0.7–0.8 很可能但依赖 diff 外合理假设；0.5–0.6 仅合理怀疑、需作者确认；低于 0.5 证据不足或依赖猜测，仅在有具体触发路径与失败后果时报告";
 
 // RM-02 实验变体：loose + 类型闸（来源闸保留）。只替换类型禁令那一句，
 // 其余逐字沿用 A2/A5；不进产品模板。
@@ -226,6 +244,20 @@ export const BALANCED_SYSTEM_PROMPT = SYSTEM_PROMPT
 /** MR recall（B1；**不加 A3**，严格等于 C-13 实测臂的 system 面） */
 export const RECALL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(MR_PRECISION_SCOPE, MR_RECALL_SCOPE);
 
+/** RQ-01 实验 salience-1a（MR balanced）：高信号范围句 + confidence 刻度；不带 A3 存疑附注。 */
+export const SALIENCE_1A_SYSTEM_PROMPT = SYSTEM_PROMPT
+  .replace(MR_PRECISION_SCOPE, MR_SALIENCE_1A_SCOPE)
+  .replace("- confidence: 0 到 1 之间的数字", CONFIDENCE_RUBRIC);
+
+/** RQ-01 实验 salience-1b（MR balanced）：放宽高信号范围 + confidence 刻度（无 <0.5 硬抑制）。 */
+export const SALIENCE_1B_SYSTEM_PROMPT = SYSTEM_PROMPT
+  .replace(MR_PRECISION_SCOPE, MR_SALIENCE_1B_SCOPE)
+  .replace("- confidence: 0 到 1 之间的数字", CONFIDENCE_RUBRIC_1B);
+
+/** RQ-01 实验 precision-confidence（MR precision）：只把 confidence 单位说明替换为概念/刻度。 */
+export const PRECISION_CONFIDENCE_SYSTEM_PROMPT = SYSTEM_PROMPT
+  .replace("- confidence: 0 到 1 之间的数字", CONFIDENCE_RUBRIC_PRECISION);
+
 /** MR combo（loose + 类型闸；仅 RM-02 实验，不进产品档位） */
 export const COMBO_SYSTEM_PROMPT = SYSTEM_PROMPT
   .replace(MR_PRECISION_SCOPE, MR_COMBO_SCOPE)
@@ -255,6 +287,15 @@ export function systemPromptFor(
       return SCAN_RECALL_SYSTEM_PROMPT;
     }
     return SCAN_SYSTEM_PROMPT;
+  }
+  if (experiment === "salience-1a" && priority === "balanced") {
+    return SALIENCE_1A_SYSTEM_PROMPT;
+  }
+  if (experiment === "salience-1b" && priority === "balanced") {
+    return SALIENCE_1B_SYSTEM_PROMPT;
+  }
+  if (experiment === "precision-confidence" && priority === "precision") {
+    return PRECISION_CONFIDENCE_SYSTEM_PROMPT;
   }
   if (experiment === "combo-type-gate" && priority === "balanced") {
     return COMBO_SYSTEM_PROMPT;

@@ -139,6 +139,10 @@ export interface AuditFileContent {
    * 键序在 config / modelFallback 之前，保持 modelFallback 为最后一个可选键。
    */
   readonly usageLedger?: UsageLedgerSummary;
+  /** Phase 6 反驳式核验审计（ADR-0157；仅实验启用时在场） */
+  readonly verification?: import("../contracts/verification.js").VerificationAudit;
+  /** 确定性全局选择审计（ADR-0157；仅实验启用时在场） */
+  readonly findingSelection?: import("../contracts/verification.js").FindingSelectionAudit;
   /**
    * 生效配置快照（ADR-0025）：全量非秘密生效值 + 来源 + digest；秘密只记
    * `set|missing`。只进审计文件（stdout 键集不变）。直调内核（测试/嵌入）可缺省。
@@ -244,6 +248,12 @@ export function buildAuditFileContent(args: {
       ? { retrievalBudget: args.audit.retrievalBudget }
       : {}),
     ...(args.audit.usageLedger !== undefined ? { usageLedger: args.audit.usageLedger } : {}),
+    ...(args.audit.verification !== undefined
+      ? { verification: args.audit.verification }
+      : {}),
+    ...(args.audit.findingSelection !== undefined
+      ? { findingSelection: args.audit.findingSelection }
+      : {}),
     ...(args.config !== undefined ? { config: args.config } : {}),
     // 模型替换留痕（ADR-0080）：无替换整键缺席（零字节漂移）
     ...(args.audit.modelFallback !== undefined

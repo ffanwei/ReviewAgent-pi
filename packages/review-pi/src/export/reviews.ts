@@ -56,6 +56,17 @@ export async function writeReviewsAll(dir: string, envelope: ReviewsEnvelope): P
   return writeReviewsFile(dir, REVIEWS_ALL_FILENAME, envelope);
 }
 
+/** ADR-0157 shadow：落 `reviews_shadow_selected.json`（文件名可配置，仍限同一产物目录） */
+export async function writeReviewsShadowSelected(
+  dir: string,
+  fileName: string,
+  envelope: ReviewsEnvelope,
+): Promise<string> {
+  const base = path.basename(fileName.trim());
+  const safeName = base.length > 0 ? base : "reviews_shadow_selected.json";
+  return writeReviewsFile(dir, safeName, envelope);
+}
+
 /** @deprecated 历史名（ADR-0090）；转发到 writeReviewsAll */
 export async function writeReviewsEn(dir: string, envelope: ReviewsEnvelope): Promise<string> {
   return writeReviewsAll(dir, envelope);

@@ -32,7 +32,10 @@ import {
   type RunRecord,
   type ShardRecord,
 } from "../run/run-record.js";
-import { buildReviewsExport, writeReviewsEn } from "../export/reviews.js";
+import { buildReviewsExport, writeReviewsEn, writeReviewsShadowSelected } from "../export/reviews.js";
+import type { FindingSelectionAudit, VerificationAudit } from "../contracts/verification.js";
+import { applyFindingSelection, mergeVerificationMetadataMaps } from "../finding/selection.js";
+import { reviewPriorityFor } from "../shared/config-limits.js";
 import { attachOrigins, attachSkillAttribution, type FindingOrigin } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
@@ -1204,11 +1207,42 @@ async function aggregateShards(
       })
     | undefined,
 ): Promise<ReviewOutcome> {
-  const findings = mergeShardFindings(executed.map((entry) => entry.pass.findings));
+  let findings = mergeShardFindings(executed.map((entry) => entry.pass.findings));
   // 呈现层抑制（genericReview）：内容键跨片合并；reviews_all 仍用全量 findings。
   const suppressedFindingKeySet = new Set(
     executed.flatMap((entry) => entry.pass.suppressedFindingKeys),
   );
+  // ADR-0157：分片合并后、reviews_all 前执行确定性全局选择（仅 MR diff 主路径）。
+  const selectionPriority = reviewPriorityFor(
+    context.reviewMode,
+    context.runtime.limits.reviewPriority,
+  );
+  const verificationMetadata = mergeVerificationMetadataMaps(
+    executed.map((entry) => entry.pass.verificationMetadata ?? new Map()),
+    selectionPriority,
+  );
+  const selectionConfig = context.runtime.limits.findingSelection;
+  const selectionActive =
+    context.runtime.limits.priorityExperiment === "phase6-refute-ranked" &&
+    selectionConfig.enabled &&
+    context.reviewMode !== "repo" &&
+    context.skillOnly !== true;
+  let selectionAudit: FindingSelectionAudit | undefined;
+  let shadowSelectedFindings: readonly Finding[] | undefined;
+  if (selectionActive) {
+    const selection = applyFindingSelection({
+      findings,
+      metadataByMergeKey: verificationMetadata,
+      limits: selectionConfig,
+      reviewPriority: selectionPriority,
+    });
+    selectionAudit = selection.audit;
+    if (selectionConfig.mode === "shadow") {
+      shadowSelectedFindings = selection.selected;
+    } else {
+      findings = [...selection.selected];
+    }
+  }
   const presentationFindings = findings.filter(
     (finding) => !suppressedFindingKeySet.has(findingContentKey(finding)),
   );
@@ -1295,6 +1329,7 @@ async function aggregateShards(
   };
   let evidenceGroundingMode: "warn" | "drop" | undefined;
   let genericReview: RunAudit["genericReview"];
+  let verificationAudit: VerificationAudit | undefined;
 
   for (const { pass } of executed) {
     usage = addUsage(usage, pass.usage);
@@ -1322,6 +1357,24 @@ async function aggregateShards(
     tipsFormat = mergeTipsFormatAudits(tipsFormat, pass.audit.tipsFormat);
     for (const [stage, count] of Object.entries(pass.audit.rejectionCounts ?? {})) {
       rejectionCounts[stage as RejectionStage] += count;
+    }
+    if (pass.audit.verification !== undefined) {
+      const current = pass.audit.verification;
+      verificationAudit =
+        verificationAudit === undefined
+          ? current
+          : {
+              contextMode: current.contextMode,
+              contextTruncated:
+                verificationAudit.contextTruncated || current.contextTruncated,
+              budgetExhausted: verificationAudit.budgetExhausted || current.budgetExhausted,
+              candidates: verificationAudit.candidates + current.candidates,
+              light: verificationAudit.light + current.light,
+              deep: verificationAudit.deep + current.deep,
+              toolBudget: verificationAudit.toolBudget + current.toolBudget,
+              toolCalls: verificationAudit.toolCalls + current.toolCalls,
+              verdicts: [...verificationAudit.verdicts, ...current.verdicts],
+            };
     }
     if (pass.audit.evidenceGrounding !== undefined) {
       evidenceGroundingMode = pass.audit.evidenceGrounding.mode;
@@ -1478,6 +1531,8 @@ async function aggregateShards(
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
+    ...(verificationAudit !== undefined ? { verification: verificationAudit } : {}),
+    ...(selectionAudit !== undefined ? { findingSelection: selectionAudit } : {}),
     ...(genericReview !== undefined ? { genericReview } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
     ...(tipsFormat !== undefined ? { tipsFormat } : {}),
@@ -1527,6 +1582,24 @@ async function aggregateShards(
       ),
     }),
   );
+  if (shadowSelectedFindings !== undefined) {
+    await writeReviewsShadowSelected(
+      context.runsDir,
+      selectionConfig.shadowSelectedArtifact,
+      buildReviewsExport({
+        generatedAt: finishedAt,
+        runId: aggRunId,
+        source: context.source ?? "mr",
+        caseId: context.caseId,
+        rep: context.rep,
+        model: context.modelId,
+        findings: attachOrigins(
+          attachSkillAttribution(shadowSelectedFindings, skillByMergeKey),
+          originByMergeKey,
+        ),
+      }),
+    );
+  }
 
   const result: RunResult = {
     caseId: context.caseId,
