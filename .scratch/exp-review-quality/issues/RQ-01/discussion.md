@@ -255,3 +255,14 @@
 - 路径/文档适配：`bench/reviewAgent-bench/scripts/paths.py` 增加 in-tree 默认 `REVIEW_PI_ROOT`（主仓根目录）；更新 bench `README.md`/`CLAUDE.md`/`bootstrap.sh`；主仓 `bench/README.md` 增加活动 harness 索引、`docs/开发指南-仓库结构与文件职责.md` 更新说明；`map.md` 归档引用改为 `bench/reviewAgent-bench/...`；研究脚本 `20261223-verdict-threshold-calibration.py` 与 `20261223-crb-small12-inspect.mjs` 改为相对主仓路径并支持 `REVIEW_BENCH_ROOT` 覆盖；bench `.gitignore` 增加 `review-result.json`。
 - 验证：destination 无 `.git/.env/.venv/work/__pycache__/node_modules`；configs 模板 apiKey 均为空；Python 脚本 AST 解析通过；新 `paths.py` 解析 `REVIEW_PI_ROOT` 为当前主仓 worktree 且 `review-pi.js` 存在；嵌套 `.gitignore` 正确忽略 `work/`、`.env`、`.venv/`。外部原 bench 仓未改动，作为备份保留。
 - 补充：主仓 `AGENTS.md` 与 `CLAUDE.md` 已新增 Evaluation harness (bench) 说明，同步 harness 位置、默认 `REVIEW_PI_ROOT`、忽略目录/密钥边界及历史归档只读约定。
+
+## 2026-12-25 · AACR P 108 独立集验证（校准 shadow 参数）
+
+- 报告/归档：`bench/reviewAgent-bench/results/2026-12-25-aacr-p-phase6-refute-calibrated/aacr-p-phase6-refute-calibrated-report.md`（summary JSON + 两份 metrics 副本；原始结果在 work 不入库）；bench README 历史表已登记。
+- 配置：迁移后的 `bench/reviewAgent-bench/` harness，`configs/aacr-phase6-refute-precision-dsv41.jsonc`（`phase6-refute-ranked` + `findingSelection={enabled:true, mode:"shadow", minSalience:0.30, dropReasonCodes:["duplicate_root_cause"]}`），生成模型 tencent/deepseek-v4.1-flash，judge deepseek-v4-pro 单轮；main 并发 5 / small69 并发 8。108/108 生成+判分成功（small69 vllm 首次 429 后单实例并发 1 重试成功）；缺失样本 0。
+- 官方指标（`reviews_all`，shadow 不影响）：
+  - 总体 108：P 42.2 / R 29.4 / Balanced 34.7，findings 429，matched GT 199，matched gen 181，token 74.23M（相对基线 +1.8/+1.4/+1.7pp，token +5.3%；相对上次 phase6 41.8/29.0/34.2 +0.4/+0.4/+0.5pp，token −2.5%）。
+  - main 39：38.8/28.2/32.7（227 findings，GT 96，gen 88）；small69 69：46.0/30.7/36.8（202 findings，GT 103，gen 93）。
+  - Phase 6 审计：verdicts 496（pass=false 53 / 10.7%、pass=true 443），light 9/deep 487，toolCalls 930/budget 1070，budgetExhausted 74/108 tasks，contextTruncated 14/108 tasks，coerced/synthetic 0。
+- **校准 shadow 参数验证失败（不可 enforce）**：shadow 丢 86/429（duplicate_root_cause 50、minSalience 36），其中 25 条为 judge 命中（丢 30 个唯一 GT）：duplicate_root_cause 丢 14 命中，minSalience 丢 11 命中；按 shadow selected 343 重算 P 45.5 / R 25.0 / Balanced 32.3（相对官方 +3.3/−4.4/−2.4pp）。AACR 文件级 judge 会把 duplicate_root_cause 评论计为命中，CRB R/small12 的校准结论不能推广到 AACR。
+- 结论：Phase 6 本体在 AACR P 独立集仍正向（+1.8/+1.4/+1.7pp），但推荐 selection 参数不适用于 AACR P；继续保持 shadow、不切 enforce，需重新按 AACR 标签校准选择层或仅保留 Phase 6。
