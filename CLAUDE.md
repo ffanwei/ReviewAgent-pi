@@ -37,6 +37,15 @@ turning workspace/range/commit/diff targets into a head-side snapshot + diff and
 rendering the returned findings. Design and open questions:
 `docs/design/ReviewSkill接入-方案与讨论.md`.
 
+### Evaluation harness (bench)
+
+`bench/reviewAgent-bench/` is the in-repo evaluation harness (CRB / AACR-Bench v2 / ReviewBench): scripts, config templates, vendored official judging, and archived `results/`. It is not product runtime and is not loaded by review-pi.
+
+- Run from `bench/reviewAgent-bench/`; default `REVIEW_PI_ROOT` resolves to the enclosing `ReviewAgent-pi` checkout, or set it to target another branch worktree.
+- `work/`, `.env`, `.venv/`, `node_modules/` are local/gitignored: never commit rendered configs/keys or run artifacts; config templates keep `apiKey: ""`.
+- `bench/aacr-bench-v2/` and `bench/experiments/` remain historical read-only archives; do not run them directly.
+- See `bench/reviewAgent-bench/README.md`, `bench/reviewAgent-bench/CLAUDE.md` and `bench/README.md`.
+
 ### Issue tracker
 
 Local Markdown: issues and specs live as files under `.scratch/<feature>/` in this repo (no CLI required). See `docs/agents/issue-tracker.md`.

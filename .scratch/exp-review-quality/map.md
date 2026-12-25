@@ -21,16 +21,16 @@
 
 ## 背景入口
 
-- 根因分析：`D:\Project\bench\reviewAgent-bench\results\2026-12-19-crb-tier-dsv41\crb-tier-root-cause-analysis.md`
-- AACR 三臂 FP 分析：`D:\Project\bench\reviewAgent-bench\results\2026-12-19-aacr-tier-dsv41\aacr-tier-fp-analysis.md`
-- 1A/1B 实验归档：`D:\Project\bench\reviewAgent-bench\results\2026-12-22-crb-salience-1a-1b\crb-salience-1a-1b-report.md`
-- P 档 precision-confidence 归档：`D:\Project\bench\reviewAgent-bench\results\2026-12-22-crb-precision-confidence\crb-precision-confidence-report.md`
+- 根因分析：`bench/reviewAgent-bench\results\2026-12-19-crb-tier-dsv41\crb-tier-root-cause-analysis.md`
+- AACR 三臂 FP 分析：`bench/reviewAgent-bench\results\2026-12-19-aacr-tier-dsv41\aacr-tier-fp-analysis.md`
+- 1A/1B 实验归档：`bench/reviewAgent-bench\results\2026-12-22-crb-salience-1a-1b\crb-salience-1a-1b-report.md`
+- P 档 precision-confidence 归档：`bench/reviewAgent-bench\results\2026-12-22-crb-precision-confidence\crb-precision-confidence-report.md`
 - Phase 6 反驳式核验+确定性选择方案定稿：[20261222-phase6-refutation-ranking-plan.html](research/20261222-phase6-refutation-ranking-plan.html) · ADR-0157：`docs/adr/0157-phase6-refutation-and-finding-selection.md`
-- AACR P 档 Phase 6 归档：`D:\Project\bench\reviewAgent-bench\results\2026-12-23-aacr-p-phase6-refute\aacr-p-phase6-refute-report.md`（CRB P 原始官方 stage 在 bench `work/official-phase6-refute-p/`，待归档）
+- AACR P 档 Phase 6 归档：`bench/reviewAgent-bench\results\2026-12-23-aacr-p-phase6-refute\aacr-p-phase6-refute-report.md`（CRB P 原始官方 stage 在 bench `work/official-phase6-refute-p/`，待归档）
 - CRB P 首轮诊断：[20261223-crb-p-phase6-diagnosis.md](research/20261223-crb-p-phase6-diagnosis.md)
 - CRB verdict 持久化 + 小样本 12 PR：[20261223-crb-small12-verdicts.md](research/20261223-crb-small12-verdicts.md)
-- CRB R Phase 6 归档：`D:\Project\bench\reviewAgent-bench\results\2026-12-23-crb-r-phase6-refute\crb-r-phase6-refute-report.md`
-- CRB precision small12 归档：`D:\Project\bench\reviewAgent-bench\results\2026-12-23-crb-p-phase6-refute-small12\crb-p-phase6-refute-small12-report.md`
-- 三臂对照：`D:\Project\bench\reviewAgent-bench\results\2026-12-19-crb-tier-dsv41\crb-tier-3arm-comparison.md`
-- 评测约定：`D:\Project\bench\reviewAgent-bench\README.md`
+- CRB R Phase 6 归档：`bench/reviewAgent-bench\results\2026-12-23-crb-r-phase6-refute\crb-r-phase6-refute-report.md`
+- CRB precision small12 归档：`bench/reviewAgent-bench\results\2026-12-23-crb-p-phase6-refute-small12\crb-p-phase6-refute-small12-report.md`
+- 三臂对照：`bench/reviewAgent-bench\results\2026-12-19-crb-tier-dsv41\crb-tier-3arm-comparison.md`
+- 评测约定：`bench/reviewAgent-bench\README.md`
 - 业界调研报告：[研究/业界 AI Code Review 降噪实践](research/20261222-industry-ai-code-review-noise-reduction.md)

@@ -1,0 +1,879 @@
+{
+  "ex_info": {
+    "start_time": "2026-12-19T15:37:11.161560",
+    "results_dir": "D:\\Project\\bench\\reviewAgent-bench\\work\\aacr\\results\\iterF91-108\\reviewpi\\20261219-tier-precision-dsv41-21plus",
+    "reviewer": "claude",
+    "line_k": 1,
+    "limit": null,
+    "score_mode": "file_semantic",
+    "judge_model": "deepseek-v4-pro",
+    "judge_mock": false,
+    "missing_instance_ids": []
+  },
+  "summary": {
+    "total_instances": 4,
+    "candidate_instances": 4,
+    "evaluated_instances": 4,
+    "missing_instances": 0,
+    "expected_notes": 53,
+    "generated_notes": 39,
+    "total_duration_seconds": 1345.6,
+    "avg_duration_seconds": 336.4,
+    "total_input_tokens": 10010827,
+    "total_output_tokens": 466521,
+    "total_tokens": 10477348,
+    "avg_input_tokens": 2502707,
+    "avg_output_tokens": 116630,
+    "matched_generated_notes": 16,
+    "matched_file_semantic_notes": 16,
+    "file_semantic_match_rate": 0.41,
+    "file_semantic_recall_rate": 0.302,
+    "balanced_score": 0.348
+  },
+  "eval_res": [
+    {
+      "instance_id": "ollama__ollama@b6002f6",
+      "repo": "ollama/ollama",
+      "comments": [
+        {
+          "note": "The call to `batch.Positions.Ints()` to convert the tensor back to a slice is necessary here for iteration. However, this creates a performance concern: we're converting from slice to tensor when building the batch, then back to slice for cache operations. Consider whether the cache layer could work directly with tensors to avoid this round-trip conversion, though that may be out of scope for this PR.",
+          "path": "kvcache/causal.go",
+          "side": "right",
+          "from_line": 202,
+          "to_line": 202,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential panic/semantic change: switching to `batch.Positions.Ints()[...]` assumes `Ints()` returns a non-nil slice with at least the required length and that it stays consistent with `batch.Multimodal[*].Index`. If `Ints()` can return nil/empty (or a newly allocated slice with different length), this will panic at runtime. Consider guarding (e.g., check `idx < len(batch.Positions.Ints())`) or caching the slice once and validating its length before indexing to preserve previous behavior.",
+          "path": "kvcache/encoder.go",
+          "side": "right",
+          "from_line": 94,
+          "to_line": 94,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential issue: `batch.Positions.Ints()` is called inside the unwind loop. If `Ints()` materializes/copies tensor data, this can be unnecessarily expensive (and potentially unsafe if it depends on ctx/lifetime). Also you iterate `range curPositions` but index `batch.Sequences[k]`; this assumes `len(batch.Sequences)==len(curPositions)`—consider validating once or using a shared length variable.\n\nSuggestion: hoist `curPositions := batch.Positions.Ints()` outside the `for j := ...` loop and iterate up to `min(len(batch.Sequences), len(curPositions))` (or assert equality).\n\n```suggestion\n\t\t\tcurPositions := batch.Positions.Ints()\n\t\t\tfor j := i - 1; j >= 0; j-- {\n\t\t\t\t// assuming sequences and positions align\n\t\t\t\tfor k := 0; k < len(curPositions) && k < len(batch.Sequences); k++ {\n\t\t\t\t\t_ = c.caches[j].Remove(batch.Sequences[k], curPositions[k], math.MaxInt32)\n\t\t\t\t}\n\t\t\t}\n```",
+          "path": "kvcache/wrapper.go",
+          "side": "right",
+          "from_line": 49,
+          "to_line": 54,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The use of `C.GoBytes` with `C.int` cast for the length creates a risk of data truncation. `C.int` is typically 32-bit, so if the tensor size exceeds ~2GB, the data will be truncated. It is recommended to manually allocate the slice and copy the data to support larger tensors, ensuring consistency with the `t.sync != nil` branch.",
+          "path": "ml/backend/ggml/ggml.go",
+          "side": "right",
+          "from_line": 1007,
+          "to_line": 1010,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The `Bytes()` method now handles CPU tensors by using `C.GoBytes()` which creates a copy of the data. However, there's a potential issue: if the tensor is neither on a backend (sync == nil) nor in CPU memory (bts == nil), the function will return a nil slice without any error or warning. Consider adding an error return or at least logging this edge case to prevent silent failures.",
+          "path": "ml/backend/ggml/ggml.go",
+          "side": "right",
+          "from_line": 1007,
+          "to_line": 1007,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Good addition of the `Ints()` method to complement `Floats()` and `Bytes()`. However, the same concern applies here: when both `sync` is nil and `C.ggml_get_data(t.t)` returns nil, the function silently returns a nil slice. This could lead to nil pointer dereferences in calling code. Consider adding error handling or defensive checks.",
+          "path": "ml/backend/ggml/ggml.go",
+          "side": "right",
+          "from_line": 1029,
+          "to_line": 1029,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The change from `len(batch.Positions)` to `batch.Positions.Dim(0)` is correct for the new tensor-based API. However, there's a potential nil pointer dereference risk if `batch.Positions` is nil. Consider adding a nil check before calling `Dim(0)`, or ensure that batch validation happens earlier in the call chain to guarantee `Positions` is always initialized.",
+          "path": "model/model.go",
+          "side": "right",
+          "from_line": 285,
+          "to_line": 285,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Behavior change: lastLayerOutputs now comes from `batch.Outputs` instead of an explicit `outputs` argument. If `batch.Outputs` can be nil/zero (or not sized for the current forward), the last layer may silently skip writing requested outputs or panic later. Consider validating `batch.Outputs` when `i==len(m.Layers)-1` (or keep the explicit parameter) to preserve previous contract.",
+          "path": "model/models/llama4/model_text.go",
+          "side": "right",
+          "from_line": 238,
+          "to_line": 241,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Good refactoring - moving tensor creation closer to where it's used. The code now creates `batchPositions` and `batchOutputs` as slices first, then converts them to tensors just before the Forward call. This is cleaner and more efficient. However, ensure that the `ctx.Input()` calls for creating tensors don't fail silently if the context is invalid.",
+          "path": "runner/ollamarunner/runner.go",
+          "side": "right",
+          "from_line": 581,
+          "to_line": 581,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential runtime panic: vocabSize := len(outputs) / activeBatch.batch.Outputs.Dim(0) will divide by zero if Outputs is empty (Dim(0)==0). Even if normally non-empty, add a defensive guard (and ideally validate Outputs is 1-D) to avoid panics and hard-to-debug slice bound errors when sampling.\n\n```suggestion\n\t\toutN := activeBatch.batch.Outputs.Dim(0)\n\t\tif outN <= 0 {\n\t\t\ts.hardErrCh <- fmt.Errorf(\"invalid Outputs dimension: %d\", outN)\n\t\t\treturn\n\t\t}\n\t\tvocabSize := len(outputs) / outN\n\t\tlogutil.Trace(\"computeBatch: vocab details\", \"batchID\", activeBatch.id, \"seqIdx\", i, \"len(logits)\", len(outputs), \"len(activeBatch.batch.Outputs)\", outN, \"vocabSize\", vocabSize, \"iBatches\", iBatches)\n```",
+          "path": "runner/ollamarunner/runner.go",
+          "side": "right",
+          "from_line": 711,
+          "to_line": 712,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding `Ints() []int32` to the `Tensor` interface is an API-breaking change: all concrete tensor implementations and any test fakes/mocks must implement it or compilation will fail. Please ensure every backend/wrapper that implements `Tensor` is updated, and define expected behavior when the underlying tensor dtype is not int32 (e.g., return nil, convert, or panic) to keep implementations consistent.",
+          "path": "ml/backend.go",
+          "side": "right",
+          "from_line": 402,
+          "to_line": 404,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "Bytes() 在 CPU 张量上不再返回 nil，ml.Dump 的“未计算”判断失效，会打印未初始化数据\ndump() 用 t.Bytes() == nil 作为“这个张量还没算过”的哨兵，只有为 nil 时才调用 ctx.Forward(t).Compute(t) 触发计算。新增的 CPU 分支让所有 host 内存张量都返回非 nil 字节，而 newTensor 在创建时就已经给张量绑定好已分配的缓冲（数据指针非 nil，内容未初始化），因此未计算的 CPU 中间张量也会返回非 nil，dump 直接跳过 Compute，把未初始化内存当结果读出来。",
+          "path": "ml/backend/ggml/ggml.go",
+          "from_line": 1009,
+          "to_line": 1009,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses data truncation risk with `C.int` cast, generated discusses `Bytes()` returning non-nil for uncomputed CPU tensors breaking the `dump()` sentinel check.\n2. No match — ref discusses silent nil return for edge case where tensor is neither on backend nor CPU, generated discusses uncomputed CPU tensors returning non-nil and skipping computation.\n3. No match — ref discusses silent nil return in `Ints()` method, generated discusses `Bytes()` returning non-nil for uncomputed",
+          "hit_new_gt": false
+        },
+        {
+          "note": "Floats() 新增的 CPU 分支返回张量内存视图且不校验 dtype，非 F32 张量会读到越界数据\n新增的 CPU 分支用 unsafe.Slice 直接把 ggml 张量内存包成 []float32，长度取元素个数。但这里没有校验 dtype：F16 张量每元素 2 字节，按 nelements 个 float32 取视图会把切片拉到实际缓冲的两倍长，读到缓冲区外；Q4_0/Q8_0 等量化张量则把量化块当 float32 解释，得到垃圾值。同时这里返回的是指向张量内存的活视图，而 GPU 分支（make + ggml_backend_tensor_get）返回的是独立拷贝，两个分支语义不一致，调用方无法判断拿到的切片是否会被后续复用或释放而改变。",
+          "path": "ml/backend/ggml/ggml.go",
+          "from_line": 1023,
+          "to_line": 1023,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses `C.int` truncation risk in `Bytes()`, generated discusses missing dtype validation and view/copy inconsistency in `Floats()`.\n2. No match — ref discusses silent nil return for unsupported tensor location in `Bytes()`, generated discusses dtype safety and semantic mismatch between CPU/GPU branches in `Floats()`.\n3. No match — ref discusses silent nil return in `Ints()`, generated discusses unsafe dtype handling and view/copy inconsistency in `Floats()`.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "Ints() 在张量数据不在 host 内存时静默返回 nil，调用方无法区分“空批次”和“读不出来”\nInts() 只覆盖两种情况：调用过 Compute（t.sync != nil）和 host 内存（ggml_get_data != nil）。若张量数据在 device buffer 且还没 Compute 过，两个条件都不成立，函数返回 nil 且不报错。Causal.StartForward 用它算 curBatchSize，拿到 nil 后 curBatchSize 变成 0，写入循环空转，随后 Put 在 batch size 校验处 panic，真正的根因被掩盖。当前 backend 的 inputs 固定走 CPU buffer（ggml.go:195-196），所以暂时不会触发，但这是新接口对调用方隐藏的失败模式。",
+          "path": "ml/backend/ggml/ggml.go",
+          "from_line": 1031,
+          "to_line": 1031,
+          "matched_gt_indices": [
+            5
+          ],
+          "judge_reason": "1. No match — ref discusses data truncation risk with `C.GoBytes` and `C.int` cast, generated discusses silent nil return in `Ints()` when data is on device buffer.\n2. No match — ref discusses silent nil return in `Bytes()` for CPU tensors, generated discusses silent nil return in `Ints()` for device buffer tensors not yet computed.\n3. Match — both flag the silent nil return in `Ints()` when `sync` is nil and `ggml_get_data` returns nil, hiding failure modes from callers.\n\n[3]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "curPositions 改为直接复用张量内存，Causal 持有的切片会活过张量所属 ctx 的生命周期\nInts() 对 host 内存张量返回的是 unsafe.Slice 视图而不是拷贝。c.curPositions 现在把这个视图存在长期存活的 Causal 缓存对象上，而 positions 张量属于每批次的 ctx（runner 用 ctx.Input().FromIntSlice 创建），该 ctx 在 computeBatch 结束时被 Close 并释放输入张量的缓冲。原实现保存的是 runner 自己构造的 []int32 快照，与 ctx 生命周期无关；改完之后 Causal 里留下的是指向已释放内存的切片，任何在批次结束后的读取（调试、日志或后续复用该字段的代码）都会读到随机位置值，进而把 KV cache 条目写到错误槽位或生成错误的 mask。",
+          "path": "kvcache/causal.go",
+          "from_line": 203,
+          "to_line": 203,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses performance overhead of slice-tensor conversion, generated discusses use-after-free/lifetime issue with unsafe slice views.  \n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "Batch.Positions 为 nil 时 model.Forward 从返回 error 变成空指针 panic\n本次把 input.Batch.Positions 从 []int32 改成 ml.Tensor（model/input/input.go:59），Forward 的参数校验也跟着换成 batch.Positions.Dim(0)。ml.Tensor 是接口，未设置时是 nil 接口，Dim 内部直接读 t.t.ne[n]（ml/backend/ggml/ggml.go:985），所以调用方传入零值 input.Batch（Positions 未赋值）时这里会 panic，而不是像旧代码那样因为 len(nil)==0 走进 model/model.go:289 返回 \"batch size cannot be less than 1\"。这两个检查本身就是给非法 batch 兜底的，现在最常见的非法输入（Positions 没设置）会让进程崩掉，且崩在 goroutine 里无法 recover，模型加载/预热等新路径一旦漏设 Positions 就是进程级崩溃。",
+          "path": "model/model.go",
+          "from_line": 285,
+          "to_line": 285,
+          "matched_gt_indices": [
+            6
+          ],
+          "judge_reason": "1. Match — both flag the nil `batch.Positions` causing a panic when calling `Dim(0)` instead of returning an error.  \n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "gptoss 删掉了「Outputs 非空」判断，空输出批次会对空索引做 Rows\n本次改动把原来 `if len(batch.Outputs) > 0 && i == len(m.TransformerBlocks)-1` 改成只判断层号，于是最后一层无条件把 `batch.Outputs` 交给 TransformerBlock.Forward。runner 里 `batch.Outputs` 是 `FromIntSlice(batchOutputs, len(batchOutputs))` 创建的，`batchOutputs` 为空时仍是一个非 nil 的 0 元素张量；而 `TransformerBlock.Forward` 只判 `outputs != nil`，因此会执行 `hiddenStates.Rows(ctx, outputs)`，用空索引裁剪出 0 列 hidden states，再继续走 MLPBlock 与 Output。旧代码在同样场景会保持 outputs 为 nil、跳过裁剪。纯 prefill 批次（本批次没有任何序列跑完待处理输入，runner 就不会 append batchOutputs）就会命中这条路径。",
+          "path": "model/models/gptoss/model.go",
+          "from_line": 44,
+          "to_line": 44,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "attention scales 用 Dim(0) 定长、用 Ints() 取值，取值为空时静默生成全零 scales\ntemperature tuning 的 scales 长度取自 `batch.Positions.Dim(0)`，取值却来自 `batch.Positions.Ints()`。ggml 的 `Ints()` 只有在 `t.sync != nil` 或 `ggml_get_data(t) != nil` 时才返回数据，否则返回 nil；一旦返回 nil，循环体一次都不执行，`scales` 保持全 0，`attentionScales` 变成全 0 并乘进注意力分数。这不会报错，只会让 llama4（`attention.temperature_tuning` 默认 true）输出质量悄悄退化。改动前遍历的是 Go 侧的 `[]int32`，长度和取值来自同一份数据，不存在这种错位。",
+          "path": "model/models/llama4/model_text.go",
+          "from_line": 222,
+          "to_line": 222,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses `batch.Outputs` validation for last layer outputs, generated discusses `batch.Positions.Ints()` returning nil causing silent zero scales.  \n2. No match — ref not provided.  \n3. No match — ref not provided.  \n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "mllama 仍逐字段传 batch 内容，与其他模型的 batch 传参约定不一致\n本次 MR 把 `input.Batch.Positions`/`Outputs` 从 `[]int32` 改成 `ml.Tensor`，并把 mistral3、qwen25vl 等模型的 `TextModel.Forward` 统一改为 `Forward(ctx, batch input.Batch, cache)`；但 mllama 这里仍保留旧签名，在调用点逐个拆出 `batch.Inputs`、`batch.Positions`、`batch.Outputs` 传参。后果是：`input.Batch` 只要再增删字段（本 MR 已经改过一次字段类型），mllama 这条调用链就要人工逐个同步，漏改不会有编译错误提示，只会静默用错字段；同时 11 个模型里只有 mllama 的 text model 契约与其它模型不同，后续维护者需要额外确认两套入口。",
+          "path": "model/models/mllama/model.go",
+          "from_line": 110,
+          "to_line": 110,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "qwen3 Forward 直接用调用方的 batch.Positions，缺失时是 nil 接口，取长度会 panic\n本 MR 把 positions 张量的构造从模型内部搬到了调用方（runner），模型改成直接使用 batch.Positions。input.Batch.Positions 的类型也从 []int32 变成了接口类型 ml.Tensor，零值是 nil。一旦有调用方构造 Batch 时忘了填 Positions（新接入的 runner、压测工具、后续新增调用点都可能），model.Forward 在进入模型前就会执行 batch.Positions.Dim(0)，在 nil 接口上调用方法会直接 panic（invalid memory address），而不是变更前那种长度不一致的普通 error。变更前 qwen3 自己用 ctx.Input().FromIntSlice(batch.Positions, ...) 造张量，调用方漏填最多得到空张量并被 model.Forward 的长度检查拒绝，不会 panic。",
+          "path": "model/models/qwen3/model.go",
+          "from_line": 169,
+          "to_line": 169,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "lvgl__lvgl@e526b2a",
+      "repo": "lvgl/lvgl",
+      "comments": [
+        {
+          "note": "Early return here may cause memory leak. Consider calling `calc_free(&c)` before returning to ensure dynamically allocated arrays within `c` (i.e., x, y, w, h) are properly freed.",
+          "path": "src/layouts/grid/lv_grid.c",
+          "side": "right",
+          "from_line": 194,
+          "to_line": 194,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Buffer overflow due to incorrect array allocation size; counting spaces as items without accounting for the final element before the terminator causes under-allocation by one element.",
+          "path": "src/others/xml/lv_xml_style.c",
+          "side": "right",
+          "from_line": 293,
+          "to_line": 293,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Casting away const qualifier from `value` parameter risks modifying read-only memory; the `const char*` should not be cast to `char*` as it may point to immutable string data, potentially causing undefined behavior when tokenization operations modify the buffer.",
+          "path": "src/others/xml/lv_xml_style.c",
+          "side": "right",
+          "from_line": 295,
+          "to_line": 295,
+          "file_semantic_match": true
+        },
+        {
+          "note": "After setting the style property, the allocated dsc_array should be freed to prevent memory leak.",
+          "path": "src/others/xml/lv_xml_style.c",
+          "side": "right",
+          "from_line": 311,
+          "to_line": 316,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The array allocation for grid description arrays is incorrect as it counts spaces rather than tokens, causing a heap buffer overflow when adding the sentinel value. Change the allocation from `(item_cnt + 1)` to `(item_cnt + 2)` elements to properly accommodate all tokens plus the `LV_GRID_TEMPLATE_LAST` sentinel.",
+          "path": "src/others/xml/parsers/lv_xml_obj_parser.c",
+          "side": "right",
+          "from_line": 903,
+          "to_line": 903,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Potential buffer overflow risk: The loop counts spaces to determine item count, but doesn't validate that sub_value strings don't exceed expected bounds. Also, accessing sub_value[0] and sub_value[1] without checking length first could lead to out-of-bounds access if sub_value is empty or very short.",
+          "path": "src/others/xml/parsers/lv_xml_obj_parser.c",
+          "side": "right",
+          "from_line": 908,
+          "to_line": 914,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential memory leak: If `lv_obj_add_event_cb` fails, the duplicated `fmt` string will not be freed. Consider checking the return value and freeing `fmt` on failure, or defer the `lv_strdup` call until after successful event callback registration.",
+          "path": "src/others/xml/parsers/lv_xml_spangroup_parser.c",
+          "side": "right",
+          "from_line": 98,
+          "to_line": 101,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Span text binding implementation has a use-after-free vulnerability: Observer retains reference to span after deletion, causing memory corruption when subject updates. The binding mechanism needs proper cleanup to unsubscribe observers when spans are destroyed.",
+          "path": "src/others/xml/parsers/lv_xml_spangroup_parser.c",
+          "side": "right",
+          "from_line": 101,
+          "to_line": 101,
+          "file_semantic_match": false
+        },
+        {
+          "note": "attrs is marked unused but later consumed in lv_xml_switch_apply; in lv_xml_switch_create it’s fine, but consider validating attrs pairs in apply: the loop assumes name/value pairs and does `attrs[i+1]` without checking it exists. If an odd number of attributes is passed (malformed XML), this can read past the array end. Suggest guarding with `attrs[i] && attrs[i+1]` in the loop condition or an early break with a warning.\n\n```suggestion\n    for(int i = 0; attrs[i] && attrs[i + 1]; i += 2) {\n            const char * name = attrs[i];\n            const char * value = attrs[i + 1];\n            /* ... */\n        }\n        if(attrs && attrs[0] && !attrs[1]) {\n            LV_LOG_WARN(\"Malformed attribute list: missing value for '%s'\", attrs[0]);\n        }\n```",
+          "path": "src/others/xml/parsers/lv_xml_switch_parser.c",
+          "side": "right",
+          "from_line": 53,
+          "to_line": 55,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Type mismatch: lv_tabview_get_tab_count returns uint32_t, but btn_cnt is declared as int32_t. This could cause issues with large tab counts.",
+          "path": "src/others/xml/parsers/lv_xml_tabview_parser.c",
+          "side": "right",
+          "from_line": 93,
+          "to_line": 93,
+          "file_semantic_match": false
+        },
+        {
+          "note": "NULL pointer dereference risk in lv_xml_tabview_tab_button_create; index_str may be NULL when \"index\" attribute is absent, causing lv_xml_atoi to crash without validation.",
+          "path": "src/others/xml/parsers/lv_xml_tabview_parser.c",
+          "side": "right",
+          "from_line": 100,
+          "to_line": 100,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Potential issue with negative index handling. The code compares LV_ABS(index_int) with btn_cnt but keeps the original negative index. Consider using the absolute value consistently or handle negative indices differently.",
+          "path": "src/others/xml/parsers/lv_xml_tabview_parser.c",
+          "side": "right",
+          "from_line": 100,
+          "to_line": 106,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Variable argument list not properly cleaned up on error path. The function returns without calling va_end(args) when text allocation fails, violating the C standard requirement for matching va_start/va_end pairs and potentially causing undefined behavior.",
+          "path": "src/widgets/span/lv_span.c",
+          "side": "right",
+          "from_line": 212,
+          "to_line": 214,
+          "file_semantic_match": true
+        },
+        {
+          "note": "This function shares the same implementation issues as `lv_span_set_text_fmt`:\n1. Missing `va_end(args)` before `return` if `text` allocation fails.\n2. Incorrect logic for freeing `span->txt`. The condition `if(span->txt == NULL && span->static_flag)` prevents freeing existing dynamic memory, causing a leak. It should be `if(span->static_flag == 0 && span->txt != NULL)`.",
+          "path": "src/widgets/span/lv_span.c",
+          "side": "right",
+          "from_line": 267,
+          "to_line": 273,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Consider adding validation for negative index values. While lv_obj_get_child_by_type may handle invalid indices gracefully, passing negative values could lead to unexpected behavior. Consider asserting or returning NULL for idx < 0.",
+          "path": "src/widgets/tabview/lv_tabview.c",
+          "side": "right",
+          "from_line": 245,
+          "to_line": 250,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The XML schema change renamed \"placeholder\" to \"placeholder_text\", but the XML parser still expects \"placeholder\", causing placeholder values to be ignored in parsed XML files. Revert the schema change to use \"placeholder\" to maintain compatibility with the existing parser implementation.",
+          "path": "xmls/lv_textarea.xml",
+          "side": "right",
+          "from_line": 9,
+          "to_line": 9,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`lv_xml.h` is included twice (once before `#if LV_USE_XML` and again right after). This is likely redundant and can be removed to avoid confusion/compile overhead. If the first include is needed for the `LV_USE_XML` macro, keep the first and drop the second.\n\n```suggestion\n#include \"lv_xml.h\"\n#if LV_USE_XML\n\n#include \"lv_xml_base_types.h\"\n```",
+          "path": "src/others/xml/lv_xml.c",
+          "side": "right",
+          "from_line": 10,
+          "to_line": 13,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Including lv_xml_widget.h in lv_xml.h creates a circular dependency since lv_xml_widget.h itself includes lv_xml.h, leading to fragile header ordering, unnecessary coupling, and increased compile times.",
+          "path": "src/others/xml/lv_xml.h",
+          "side": "right",
+          "from_line": 24,
+          "to_line": 24,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The code introduces a custom event callback for freeing a duplicated format string. Replace `free_fmt_event_cb` with the built-in `lv_event_free_user_data_cb` to avoid code duplication and align with existing memory management patterns.",
+          "path": "src/others/xml/parsers/lv_xml_spangroup_parser.c",
+          "side": "right",
+          "from_line": 100,
+          "to_line": 100,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The variadic function `lv_span_set_text_fmt` lacks the required `LV_FORMAT_ATTRIBUTE(2, 3)` annotation, preventing compile-time format string validation and deviating from the established pattern used for similar printf-style functions throughout the codebase. This attribute is necessary to ensure the compiler can verify format string and argument consistency.",
+          "path": "src/widgets/span/lv_span.h",
+          "side": "right",
+          "from_line": 103,
+          "to_line": 103,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The printf-like variadic function `lv_spangroup_set_span_text_fmt` is missing the required `LV_FORMAT_ATTRIBUTE(3, 4)` annotation, preventing compile-time format string validation. The format string parameter is at position 3 and variadic arguments start at position 4.",
+          "path": "src/widgets/span/lv_span.h",
+          "side": "right",
+          "from_line": 139,
+          "to_line": 139,
+          "file_semantic_match": true
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "calc 失败时提前 return 跳过 calc_free，导致每次布局都泄漏 c.y / c.h\ngrid_update 现在会在 calc() 返回非 LV_RESULT_OK 时直接 return，但 calc() 内部失败得并不“干净”：calc_rows() 已经为 c->y、c->h 分配了内存（第 397-398 行），随后 calc_cols() 在第 285-291 行因为找不到列模板而返回 LV_RESULT_INVALID，此时 c->y / c->h 仍然有效且未释放。新的提前 return 使原来的 calc_free(&c)（第 211 行）不再执行，这两块内存每次布局刷新都会泄漏一次。",
+          "path": "src/layouts/grid/lv_grid.c",
+          "from_line": 194,
+          "to_line": 194,
+          "matched_gt_indices": [
+            0
+          ],
+          "judge_reason": "1. Match — both identify the early return at L194 as causing a memory leak due to skipping `calc_free(&c)`, leaving allocated arrays unfreed.  \n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "lv_spangroup_bind_span_text 的声明套错了编译开关，关闭 LV_USE_LABEL 时该 API 没有声明\n新增的 spangroup 绑定函数声明被包在 `#if LV_USE_LABEL` 里，而它在 lv_observer.c 中的实现用的是 `#if LV_USE_SPAN`。Label 和 Span 是两个独立的 widget 开关，任意组合都会出问题：LV_USE_SPAN=1 且 LV_USE_LABEL=0 时函数有实现却没有声明，src/others/xml/parsers/lv_xml_spangroup_parser.c:102 调用它会在 C23/GCC 14 下直接编译失败（其他编译器也只给隐式声明 warning，不做参数检查）；LV_USE_LABEL=1 且 LV_USE_SPAN=0 时头文件对外声明了一个永远不会被编译的函数，用户按文档调用会在链接期报 undefined reference。",
+          "path": "src/others/observer/lv_observer.h",
+          "from_line": 548,
+          "to_line": 548,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "绑定的 span 被单独删除后 observer 仍持有旧指针，下次 subject 变化会 use-after-free\n`lv_spangroup_bind_span_text` 只把 span 裸指针存进 `user_data->element`，而 observer 只在 spangroup 对象收到 LV_EVENT_DELETE 时才被移除。如果用户按正常方式调用 `lv_spangroup_delete_span()` 删掉某一个 span（例如列表内容变化后重建 span），observer 仍然存活但 `element` 指向的内存已经被 `lv_free` 掉；此后只要该 subject 再变化一次，`span_text_observer_cb` 就会把这块已释放内存传给 `lv_spangroup_set_span_text()`，产生释放后使用，可能写坏堆或崩溃。",
+          "path": "src/others/observer/lv_observer.c",
+          "from_line": 832,
+          "to_line": 832,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "observer 创建失败时未判空即写 auto_free_user_data，并泄漏刚分配的 user_data\n`lv_subject_add_observer_obj()` 在内部链表插入失败（内存不足）时会返回 NULL，这里紧接着无条件执行 `observer->auto_free_user_data = 1;`，属于空指针解引用；同时第 824 行刚用 `lv_zalloc` 分配出来的 `user_data` 也没有任何一条路径释放，直接泄漏。触发条件是内存紧张时调用 `lv_spangroup_bind_span_text()`（例如循环创建大量带绑定文本的 spangroup）。",
+          "path": "src/others/observer/lv_observer.c",
+          "from_line": 836,
+          "to_line": 836,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "样式里的网格描述数组分配后无人释放，重复注册同一样式还会丢掉旧指针\nlv_xml_style_register 为每个 style_grid_column_dsc_array / style_grid_row_dsc_array 属性 lv_malloc 一个数组，但既没有像 lv_xml_obj_parser.c:922 那样注册释放回调，也没有别的释放路径：lv_style_reset 只释放 values_and_props（src/misc/lv_style.c:192-197），不会释放 grid 描述数组指针。因此 lv_xml_deinit / 组件重新加载时这些内存全部泄漏；另外本函数第 74-83 行允许对同名样式重复注册（\"Extending it with new properties\"），再次设置同一属性时 lv_style_set_* 覆盖旧指针，旧数组随即丢失，泄漏无法回收。",
+          "path": "src/others/xml/lv_xml_style.c",
+          "from_line": 293,
+          "to_line": 293,
+          "matched_gt_indices": [
+            3
+          ],
+          "judge_reason": "1. No match — ref discusses buffer overflow from incorrect allocation size, generated discusses memory leak from missing free.\n2. No match — ref discusses const qualifier casting, generated discusses memory leak from missing free.\n3. Match — both flag the memory leak of the allocated dsc_array.\n\n[3]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "把 const 属性值强转成 char* 后原地切分，会破坏共享的常量值\nlv_xml_split_str 直接把分隔符写成 '\\0'（src/others/xml/lv_xml_utils.c:274），而这里把 const char * 强转成 char * 交给它，等于原地改写属性字符串。在 lv_xml_style_register 中 value 可能已被替换成 lv_xml_get_const 返回的常量字符串（第 99 行、第 109 行），而该常量被 scope 长期持有并被反复使用；一旦用它填充 style_grid_column_dsc_array，常量值在第一个空格处被截断。例如 globals.xml 里 <const name=\"cols\" value=\"1fr 1fr 1fr\"/> 被两个样式引用时，第一个样式正常，第二个样式只会读到 \"1fr\"，列数从 3 静默变成 1。仓库既有写法（如 lv_xml_buttonmatrix_parser.c:108-111 先 lv_strlcpy 到本地 buf 再切分）正是为了避免这种副作用。",
+          "path": "src/others/xml/lv_xml_style.c",
+          "from_line": 295,
+          "to_line": 295,
+          "matched_gt_indices": [
+            2
+          ],
+          "judge_reason": "1. No match — ref discusses buffer overflow from under-allocation, generated discusses const cast and string mutation.\n2. Match — both flag the unsafe cast of `const char*` to `char*` and the risk of modifying immutable/read-only string data.\n3. No match — ref discusses memory leak from not freeing dsc_array, generated discusses const cast and string truncation.\n\n[2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "style_grid_*_dsc_array 分配少一个元素，写 LV_GRID_TEMPLATE_LAST 时越界 4 字节\n新增的网格描述数组代码用「空格个数 + 1」作为 lv_malloc 的元素个数，但实际写入的元素个数是「空格个数 + 2」（各个 token 再外加 LV_GRID_TEMPLATE_LAST）。以 XML 中 style_grid_column_dsc_array=\"1fr 1fr\" 为例：空格数 1，分配 2 个 int32（下标 0、1），而 lv_xml_split_str 会切出 2 个 token 写到下标 0、1，最后第 309 行把 LV_GRID_TEMPLATE_LAST 写到下标 2，越界写 4 字节。该数组指针被存进样式，越界写会覆盖 lv_malloc 堆块后续区域的头部，导致后续 lv_free 崩溃或样式数据被破坏；只有值恰好以空格结尾时才不越界。",
+          "path": "src/others/xml/lv_xml_style.c",
+          "from_line": 309,
+          "to_line": 309,
+          "matched_gt_indices": [
+            1
+          ],
+          "judge_reason": "1. Match — both identify the same buffer overflow caused by under-allocating the array by one element (missing space for the terminator).\n2. No match — ref discusses const-correctness and potential modification of read-only memory, generated discusses array allocation size and overflow.\n3. No match — ref discusses memory leak from not freeing the allocated array, generated discusses buffer overflow from under-allocation.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "apply_styles 强改 const 属性值做切分，会截断共享常量或写只读内存\n第 905 行把 const char * value 强转成 char * 传给 lv_xml_split_str，而该函数会把分隔符改写成 '\\0'。这个 value 可能来自 #常量 解析结果（resolve_consts 把属性值替换为 lv_xml_get_const 返回的缓存指针，lv_xml.c:710-712），也可能是父组件的参数值指针；原地截断后，常量被永久改成只剩第一个 token，后续复用该常量的控件（同类样式、其他实例）会拿到错误值。另外 lv_xml_create 的 attrs 由调用方以 const char * 数组传入，如果是字符串字面量，这个写入会落到只读段导致非法访问。",
+          "path": "src/others/xml/parsers/lv_xml_obj_parser.c",
+          "from_line": 905,
+          "to_line": 905,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses heap buffer overflow in grid array allocation, generated discusses const cast and in-place string truncation.\n2. No match — ref discusses potential out-of-bounds access in sub_value parsing, generated discusses modifying const data and shared constant corruption.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "apply_styles 中 grid 描述数组分配少一个元素，终止符越界写\napply_styles 新增的 style_grid_column_dsc_array / style_grid_row_dsc_array 分支同样按「空格个数 + 1」分配，却写入「空格个数 + 2」个元素。任意对象写 style_grid_column_dsc_array=\"1fr 1fr\" 这类值（无结尾空格）时，第 920 行把 LV_GRID_TEMPLATE_LAST 写到 malloc 块之外 4 字节，破坏堆上相邻块。由于第 922 行随后用 lv_event_free_user_data_cb 在 LV_EVENT_DELETE 时 lv_free 该指针，越界写导致的堆头损坏会在释放对象时表现为崩溃或断言失败。",
+          "path": "src/others/xml/parsers/lv_xml_obj_parser.c",
+          "from_line": 920,
+          "to_line": 920,
+          "matched_gt_indices": [
+            4
+          ],
+          "judge_reason": "1. Match — both identify the same heap buffer overflow caused by allocating based on space count instead of token count, and both recommend allocating `(item_cnt + 2)` to fit the sentinel.\n2. No match — ref discusses missing length validation for `sub_value` strings, generated discusses the allocation size and sentinel overflow.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "tab_button_create 返回 NULL 会让解析器父栈失衡，后续兄弟节点挂到错误的父对象\nbtn_cnt == 0 时 lv_xml_tabview_tab_button_create 返回 NULL。通用解析流程只在 create 返回非 NULL 时把 item 压入 parent 栈（lv_xml.c:774-792），但遇到结束标签时无条件弹出栈尾（lv_xml.c:805-809）。因此返回 NULL 会把 tabview 本身从栈里提前弹掉，紧跟其后的兄弟节点就会创建到 tabview 的父对象上；同时该元素还会掉进“不是已知 widget/组件”的兜底分支，打出与实际原因无关的日志。",
+          "path": "src/others/xml/parsers/lv_xml_tabview_parser.c",
+          "from_line": 96,
+          "to_line": 96,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses type mismatch between uint32_t and int32_t, generated discusses NULL return causing parent stack imbalance\n2. No match — ref discusses NULL pointer dereference from missing \"index\" attribute, generated discusses NULL return from btn_cnt == 0\n3. No match — ref discusses negative index handling, generated discusses parent stack corruption from NULL return\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "tab_button 缺少 index 属性时把 NULL 传给 lv_xml_atoi 会解引用空指针\n新增的 lv_xml_tabview_tab_button_create 直接把 lv_xml_get_value_of(attrs, \"index\") 的返回值喂给 lv_xml_atoi。该函数在属性不存在时返回 NULL（同文件其它解析器都先判空，例如 spangroup 解析器第 98 行 if(fmt)），而 lv_xml_atoi 把指针原样转给 lv_xml_atoi_split，那里第一句就解引用 *s，NULL 会立刻触发段错误。也就是说 XML 里写 <lv_tabview-tab_button/>（不写 index）会在解析阶段崩溃，而不是像作者在越界分支里预期的那样默认使用第一个 tab。",
+          "path": "src/others/xml/parsers/lv_xml_tabview_parser.c",
+          "from_line": 100,
+          "to_line": 100,
+          "matched_gt_indices": [
+            10
+          ],
+          "judge_reason": "1. No match — ref discusses type mismatch between uint32_t and int32_t, generated discusses NULL pointer dereference from missing index attribute.\n2. Match — both flag the NULL pointer dereference risk when the \"index\" attribute is absent and lv_xml_atoi is called without validation.\n3. No match — ref discusses negative index handling and absolute value usage, generated discusses NULL pointer crash from missing attribute.\n\n[2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "自建 free_fmt_event_cb 与已有的 lv_event_free_user_data_cb 功能重复\n本 PR 在 src/misc/lv_event.c 新增了通用回调 lv_event_free_user_data_cb，并在同一 PR 里把 label 解析器的 fmt 释放改为复用它（lv_xml_label_parser.c:73）。但 spangroup 解析器又新增了一份完全等价的静态函数 free_fmt_event_cb（lv_free(lv_event_get_user_data(e))），同一个“LV_EVENT_DELETE 时释放 user_data”的语义在仓库里出现两种写法，后续若释放逻辑调整容易只改一处。",
+          "path": "src/others/xml/parsers/lv_xml_spangroup_parser.c",
+          "from_line": 100,
+          "to_line": 100,
+          "matched_gt_indices": [
+            18
+          ],
+          "judge_reason": "1. No match — ref discusses potential memory leak on event callback registration failure, generated discusses code duplication of free callback.\n2. No match — ref discusses use-after-free vulnerability with observer retention, generated discusses duplicate free callback implementation.\n3. Match — both flag the custom `free_fmt_event_cb` as duplicating the built-in `lv_event_free_user_data_cb` and suggest replacing it.\n\n[3]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "分配失败提前 return 跳过 va_end，va_start 未配对属未定义行为\n`lv_span_set_text_fmt` 先 va_start(args, fmt)，在 212 行 `if(text == NULL) return;` 直接返回，214 行的 va_end(args) 被跳过。C 标准要求每个 va_start 必须有配对的 va_end，提前 return 会让 args 处于未结束状态，在部分 ABI 上属于未定义行为（相邻的 lv_label_set_text_fmt 在 src/widgets/label/lv_label.c:178-180 是无条件 va_end 的写法）。触发条件很低：只要 lv_text_set_text_vfmt 因内存不足返回 NULL 就会走到这条路径，调试时期望看到的是干净的内存断言失败，却可能先撞上 va_list 相关的未定义行为。",
+          "path": "src/widgets/span/lv_span.c",
+          "from_line": 212,
+          "to_line": 212,
+          "matched_gt_indices": [
+            12
+          ],
+          "judge_reason": "1. Match — both flag the missing `va_end(args)` on the error path when `text` allocation fails, citing C standard violation and undefined behavior.\n2. No match — ref discusses a different function (`lv_span_set_text`) with additional issues (memory leak, incorrect free condition), not the `va_end` concern in `lv_span_set_text_fmt`.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "释放旧文本的条件写反，lv_span_set_text_fmt 每次更新都会泄漏上一份文本\n这里想在替换 txt 前释放旧的动态缓冲区，但条件 `span->txt == NULL && span->static_flag` 与需要的条件正好相反：只有 txt 非空且是堆分配（static_flag == 0）时才该 free。正常路径下 txt 非空，前半条不成立；static_flag 为 0 时后半条也不成立，所以永远不会释放旧缓冲区，反而会在极少数进入分支时对 NULL 调 lv_free（lv_free 对 NULL 直接 return，等于什么都没做）。最小失败路径：先用 lv_span_set_text 给 span 设置文本（txt 为堆内存、static_flag=0），再用 lv_span_set_text_fmt 更新，旧 txt 不再被任何对象引用即泄漏；在定时器/计数器这类反复刷新的场景里内存会持续增长直至耗尽。",
+          "path": "src/widgets/span/lv_span.c",
+          "from_line": 216,
+          "to_line": 216,
+          "matched_gt_indices": [
+            13
+          ],
+          "judge_reason": "1. No match — ref discusses missing `va_end` on error path, generated discusses incorrect free condition and memory leak.\n2. Match — both identify the same incorrect condition for freeing `span->txt` and the resulting memory leak.\n\n[2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "lv_spangroup_set_span_text_fmt 分配失败提前 return，va_end 未被调用\n与 `lv_span_set_text_fmt` 相同的问题：270 行 `if(text == NULL) return;` 在 272 行 va_end(args) 之前返回，va_start 与 va_end 不配对，属未定义行为。触发条件是 lv_text_set_text_vfmt 返回 NULL（内存不足）。虽然只在错误路径出现，但两个新增接口重复了同一写法，建议一并改成先 va_end 再判空。",
+          "path": "src/widgets/span/lv_span.c",
+          "from_line": 270,
+          "to_line": 270,
+          "matched_gt_indices": [
+            12,
+            13
+          ],
+          "judge_reason": "1. Match — both flag the missing `va_end(args)` on the error path when text allocation fails.\n2. Match — the first sub-point addresses the same missing `va_end(args)` issue in `lv_spangroup_set_span_text_fmt`.\n\n[1, 2]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "lv_spangroup_set_span_text_fmt 同样把释放条件写反，格式化更新 span 文本时泄漏旧缓冲区\n`lv_spangroup_set_span_text_fmt` 复制了 `lv_span_set_text_fmt` 的实现，也带上了同一个写反的条件 `span->txt == NULL && span->static_flag`：txt 非空（动态文本）时该分支不进入，旧缓冲区被 279 行的 `span->txt = text` 直接覆盖而无人释放；static_flag 为 1 时进入分支释放的也只是 NULL。最小失败路径：spangroup 中某 span 已有动态文本，调用 lv_spangroup_set_span_text_fmt 更新它 → 旧 txt 泄漏；每次刷新泄漏一份，长时间运行内存持续上涨。",
+          "path": "src/widgets/span/lv_span.c",
+          "from_line": 274,
+          "to_line": 274,
+          "matched_gt_indices": [
+            13
+          ],
+          "judge_reason": "1. No match — ref discusses missing `va_end` on error path, generated discusses buffer leak from wrong free condition.\n2. Match — both flag the incorrect free condition in `lv_spangroup_set_span_text_fmt` causing a memory leak of the old dynamic buffer.\n\n[2]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "新增的 printf 风格接口缺少 LV_FORMAT_ATTRIBUTE，格式串与参数不匹配时编译器不会告警\n`lv_span_set_text_fmt` 是 printf 风格的可变参数接口，但声明上没有 `LV_FORMAT_ATTRIBUTE(2, 3)`。同仓库同类接口（src/widgets/label/lv_label.h:102 的 lv_label_set_text_fmt、src/misc/lv_text_private.h:89 的 lv_text_set_text_vfmt）都带了这个属性。缺少它意味着 `lv_span_set_text_fmt(span, \"%d\", \"abc\")` 这类错误调用在 GCC/Clang 下不会产生任何编译告警，直接变成运行期未定义行为。",
+          "path": "src/widgets/span/lv_span.h",
+          "from_line": 103,
+          "to_line": 103,
+          "matched_gt_indices": [
+            19
+          ],
+          "judge_reason": "1. Match — both flag the missing `LV_FORMAT_ATTRIBUTE` on `lv_span_set_text_fmt`, preventing compile-time format string validation.\n2. No match — ref discusses a different function (`lv_spangroup_set_span_text_fmt`) with different parameter positions.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "lv_spangroup_set_span_text_fmt 声明缺少 LV_FORMAT_ATTRIBUTE(3, 4)\n`lv_spangroup_set_span_text_fmt` 同样新增为 printf 风格接口，但声明上没有格式属性；`fmt` 是第 3 个参数、可变参数从第 4 个开始，应写成 `LV_FORMAT_ATTRIBUTE(3, 4)`。缺少该属性会导致格式串与实参不匹配时无编译告警，与仓库中 lv_label_set_text_fmt 等接口的约定不一致。",
+          "path": "src/widgets/span/lv_span.h",
+          "from_line": 139,
+          "to_line": 139,
+          "matched_gt_indices": [
+            20
+          ],
+          "judge_reason": "1. No match — ref discusses `lv_span_set_text_fmt` at L103 with `LV_FORMAT_ATTRIBUTE(2, 3)`, generated discusses `lv_spangroup_set_span_text_fmt` at L139 with `LV_FORMAT_ATTRIBUTE(3, 4)`.\n2. Match — both flag the missing `LV_FORMAT_ATTRIBUTE(3, 4)` on `lv_spangroup_set_span_text_fmt` at L139.\n\n[2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "styledef 新增的 grid dsc 数组属性在 <style> 中不会被识别，设了也不生效\nglobals.xml 的 <styledef> 里新加了 grid_column_dsc_array / grid_row_dsc_array（不带 style_ 前缀，与同段其它属性一致），但运行时解析 <style> 属性的 lv_xml_style.c 里，新分支只匹配带前缀的 \"style_grid_column_dsc_array\"/\"style_grid_row_dsc_array\"，而该函数其它所有属性（含第 317 行的 grid_column_align）都按不带前缀的名字匹配。因此用户按这份 styledef 在 <style> 里写 grid_column_dsc_array=\"32 fr(1) 32\" 时，既不会进入数组处理分支，也不会命中任何 SET_STYLE_IF，最终走到 else 分支打印 \"... style property is not supported\" 并被忽略，网格模板根本没有设置。",
+          "path": "xmls/globals.xml",
+          "from_line": 315,
+          "to_line": 315,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "使用 style_grid_column_dsc_array 属性会越界写堆内存（多写一个 int32）\n这份 XML 新声明的 style_grid_column_dsc_array / style_grid_row_dsc_array 一旦被真正使用，解析实现就会堆越界：lv_xml_obj_parser.c 用「空格个数 + 1」申请 int32 数组，而 N 个元素之间只有 N-1 个空格，所以实际只分到 N 个 int32；循环写满 N 个元素后又执行 dsc_array[item_cnt] = LV_GRID_TEMPLATE_LAST，写到第 N+1 个位置，越界 4 字节。正常写法（结尾不带空格）100% 触发，破坏堆内存元数据，可能在后续 lv_malloc/lv_free 时崩溃或产生难查的数据异常。",
+          "path": "xmls/lv_obj.xml",
+          "from_line": 299,
+          "to_line": 299,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "XML 属性改名为 placeholder_text，但解析器只认 placeholder，导致占位文本静默失效\n本次把 lv_textarea 的 XML 属性由 `placeholder` 改成了 `placeholder_text`，但运行时解析器的属性匹配没有同步修改：lv_xml_textarea_parser.c 里仍然只有 `lv_streq(\"placeholder\", name)` 分支，也没有任何按名字查属性表的兜底机制（src/others/xml 下没有 lv_obj_set_property 之类的调用）。因此用户按新的 XML 写法 `<lv_textarea placeholder_text=\"请输入\"/>` 时，该属性会被整条忽略，占位文本为空，且不会打印任何告警。",
+          "path": "xmls/lv_textarea.xml",
+          "from_line": 9,
+          "to_line": 9,
+          "matched_gt_indices": [
+            15
+          ],
+          "judge_reason": "1. Match — both identify that the XML attribute was renamed to \"placeholder_text\" while the parser still expects \"placeholder\", causing placeholder values to be silently ignored.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "新增 tab_button 元素的 index 参数无默认值，省略时解析器空指针崩溃\n本次新增的 `tab_button` 元素把 `index` 声明成一个普通 int 参数，没有 `default`，与同仓库其他可选参数（如 lv_obj.xml 的 `<arg name=\"selector\" type=\"selector+\" default=\"0\"/>`）不同。而 `lv_xml_tabview_tab_button_create` 取参数后没有判空：`lv_xml_get_value_of(attrs, \"index\")` 在属性缺失时返回 NULL（同一函数在 label 解析器里用 `if(fmt)` 判空可证），该 NULL 被直接传给 `lv_xml_atoi`，`lv_xml_atoi_split` 里第一行 `const char * s = *str;` 就会解引用空指针。最小失败路径：UI 里写 `<lv_tabview-tab_button/>`（省略 index）→ 解析到该元素 → lv_xml_atoi(NULL) → 空指针解引用，整个 XML 界面加载失败。",
+          "path": "xmls/lv_tabview.xml",
+          "from_line": 20,
+          "to_line": 20,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "gofr-dev__gofr@2c0c099",
+      "repo": "gofr-dev/gofr",
+      "comments": [
+        {
+          "note": "Using toolchain go1.23.4 with go 1.22.7 is technically supported, but this is an unusual configuration. Using a toolchain from a newer minor version (1.23.x) with an older Go version (1.22.x) may lead to unexpected behavior or compatibility issues. Consider either:\n1. Using toolchain go1.22.x (matching the Go version)\n2. Or upgrading the Go version to 1.23.x to match the toolchain\n\nThis mismatch can cause issues with:\n- Standard library behavior differences\n- Compiler optimizations that may not be tested with the older Go version\n- Potential breaking changes in toolchain behavior\n\n```suggestion\ngo 1.23.4\n\ntoolchain go1.23.4\n```",
+          "path": "go.mod",
+          "side": "right",
+          "from_line": 3,
+          "to_line": 5,
+          "file_semantic_match": false
+        },
+        {
+          "note": "`GetFreePort` is called three times independently; between calls another process/test can claim a previously-found free port, leading to flaky tests when a service actually binds later. If you need stability, consider reserving ports by keeping listeners open until the servers start (or allocate via `net.Listen(\"tcp\", \"127.0.0.1:0\")` and return the listener/address to the caller).",
+          "path": "pkg/gofr/testutil/port.go",
+          "side": "right",
+          "from_line": 43,
+          "to_line": 45,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding `toolchain go1.23.4` makes builds use Go 1.23 when available, which can be surprising if the repo (or other submodules) targets Go 1.22.x. Please confirm this is intended and consistent across all datasource submodules; otherwise consider omitting `toolchain` or aligning it with the repo’s chosen toolchain version.\n\nAlso note: `go 1.22.7` is fine, but the `go` directive usually tracks the minimum language version, not patch level; many projects use `go 1.22` to avoid unnecessary churn across patch updates. Align with the root `go.mod` convention if one exists.",
+          "path": "pkg/gofr/datasource/file/ftp/go.mod",
+          "side": "right",
+          "from_line": 3,
+          "to_line": 5,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Bumping the `go` directive from 1.22.4 to 1.22.7 can change module semantics/tool behavior (e.g., minimal version selection details, stdlib changes) and may require CI/build image updates. Please ensure the root module and all submodules are aligned on the intended Go minor/patch level, and that this version is available in all supported environments.",
+          "path": "pkg/gofr/datasource/file/s3/go.mod",
+          "side": "right",
+          "from_line": 3,
+          "to_line": 3,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding a `toolchain` directive forces/requests a specific Go toolchain (here 1.23.4). This can break consumers or CI that build with older Go versions or without toolchain auto-download enabled, especially for a nested submodule. Confirm this repository intends to require Go 1.23.4 to build/test, and consider aligning toolchain directives across modules (root + all submodules) or omitting it if you only want to declare minimum language version via `go`.",
+          "path": "pkg/gofr/datasource/file/s3/go.mod",
+          "side": "right",
+          "from_line": 5,
+          "to_line": 5,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Hosts are returned in mixed formats: HTTP/Metrics include scheme (`http://...`) while gRPC returns `host:port` without scheme. This inconsistency can cause subtle misuse by callers. Consider either returning just host:port for all, or separate fields like `HTTPAddr` vs `HTTPURL` to make intent explicit.",
+          "path": "pkg/gofr/testutil/port.go",
+          "side": "right",
+          "from_line": 51,
+          "to_line": 58,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "删除 sftp 子模块 go.mod 后根模块缺少 github.com/pkg/sftp 依赖，sftp 包会编译失败\n删除该 go.mod 后，pkg/gofr/datasource/file/sftp 目录会归入根模块 gofr.dev；但根 go.mod 的 require 列表中没有 github.com/pkg/sftp，而 sftp/file.go:10 仍直接导入该包。执行根模块的 go build ./... 或 go test ./... 时，编译 sftp 包会报 no required module provides package github.com/pkg/sftp，导致整个构建失败。最小失败路径：在仓库根运行 go build ./...，编译到 sftp/file.go 的 import 时因依赖缺失直接失败。",
+          "path": "pkg/gofr/datasource/file/sftp/go.mod",
+          "from_line": 1,
+          "to_line": 1,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "microsoft__typescript-go@b970689",
+      "repo": "microsoft/typescript-go",
+      "comments": [
+        {
+          "note": "Removing KindJSDocImportTag from this switch statement may cause runtime panics when calling ModuleSpecifier() on JSDocImportTag nodes. Since JSDocImportTag has a ModuleSpecifier property (as evidenced by other methods including it and the NewJSDocImportTag function setting it), it should likely be handled here similar to other import declaration types.",
+          "path": "internal/ast/ast.go",
+          "side": "right",
+          "from_line": 754,
+          "to_line": 757,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`IsDefaultImport` now accepts `KindJSImportDeclaration` but still calls `node.AsImportDeclaration()`. This is safe only if `JSImportDeclaration` is represented by the same struct/accessor as `ImportDeclaration`. If `KindJSImportDeclaration` has its own node type (e.g., `AsJSImportDeclaration()`), this will panic or misread fields at runtime. Please confirm the accessor mapping for `KindJSImportDeclaration`, and if needed switch to the correct `As*` method (or add a shared helper that extracts `ImportClause` for both kinds).",
+          "path": "internal/ast/utilities.go",
+          "side": "right",
+          "from_line": 2367,
+          "to_line": 2369,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Calling `AsImportDeclaration()` on a node of kind `KindExportDeclaration` will cause a panic because `ExportDeclaration` uses a different struct than `ImportDeclaration`. Consider using `getModuleSpecifierFromNode(parent)` which handles both kinds correctly, or split the check.",
+          "path": "internal/checker/checker.go",
+          "side": "right",
+          "from_line": 29386,
+          "to_line": 29386,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential panic: `importTag.ImportClause` might be nil (e.g., for side-effect imports like `/** @import \"mod\" */`). If so, `Clone` might return nil (or panic if not nil-safe), and subsequent access to `importClause.Flags` or `AsImportClause()` will cause a panic. \n\nSuggestion: Add a nil check for `importTag.ImportClause`.",
+          "path": "internal/parser/reparser.go",
+          "side": "right",
+          "from_line": 120,
+          "to_line": 122,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Unhandled `KindJSImportDeclaration` case in `emitStatement` switch lacks implementation; must either add dedicated emit logic or explicitly panic if transformation is expected.",
+          "path": "internal/printer/printer.go",
+          "side": "right",
+          "from_line": 3956,
+          "to_line": 3956,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The `JSImportDeclaration` node should not be set to nil in this transformer; it must be processed during an earlier transformation phase instead.",
+          "path": "internal/transformers/esmodule.go",
+          "side": "right",
+          "from_line": 43,
+          "to_line": 43,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The addition of `KindJSImportDeclaration` to the `transformUsingDeclarations` switch case is misplaced; this node type should be processed in an earlier transformation stage before reaching this function.",
+          "path": "internal/transformers/esnext.go",
+          "side": "right",
+          "from_line": 371,
+          "to_line": 371,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The change to include `ast.KindJSImportDeclaration` in the import handling switch case is invalid because type-only imports are elided during compilation and should not affect runtime module dependency collection.",
+          "path": "internal/transformers/externalmoduleinfo.go",
+          "side": "right",
+          "from_line": 50,
+          "to_line": 50,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Grouping ast.KindImportDeclaration and ast.KindJSImportDeclaration assumes interchangeable use of .AsImportDeclaration(). Please verify that both node kinds structurally support this conversion uniformly.",
+          "path": "internal/transformers/externalmoduleinfo.go",
+          "side": "right",
+          "from_line": 50,
+          "to_line": 50,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The addition of `ast.KindJSImportDeclaration` to the import case statement is incorrect because `JSImportDeclaration` nodes should have been processed by `typeeraser.go` and thus never reach the `ImportElisionTransformer`.",
+          "path": "internal/transformers/importelision.go",
+          "side": "right",
+          "from_line": 31,
+          "to_line": 31,
+          "file_semantic_match": false
+        },
+        {
+          "note": "ast.KindJSImportDeclaration should be handled in a separate case to elide the node, not grouped with ast.KindImportDeclaration which requires different processing.",
+          "path": "internal/transformers/typeeraser.go",
+          "side": "right",
+          "from_line": 258,
+          "to_line": 258,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Directly mutating IsTypeOnly after cloning may violate immutability assumptions present in other parts of the codebase. Consider using a factory method or reconstruction pattern consistent with how similar mutations are performed elsewhere.",
+          "path": "internal/parser/reparser.go",
+          "side": "right",
+          "from_line": 122,
+          "to_line": 122,
+          "file_semantic_match": false
+        },
+        {
+          "note": "CommonJSModuleTransformer should not handle `JSImportDeclaration` directly; this node kind should be normalized by earlier passes (e.g., type eraser or import ellision) to maintain transformer separation of concerns and ensure module transformers only process edition-appropriate syntax.",
+          "path": "internal/transformers/commonjsmodule.go",
+          "side": "right",
+          "from_line": 66,
+          "to_line": 66,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding ast.KindJSImportDeclaration to the switch case is redundant because typeeraser.go is designed to handle JSImportDeclaration nodes.",
+          "path": "internal/transformers/importelision.go",
+          "side": "right",
+          "from_line": 169,
+          "to_line": 169,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The type display has regressed from 'Foo' to 'default'. This reduces clarity as 'Foo' is the local name of the imported interface. This change likely results from the new handling of JSDoc `@import` tags (via `JSImportDeclaration`) where the default import symbol is not being correctly aliased or printed with its local name.",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag3.types",
+          "side": "right",
+          "from_line": 18,
+          "to_line": 19,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "GetExternalModuleName 删掉 JSDocImportTag 分支后，传入该种节点会直接 panic\n本次把 GetExternalModuleName 里 `case KindJSDocImportTag` 改成了 `case KindImportDeclaration, KindJSImportDeclaration`，函数末尾仍是 `panic(\"Unhandled case in getExternalModuleName\")`（utilities.go:1699）。但 JSDocImportTag 节点并没有从 AST 里消失：parser/jsdoc.go:868 仍然用 `NewJSDocImportTag` 创建它，reparser.go:118-126 只是额外派生一个 JSImportDeclaration 放进语句列表，原 tag 仍留在 JSDoc 容器里。而 `GetNodeAtPosition` 在 includeJSDoc 为 true 时会先下钻到当前节点的 JSDoc（utilities.go:2480 `for _, jsdoc := range current.JSDoc(file)`），也就是说 JSDoc 内的节点会交给调用方处理。一旦有一个 JSDocImportTag 被传到 GetExternalModuleName，原来返回模块名字面量，现在变成不可恢复的 panic。",
+          "path": "internal/ast/utilities.go",
+          "from_line": 1680,
+          "to_line": 1680,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses `IsDefaultImport` accessor safety for `JSImportDeclaration`, generated discusses `GetExternalModuleName` panic on `JSDocImportTag`.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "Node.ModuleSpecifier 删掉 JSDocImportTag 分支后，该方法对 JSDocImportTag 会 panic\n`Node.ModuleSpecifier()`（ast.go:752-760）原来对 KindJSDocImportTag 返回 `AsJSDocImportTag().ModuleSpecifier`，本次改成只处理 KindImportDeclaration/KindJSImportDeclaration，其它 kind 走 ast.go:759 的 `panic(\"Unhandled case in Node.ModuleSpecifier: \" + ...)`。这与同文件 ast.go:1673 仍把 JSDocImportTag 列为合法输入的类型注释（AnyValidImportOrReExport）不一致，ANTLR 式的公共 AST 方法把一个已存在节点类型变成了崩溃点。目前唯一的仓库内调用点 ls/completions.go:2279 先用 `ast.IsImportDeclaration(parent) || ast.IsExportDeclaration(parent)` 做了守卫，所以还没暴露，但只要新增调用点或守卫条件变化，就会在语言服务里 panic。",
+          "path": "internal/ast/ast.go",
+          "from_line": 754,
+          "to_line": 754,
+          "matched_gt_indices": [
+            0
+          ],
+          "judge_reason": "1. Match — both identify that removing KindJSDocImportTag from the switch causes ModuleSpecifier() to panic on JSDocImportTag nodes.  \n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "UpdateImportDeclaration/Clone 没有保留 JSImportDeclaration 的 kind，遍历后会被降级成普通 import\n新增的 `newImportOrJSImportDeclaration(kind, ...)` 让同一个 ImportDeclaration 数据结构可以有两种 kind，但 UpdateImportDeclaration（ast.go:4054-4059）在参数变化时调用的是 `f.NewImportDeclaration(...)`，ImportDeclaration.Clone（ast.go:4069-4071）同样写死 `f.NewImportDeclaration(...)`，两处都会把 KindJSImportDeclaration 变回 KindImportDeclaration。同文件里 ExportAssignment 的对应实现是正确的：UpdateExportAssignment 用 `f.newExportOrJSExportAssignment(node.Kind, ...)`（ast.go:4355），Clone 也用 `node.Kind`（ast.go:4369）。实际后果：变换阶段对节点调用 UpdateImportDeclaration（如 importelision.go:41、typeeraser.go:269）或 VisitEachChild/Clone 之后，JSDoc 派生的 import 会被当成真实 import，`ast.IsImportDeclaration`（ast.go:4081，只认 KindImportDeclaration）也会从 false 变成 true，原本靠 kind 区分的行为被静默改变。",
+          "path": "internal/ast/ast.go",
+          "from_line": 4050,
+          "to_line": 4050,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a missing switch case for JSDocImportTag causing panics, generated discusses kind preservation in UpdateImportDeclaration/Clone.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "新增 KindJSImportDeclaration 后 ast.IsImportDeclaration 没有同步，仍只认 KindImportDeclaration\n本次在「Reparsed JS nodes」分组里新增了 KindJSImportDeclaration，并把 checker、printer、transformers、utilities 里大量 `case KindImportDeclaration` 改成了两种 kind 同时匹配；但 ast.go:4081 的 `IsImportDeclaration` 仍然是 `node.Kind == KindImportDeclaration`，没有把新 kind 纳入。结果是同一类节点在不同入口得到相反判断：按 kind 列表匹配的地方认得它，用 IsImportDeclaration 判断的地方（utilities.go:1492、checker.go:14330、checker/emitresolver.go:148、ls/completions.go:2279）不认得。对于只有 JSDoc `@import` 的 JS 文件，这些路径会漏掉该导入声明。",
+          "path": "internal/ast/kind.go",
+          "from_line": 384,
+          "to_line": 384,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "@import 标签没有 import clause 时对 nil 调用 Clone 会 panic\nreparseTags 把 JSDocImportTag 转成 JSImportDeclaration 时，直接对 importTag.ImportClause 调用 Clone，没有判空。但 tryParseImportClause 在标签后面既没有绑定名、也没有 `*`/`{` 时明确返回 nil，所以 `/** @import \"./foo\" */` 这种写法会让 ImportClause 为 nil，Clone 内部解引用 nil 接收者直接 panic，解析（以及整个 LSP 请求）崩溃。",
+          "path": "internal/parser/reparser.go",
+          "from_line": 120,
+          "to_line": 120,
+          "matched_gt_indices": [
+            3
+          ],
+          "judge_reason": "1. Match — both identify the nil `ImportClause` panic risk for side-effect imports and suggest a nil check.\n2. No match — ref discusses mutation/immutability of `IsTypeOnly`, generated discusses nil dereference panic.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "合成的 JSImportDeclaration 与 JSDoc tag 共用 ModuleSpecifier 节点，Parent 会被改回 JSDocImportTag\n这里只 clone 了 ImportClause，ModuleSpecifier 与 Attributes 直接复用 JSDocImportTag 上的原节点，同一个节点同时出现在注释树和语句列表里。解析期 collectModuleReferences 会把它的 Parent 设成新的 JSImportDeclaration，但绑定期 setJSDocParents 会对 JSDoc 子树重新 SetParentInChildren，把 Parent 改回 JSDocImportTag。绑定之后凡是通过 Parent 链定位“这条 import 声明”的代码都会拿到 JSDocImportTag，而 getModuleSpecifierFromNode 遇到未列出的 kind 是直接 panic 的。",
+          "path": "internal/parser/reparser.go",
+          "from_line": 123,
+          "to_line": 123,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a potential nil panic on `ImportClause`, generated discusses node reuse and parent chain corruption.\n2. No match — ref discusses immutability of `IsTypeOnly` mutation, generated discusses shared node parent reassignment.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "删除 JSDocImportTag 分支后 @import 里的模块路径补全会失效\ntryGetImportFromModuleSpecifier 的唯一调用点是补全里判断 `/` 触发字符是否位于模块说明符内。这里删掉 ast.KindJSDocImportTag 之后，`/** @import { a } from \"./|\" */` 这类位置能否识别为 import 说明符，完全取决于 ModuleSpecifier.Parent 是谁；而 reparser 只是额外插入一条 import 声明，原 JSDocImportTag 仍在注释树里，绑定期 parent 会被改回 JSDocImportTag，于是该函数返回 nil。",
+          "path": "internal/ls/utilities.go",
+          "from_line": 23,
+          "to_line": 23,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    }
+  ]
+}

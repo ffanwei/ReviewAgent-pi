@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const armRoot = "D:/Project/bench/reviewAgent-bench/work/arms/tier-precision-phase6-refute-small12";
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const benchRoot = process.env.REVIEW_BENCH_ROOT ?? path.resolve(scriptDir, "../../../bench/reviewAgent-bench");
+const armRoot = path.join(benchRoot, "work/arms/tier-precision-phase6-refute-small12");
 const runsRoot = path.join(armRoot, "runs");
 
 function readAudit(tid) {

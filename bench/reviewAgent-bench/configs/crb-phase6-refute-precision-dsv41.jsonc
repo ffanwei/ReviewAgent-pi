@@ -1,0 +1,418 @@
+{
+  // PiAgent 运行配置（ADR-0025）。JSONC：允许注释与尾逗号。
+  // 秘密（reviewer.apiKey / mcp 的 headers）只写在这里；环境变量不再被读取。
+  // 配置版本：当前只支持 1，不匹配即 fail fast。
+  // 分区导航：reviewer / model（模型接入）→ tasksDir（落盘根）
+  // → codeintel（代码智能）→ mcp（外发上报，缺省整块注释）
+  // → limits（资源与行为护栏）。
+  "version": 1,
+
+  "reviewer": {
+    // 模型网关密钥（必需）。审计与日志只报 set / missing，绝不回显值。
+    "apiKey": "",
+    // 网关基址：官方直连用 https://api.deepseek.com；OpenAI 兼容网关需自带 /v1（不带 /chat/completions）。
+    "baseUrl": "https://st8tp3ajl0df3n8b8l8qu.apigateway-cn-beijing.volceapi.com/v1",
+    // 单次请求输出上限：null = 自动——官方直连不发 max_tokens；网关发 32768。
+    "maxOutputTokens": null,
+    // 模型真实上下文窗口（token）：null = 使用内核模型目录画像。
+    // 目录外 id 借用 deepseek-v4-flash 的 1,000,000，可能与网关实际不符；
+    // 设置后发送前会把输出预算收进窗口余量，并在溢出 400 时降预算重试（ADR-0102）。
+    "contextWindow": null,
+    // 模型 id 前缀剥离：true = 发往网关的模型 id 剥掉最后一个 / 前的所有
+    // （pan/deeseek → deeseek，覆盖 model.default / model.presentation）。
+    // 缺省 true = 只发最后一段；网关需要保留完整 id（如 OpenRouter 的
+    // vendor/model）时显式设为 false。
+    "stripModelPrefix": false
+  },
+
+  "model": {
+    // 检视模型唯一来源（ADR-0093 阶段 1）：必须显式给出；--model 已废弃并忽略。
+    "default": "tencent/deepseek-v4.1-flash",
+    // 收尾总结模型（ADR-0090 后报文 / tips 零模型调用）：null = 跟随本次检视模型。
+    "presentation": null
+  },
+
+  // 运行记录根（ADR-0137）：一次 run 的全部产物落 <tasksDir>/<taskId>/（runs/ + audit/ + .cache/）。
+  // null = 自动：POSIX 上 /opt 存在且可写时用 /opt/review-pi/tasks（首次运行自动创建），
+  // 否则用 ~/.PiAgent/tasks（Windows 恒走后者）。相对路径按进程 cwd 解析。
+  // 显式 --tasks-dir <dir> 优先于本键（测试 / CI / 沙箱）。
+  "tasksDir": null,
+
+  // 代码智能（符号 / 引用 / 调用链）启用哪些语言。检视本体读 diff，本来就不限语言；
+  // 这里只控制符号级工具的扫描范围，不影响普通检视。
+  // "auto" = 跟随当前版本已实现的解析器（推荐：升级后自动获得新语言，不用改配置）。
+  // 数组 = 只启用列出的语言；未实现的条目装载期告警并跳过，不静默。
+  // 已实现：java / typescript（含 ts / tsx / js / jsx）/ python / go / cpp（.c / .h / .cc / .cpp / .cxx / .hpp / .hh / .hxx）。
+  "codeintel": {
+    "languages": "auto",
+    // 扫描排除（ADR-0041）：依赖与生成物不是手写源码。空数组 = 不排除。
+    "excludeGlobs": [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/out/**",
+      "**/target/**",
+      "**/vendor/**",
+      "**/__pycache__/**",
+      "**/.venv/**",
+      "**/venv/**",
+      "**/generated/**",
+      "**/.git/**",
+      "**/*.min.js",
+      "**/*.d.ts"
+    ]
+  },
+
+  // MCP 上报（ADR-0037）：把进度 / 状态 / 结果外发给已有的 MCP 服务（HTTP + JSON-RPC）。
+  // 整块注释掉 = 不上报（零建连、零请求、退出码与产物字节都不变）；要用就取消注释。
+  // "mcp": {
+  //   // 服务端连接：一个键名对应一个 MCP 服务，report.server 按名字引用。
+  //   "servers": {
+  //     "ops": {
+  //       // 传输形态："http" = Streamable HTTP（单端点 POST，推荐）；
+  //       // "http-sse" = 老式 HTTP+SSE（GET 长连接收 endpoint 事件，url 填 SSE 端点）。
+  //       "transport": "http",
+  //       // 握手策略："auto"（缺省）= 先试 initialize，服务端不认就降级为无状态
+  //       // 直调（每次 tools/call 独立 POST，与 Postman 单发同形）；"required" =
+  //       // 握手失败即上报不可用；"off" = 从不握手。
+  //       "handshake": "auto",
+  //       // 服务端点：http 填消息端点；http-sse 填 SSE 端点（如 …/sse）。
+  //       "url": "https://mcp.example.com/mcp",
+  //       // 额外请求头（秘密）：与 reviewer.apiKey 同等待遇，只报 set / missing。
+  //       "headers": { "Authorization": "Bearer <token>" },
+  //       // 单次请求超时（毫秒）。
+  //       "timeoutMs": 60000
+  //     }
+  //   },
+  //   "report": {
+  //     // 使用哪个服务端（上面 servers 里的键名）。
+  //     "server": "ops",
+  //     // 事件通道（可选）：给了 tool 才批量发进度事件；不给 = 只调四个业务 tool
+  //     // （startTask / endTask / saveReviewSummary / mrReviewResult，ADR-0045）。
+  //     "tool": "report_events",
+  //     // 业务 tool 开关（ADR-0045）：false = 一个业务 tool 都不调；缺省 true。
+  //     "task": true,
+  //     // 临时兼容开关（ADR-0151，缺省 true）：生产 MCP server 目前只认 skillName。
+  //     // true = 只发 skillName：规则 Skill 名回填到 skillName，不发 ruleSkillName；
+  //     // false = 恢复 skillName + ruleSkillName 双字段。
+  //     // 生产 server 支持 ruleSkillName 后，删除本键与 reporter 的 legacy 转换，
+  //     // 固定回双字段；本条仅用于过渡期，不应长期保留。
+  //     "legacySkillNameOnly": true,
+  //     // 事件类型收窄（仅事件通道生效）；缺省四类：run.start / run.end / phase / request.end。
+  //     "include": ["run.start", "run.end", "phase", "request.end"],
+  //     // 批量：积满 maxEvents 条或距首条超过 maxDelayMs 即发（毫秒）。
+  //     "batch": { "maxEvents": 50, "maxDelayMs": 2000 },
+  //     // 背压队列上限：进程内最多积压多少条事件，溢出丢最旧并计入 dropped。
+  //     "queue": { "maxEvents": 1000 },
+  //     // 收尾冲刷超时（毫秒）：退出前尽力排空未发事件的上限。
+  //     "flushTimeoutMs": 5000,
+  //     // findings 出站档位：none / summary；finding 正文永不出进程。
+  //     "findings": "summary"
+  //   }
+  // },
+
+  // 资源与行为护栏：轮次、超时、重试、并发、过滤阈值、MR 边界、分片、解压与截断。
+  // 全部可调；取值超出允许范围会在装载期 fail fast。
+  "limits": {
+    // 检视轮次（ADR-0046）：一轮 = 六阶段完整一遍（约 6 次模型请求）。
+    // 最后一轮强制 complete：模型说「还要再审」也不再开新轮，本轮产出即最终结果；
+    // 轮次上限是成本线，不是失败（不产生截断）。范围 1–20。
+    // stageCompression：off（默认）= 六阶段各发一次请求；compact = 合并 Phase 1+2、Phase 1 不调工具、
+    // Phase 3 无额外上下文需求时跳过 Phase 4（审计仍保留六阶段记录）。
+    "loop": {
+      "maxRounds": 3,                    // 轮次上限（1–20）。
+      "phase5Sweep": false,              // Phase 5 补扫请求（F-06 实验开关，缺省关；开启会改变请求字节，需重录 replay）。
+      "stageCompression": "off"          // off = 六阶段各发一次；compact = 按上面规则合并 / 跳过阶段。
+    },
+    // 各阶段超时（毫秒）。
+    "timeouts": {
+      "skillPassMs": 1200000,            // 单个规则 Skill 会话的总超时。
+      "skillBashMs": 120000,             // 规则 Skill 里 bash 工具单次执行超时。
+      "ruleSkillExtractMs": 30000,       // 规则包 zip 解压超时。
+      "ripgrepMs": 30000,                // ripgrep 单次调用超时。
+      "probeHealthMs": 15000,            // smoke 网关健康探针超时。
+      "probeModelMs": 120000,            // smoke 模型 / 流式 / thinking 探针单次请求超时。
+      "reviewTurnMs": 180000,            // 主检视回合 / 规则 Skill 会话单次请求的建立超时（流开始前的等待）。
+      "reviewTurnIdleMs": 180000,        // 流级空闲超时：响应头到达后连续无新字节即 abort 并重放；0 = 关闭。
+      "oneShotMs": 300000,               // 片级报文 / 收尾总结单次请求超时。
+      "mrHardMs": 7200000,               // MR 整体硬截止（2 小时）。
+      "mrWrapUpMs": 600000               // 收尾预留（10 分钟）。
+    },
+    // LLM 调用重试（ADR-0051）：次数一律是「总尝试次数（含首次）」。
+    // 主检视回合 / 规则 Skill 会话走 pi-ai 的流请求重试；总结 / smoke 走本仓统一重试。只有请求建立阶段可重试——流已开始后断开会显式报错，不做整回合重放。
+    // baseDelayMs / maxDelayMs 只作用于核外一次性调用；maxRetryAfterMs 同时约束服务端
+    // Retry-After 与 pi-ai 的 maxRetryDelayMs。
+    "retry": {
+      "maxAttempts": 3,                  // 全局缺省：总尝试次数（1 = 不重试）。
+      "baseDelayMs": 500,                // 指数退避基准（毫秒）。
+      "maxDelayMs": 10000,               // 单次退避上限（毫秒）。
+      "maxRetryAfterMs": 30000,          // 服务端要求等待的上限（毫秒）；0 = 不设上限。
+      "reviewTurnAttempts": 3,           // 主检视回合 / 规则 Skill 会话总尝试次数。
+      "oneShotAttempts": 3,              // 片级报文 / 收尾总结总尝试次数。
+      "smokeAttempts": 1,                // smoke 探针总尝试次数（缺省 1 = 不重试）。
+      // 流中断重放（ADR-0077 / ADR-0101）：流已开始后断开或干净 EOF 截断时，
+      // 缓冲当前响应并在本层重发。
+      // 总尝试次数（含首次）：3 = 1 次首次 + 2 次重放；1 = 关闭重放。
+      "streamAttempts": 3,
+      // 重放总墙钟预算（毫秒，从首次尝试发出起算、含退避）；0 = 不设上限。
+      // 到点即停止「再发起一次」；已发出的尝试不会被打断。
+      "streamReplayBudgetMs": 600000
+    },
+    // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
+    // （reviews_eval.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
+    // 0–1，缺省 0.5（只保留 Medium / High 置信度）；0 = 不过滤。
+    "confidence": { "min": 0.5 },
+    // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
+    // （reviews_eval.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
+    // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
+    "severity": { "min": "P3" },
+    // 测试文件是否跳过检视（缺省 false = 不跳过，ADR-0092）：
+    // false = 测试文件与生产代码同等检视；
+    // true  = 检视输入阶段按文件块整块剔除测试文件（不进 diff、不产 findings、
+    //         不进中文 tips / MCP 上报）；这种剔除发生在检视之前，与 severity /
+    //         confidence 的输出侧过滤不同。
+    "testFiles": { "skip": true },
+    // 按 glob 跳过检视（ADR-0069；缺省排除 lockfile / fixtures / snapshot，ADR-0092）：
+    // 命中的文件块在检视输入阶段整块剔除（不进 diff、不产 findings、不进中文 tips /
+    // MCP 意见）；它们仍是变更过的文件，收尾按 ADR-0068 补一条空 reviewTips 的
+    // mrReviewResult。匹配对象是仓库相对 POSIX 路径，大小写不敏感；不含 "/" 的 glob
+    // 只比文件名（*.md 与 **/*.md 等价），* / ? 不跨目录，** 跨目录。
+    // 空数组 = 不排除任何文件。例：["**/*.md", "docs/**"] 跳过全部 Markdown 与 docs 目录
+    // （Markdown 不再默认排除，需要时显式配置，ADR-0092）。
+    //
+    // includeRegex / excludeRegex（ADR-0078）：按**正则**限定检视范围，缺省 []。
+    // includeRegex 非空 = 白名单：命中者越过 testFiles / lockfile / generated /
+    // excludeGlobs 等启发式（binary 恒剔）；excludeRegex 再从候选中剔除（优先于
+    // include）。正则大小写敏感，匹配前把 git 的引号 + 八进制路径归一化。
+    // 同类多条 = OR；CLI --include / --exclude 出现时整体替换对应维度，
+    // 传空值 = 本次清空该维度。例：includeRegex ["^src/.*\\.ts$"]。
+    "mrFilter": {
+      "excludeGlobs": ["**/*.lock", "**/fixtures/**", "**/*.snap"],
+      "includeRegex": [],
+      "excludeRegex": []
+    },
+    // 全仓扫描（repo-review / repo-spike）缺省值：CLI 显式旗标优先于这里。
+    // 5 文件/组来自全仓实跑结论：单组超过 5 个文件后注意力下降。
+    // maxGroupChars=80000 约 2,270 行；maxFileChars=120000 约 3,400 行（按 35.2 B/行）。
+    // 单文件估算超过 maxGroupChars 但不超过 maxFileChars 时单独成组（大文件例外），
+    // 不再整文件跳过；超过 maxFileChars 才在枚举阶段跳过。
+    // 工具预算统一由 limits.toolBudget.repo 决定（base 8 / perFile 8 / min 16 / max 40）；
+    // 5 文件组默认 40 次，1 文件组 16 次。
+    // includeRegex / excludeRegex 匹配仓库相对 POSIX 路径；exclude 优先。
+    // 缺省 excludeRegex 跳过仓库根级隐藏路径（.github/**、.vscode/**、.eslintrc.json 等）；
+    // 只匹配以 "." 开头的相对路径，嵌套的 src/.foo 仍会检视。[] = 不按隐藏路径过滤。
+    "repoScan": {
+      "groupBy": "directory",            // 分组维度：directory（按目录）/ files / language / none。
+      "maxFilesPerGroup": 5,             // 每组最多文件数。
+      "maxGroupChars": 80000,            // 每组字符预算（diff / 源码合计）。
+      "maxGroups": 500,                  // 组数上限；超出直接报错，需收窄 --path 或显式调高。
+      "maxFiles": 2000,                  // 参与扫描的文件总数上限；枚举后截断，其余记为 max-files。
+      "maxFileChars": 120000,            // 单文件字符上限；超过则在枚举阶段跳过。
+      "maxRounds": 1,                    // 每组检视轮次上限。
+      "groupConcurrency": 5,             // 组并发数（1–16，缺省 5）。
+      "maxTotalTokens": 0,               // 整轮 token 上限（0 = 不限）；到达后不再启动新组。
+      // groupAttempts：单组最多尝试次数（仅临时错误重试）；groupTimeBudgetMs：
+      // 单组墙钟预算（毫秒，0 = 不限），超预算后不再做组级重试；groupMaxMs：
+      // 单组硬时限（毫秒，0 = 不限），到点直接记 failed，其他组继续。
+      "groupAttempts": 1,
+      "groupTimeBudgetMs": 1800000,
+      "groupMaxMs": 3600000,
+      // A2 慢模型分阶段超时（仅 repo-review；PR 不读本块）：
+      // P1–P3 用 reviewTurnMs/reviewTurnIdleMs；P4–P6 用 slowPhase*。
+      // slowFromPhase 是 1-based 阶段号，P4 = 4。
+      // 660000 = 600s 首 token + 10% 余量。
+      "timeouts": {
+        "reviewTurnMs": 90000,
+        "reviewTurnIdleMs": 180000,
+        "slowPhaseTurnMs": 660000,
+        "slowPhaseIdleMs": 660000,
+        "slowFromPhase": 4,
+        "oneShotMs": 660000
+      },
+      "retry": {
+        "streamReplayBudgetMs": 1800000,
+        "reviewTurnAttempts": 2,
+        "streamAttempts": 2
+      },
+      // P4 单组检索最多读取字符（0 = 不限）；慢模型实验可降到 60000。
+      "retrievalMaxReadChars": 120000,
+      "includeTests": false,             // 是否纳入测试文件（缺省 false = 跳过）。
+      // git 仓库默认只检视已跟踪文件；false = 同时纳入未被 .gitignore 排除的
+      // untracked 文件（旧行为）。非 git 仓库此开关不生效。
+      "trackedOnly": true,
+      // 历史意见失效检查（R-21，repo 模式专用）：<repo>/.aireview/history_review_tips.json
+      // 里哪些状态参与失效/重复判定。可选值 PENDING（待处理，缺省只查它）/
+      // ACCEPTED（人工已采纳——误失效代价最高，需要显式加入才检查）/
+      // REJECTED（人工已驳回——平台侧可能已不展示，加入前先确认清理它有收益）。
+      // INVALIDATED（已失效过）恒不参与，写进列表会报错。空数组 = 不检查。
+      // semanticVerdict：LLM 语义裁决开关——确定性规则无法判定的中间地带
+      // （锚点变更 / 配对疑问）发一次性结构化裁决；false = 保守保留只留痕。
+      "historyTips": {
+        "statuses": ["PENDING"],         // 参与失效 / 重复判定的历史意见状态；空数组 = 不检查。
+        "semanticVerdict": { "enabled": true }  // 中间地带是否发一次性 LLM 语义裁决；false = 保守保留。
+      },
+      "includeRegex": [],
+      "excludeRegex": ["^\\."]
+    },
+    // 检视优先级（ADR-0153）：生成侧三档，只改提示词；呈现侧的
+    // confidence / severity / genericReview 过滤独立生效，不受档位影响。
+    // precision = 现行；balanced = 存疑设计后果也报；recall = 放宽类型/来源范围。
+    // MR 缺省 precision；Repo 缺省 balanced（repo 侧零实测的产品赌注，退路 precision）。
+    // MR recall 推荐 1-5 文件；中大型实测 B 净负，不是 precision 的单调加强档。
+    "reviewPriority": { "mr": "precision", "repo": "balanced" },
+    "priorityExperiment": "phase6-refute-ranked",
+    "findingSelection": { "enabled": true, "mode": "shadow", "minSalience": 0.30, "dropReasonCodes": ["duplicate_root_cause"] },
+    // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
+    // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
+    // 缺省开启；开启后 MR 的 Phase 5 请求字节会变化，回放 trace 需按需钉住旧值。
+    "languageRules": { "mr": true, "repo": true },
+    // 非 diff 区域过滤（缺省开启）：检视意见必须落在本遍 diff 的变更 hunk 内，
+    // 或距 hunk 边界不超过 contextLines 行；文件不在本遍 diff 的意见直接丢弃。
+    // 过滤发生在候选拦截链（OUT_OF_SCOPE），findings / tips / MCP / 审计同时生效；
+    // 关闭 = 同文件远处、甚至未改动文件里的意见也保留。
+    // contextLines 取值 0–2000；0 = 只保留 hunk 内。
+    "findingScope": { "enabled": true, "contextLines": 10 },
+    // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
+    // 候选豁免。suppress.rules 是「severity × category」规则列表：命中任一规则
+    // 即抑制；单条规则 severities 为空 = 该规则不生效，categories 为空 = 不限类别。
+    // 缺省：可测试性全等级抑制；可读性只抑制 P3。reviews_all / stdout 仍保留全量。
+    "genericReview": {
+      "suppress": {
+        "rules": [
+          {
+            "severities": ["P0", "P1", "P2", "P3"],
+            "categories": ["可测试性"]
+          },
+          {
+            "severities": ["P3"],
+            "categories": ["可读性"]
+          }
+        ]
+      }
+    },
+    // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。
+    // minMatchChars 是长代码片段的窗口匹配长度；整段逐字命中不受此限。
+    "evidence": { "mode": "warn", "minMatchChars": 30 },
+    // MR 边界护栏：超界只告警（domainWarning）不拒检；null = 该维不设界。
+    // maxDiffChars 是输入体积门：过滤后超限直接报错（不发模型请求），null = 关闭门禁。
+    "boundary": {
+      "maxFiles": null,                    // 变更文件数上限。
+      "maxDiffLines": null,              // 变更行数上限。
+      "maxDiffChars": 1000000            // 过滤后 diff 字符数上限（超限直接报错；约 1.6 万–2.9 万变更行）。
+    },
+    // 大 MR 整次跳过门：过滤后 files > maxFiles 或 changedLines > maxChangedLines
+    // 任一超限即整次跳过（exit 0、逐文件空 tips、mrReviewSkip）。null = 关闭该维度。
+    // files 含整文件删除；changedLines = added + removed，不含 context / 文件头 / hunk 头。
+    "mrSkip": { "maxFiles": null, "maxChangedLines": null },
+    // 大 MR 分片（ADR-0039）：过滤后的 diff 超过一片预算时，按 diff --git 文件块切开
+    // 分别检视（绝不切 hunk），最后把各片 findings 合并去重。
+    // 单个文件本身超过 maxShardChars 时，只保留文件头 + 前缀若干个完整 hunk（尾部
+    // 整 hunk 丢弃并留痕，ADR-0070），不再报错。
+    // 注意：maxShardChars 应小于 maxDiffChars，否则体积门先报错、分片永不触发。
+    // maxFilesPerShard 与每文件工具保底模型对齐：5 文件 full 分片总预算 64；
+    // lite 档 10 文件、总预算 80（floor 2 / cap 6，ADR-0146）。
+    // 片数 > maxShardsWarn 只告警；> maxShards 在发请求前整次跳过。
+    "split": {
+      "enabled": true,                   // 是否启用自动分片；false = 超预算仍单遍跑（旧行为，窗口风险自负）。
+      "maxShardChars": 120000,           // 单片字符目标（约 1900–3500 变更行；峰值上下文约 8 万 tokens）。
+      "maxFilesPerShard": 5,             // 每片最多去重文件数。
+      "maxFilesPerShardLite": 10,        // lite 阶段档每片最多去重文件数；0 = 跟随 maxFilesPerShard。
+      "maxShards": 40,                   // 片数硬上限；超过整次跳过。
+      "maxShardsWarn": 40,               // 片数告警线；超过只告警，仍继续检视。
+      "contextSummaryChars": 8000,       // 每片附带的「其他文件变更摘要」字符上限（不是证据源）。
+      "concurrency": 4,                  // 同一次 review 内并行片数（1–8，缺省 4）。
+      "shardEstimateMs": 1500000         // 单波分片耗时预估（毫秒）；用于推算停止派发时间。
+    },
+    // lite 模式：跳过 Phase 1–4，只跑 Phase 5/6，固定 1 轮。
+    // auto = dispatchFiles > minFiles 或 changedLines > minChangedLines 时触发；
+    // on = 所有 MR 走 lite；off = 从不。minChangedLines = 0 表示不按行数触发。
+    "lite": {
+      "mode": "auto",
+      "minFiles": 20,
+      "minChangedLines": 0
+    },
+    // 探索计划：full 用 Phase 3 结构化 neededContext；lite 从 diff 生成确定性计划。
+    // maxPlanItems 是每片计划条目上限。
+    "exploration": {
+      "planMode": "phase3",
+      "maxPlanItems": 6,
+      "litePlanMode": "deterministic"
+    },
+    // 每文件工具预算：total = clamp(base + perFile × files, minCalls, maxCalls)；
+    // floor = min(perFileFloor, floor(total × 0.25 / files))；Phase 6 预留 phase6ReserveRatio。
+    // mode 作用于 lite 分片，modeFull 作用于 full 分片 / 单遍，modeRepo 作用于 repo 组。
+    // 上线顺序 off → shadow → enforce；full 缺省 shadow 先观察。
+    // disabledTools 只接受已实现的 review 工具名。
+    "toolBudget": {
+      "perFileFloor": 2,
+      "perFileCap": 6,
+      "perFileCapFull": 10,
+      "phase6ReserveRatio": 0.2,
+      "externalFileCap": 2,
+      "maxHopDepth": 1,
+      "mode": "enforce",
+      "modeFull": "shadow",
+      "modeRepo": "enforce",
+      "attemptMultiplier": 2,
+      "lite": { "base": 10, "perFile": 8, "minCalls": 20, "maxCalls": 80 },
+      "repo": { "base": 8, "perFile": 8, "minCalls": 16, "maxCalls": 40 },
+      "fullShard": { "base": 24, "perFile": 8, "minCalls": 32, "maxCalls": 64 },
+      "singlePass": { "maxCalls": 100 },
+      "disabledTools": ["review.search_rule", "review.search_history"]
+    },
+    // 规则包 zip 解压前的审计上限（大小单位：MiB）。
+    "archive": {
+      "maxArchiveBytes": 200,            // 压缩包体积上限（MiB）。
+      "maxEntries": 2000,                // 压缩包条目数上限。
+      "maxTotalUncompressed": 400,       // 解压后总字节上限（MiB，防解压炸弹）。
+      "maxCompressionRatio": 100         // 压缩比上限（解压后 / 压缩后，100 = 100:1）。
+    },
+    // 文本截断上限：工具输出、检索回显、调用链跳数、进度明细；一般不用改。
+    "micro": {
+      "skillBashOutputChars": 256000,    // 规则 Skill 中 bash 工具的输出字符上限。
+      "queryEchoChars": 120,             // 检索工具回显 query 的字符上限。
+      "callChainHops": 2,                // get_call_chain 降级为名字级引用链时的跳数。
+      "toolNameChars": 60,               // 未知名工具回显的字符上限。
+      "argumentsSummaryChars": 80,       // 进度行里工具入参摘要的字符上限（脱敏）。
+      "progressDetailChars": 120         // 进度行里失败 / 结果摘要的字符上限（只取首行）。
+    },
+    // 检索预算（F-08b）：工具层护栏；缺省全 0 = 不限制（全量基准后回退，ADR-0116）。
+    // 超限不执行工具、返回有界提示；计数进审计 retrievalBudget。
+    "retrieval": {
+      "maxReadsPerFile": 0,              // 同一文件一次检视内最多 get_file 次数（0 = 不限）。
+      "maxConsecutiveEmptySearches": 0,  // 连续空 search_code 达到上限后停止搜索（0 = 不限）。
+      "maxReadCharsPerRun": 0,           // 一次检视 get_file 结果字符总量上限（0 = 不限）。
+      "diffOnly": false                  // true = 不向模型暴露任何工具，只看 prompt 里的 diff（消融用）。
+    },
+    // 思维链控制（ADR-0131）：按调用类别开关。categories 为 off 的类别，
+    // 命中 off 映射（模型 id 前缀：/ 分段、最长匹配）时把字段直接并入请求体；
+    // 供应商 400/422 拒绝时自动摘掉重发。主检视会话 / smoke 探针不走这里。
+    // coverage-repair 同时覆盖补漏生成与补漏候选验证。
+    "thinking": {
+      "categories": {
+        "coverage-repair": "off",
+        "candidate-repair": "off",
+        "reply-repair": "off",
+        "summary": "off",
+        "history-verdict": "off"
+      },
+      "off": {
+        "deepseek": { "thinking": { "type": "disabled" } },
+        "qwen": { "chat_template_kwargs": { "enable_thinking": false } },
+        "glm": { "thinking": { "type": "disabled" } }
+      }
+    },
+    // 覆盖缺口补漏（F-01b）：只对账本里 not-reached 的 hunk 发独立一次性请求。
+    // enabled = false（缺省）时行为与 F-01a 完全一致；开启后每个 pass 最多
+    // maxRequests 个请求，单请求最多 maxHunksPerRequest 个 hunk / maxChars 字符。
+    // 因上限未发出的缺口保持 not-reached(cause=budget)。
+    "coverage": {
+      "repair": {
+        "enabled": false,                // 是否启用补漏（缺省 false = 与 F-01a 行为完全一致）。
+        "maxRequests": 8,                // 每个 pass 最多发多少个补漏请求。
+        "maxChars": 24000,               // 单请求附带的 hunk 字符上限。
+        "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
+      }
+    }
+  }
+}

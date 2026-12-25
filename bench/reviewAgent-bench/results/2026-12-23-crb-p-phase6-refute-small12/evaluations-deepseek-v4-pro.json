@@ -1,0 +1,726 @@
+{
+  "https://github.com/calcom/cal.com/pull/10967": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "A null reference occurs in GoogleCalendarService.createEvent() and updateEvent() when mainHostDestinationCalendar is destructured from evt.destinationCalendar but evt.destinationCalendar is null or an empty array, causing mainHostDestinationCalendar to be undefined.",
+          "severity": "High",
+          "category": "bug",
+          "matched_candidate": "CalendarEvent.destinationCalendar type now allows null/empty array but downstream code destructures the first element and accesses `.integration` without existence check, crashing when no target calendar is configured.",
+          "confidence": 0.95,
+          "reasoning": "Both comments describe the same underlying null/undefined crash caused by destructuring the first element of destinationCalendar and accessing `.integration` when the destination calendar is null or empty. The candidate does not name the specific service methods, but it points to the same downstream destructuring and missing existence check."
+        },
+        {
+          "golden_comment": "Logic error: when externalCalendarId is provided, you're searching for a calendar where externalId === externalCalendarId, but this will always fail since you're looking for a calendar that matches itself. Should likely find by credentialId or use different logic.",
+          "severity": "High",
+          "category": "bug",
+          "matched_candidate": "Google deleteEvent fallback also always matches nothing and falls back to 'primary'; deleting events on non-primary calendars returns 404 treated as success, leaving cancelled events.",
+          "confidence": 0.85,
+          "reasoning": "Both comments point to the same root cause: the lookup for the external calendar always fails, causing fallback to 'primary'. The golden comment explains the flawed externalId === externalCalendarId comparison, while the candidate describes the resulting deleteEvent fallback to primary and its downstream effect, which is the same underlying logic error."
+        },
+        {
+          "golden_comment": "Logic inversion in organization creation: The slug property is now conditionally set when IS_TEAM_BILLING_ENABLED is true, instead of when it's false as originally intended. This change, combined with requestedSlug still being set when IS_TEAM_BILLING_ENABLED is true, results in both properties being set when billing is enabled, and neither when disabled",
+          "severity": "Medium",
+          "category": "bug",
+          "matched_candidate": "Organization creation slug write condition is inverted; when IS_TEAM_BILLING_ENABLED is false, slug is not written and new organization lacks slug.",
+          "confidence": 0.95,
+          "reasoning": "Both identify the same underlying bug: the slug property write condition is inverted. The candidate focuses on the consequence when IS_TEAM_BILLING_ENABLED is false (slug not written), which is part of the golden comment. It doesn't mention requestedSlug, but the core issue matches."
+        },
+        {
+          "golden_comment": "The Calendar interface now requires createEvent(event, credentialId), but some implementations (e.g., Lark/Office365) still declare createEvent(event) only\u2014this breaks the interface contract (also applies to other locations in the PR).",
+          "severity": "Low",
+          "category": "api",
+          "matched_candidate": "Calendar.createEvent now requires credentialId, but Office365, Lark, and BaseCalendarService implementations still declare only one parameter and ignore credentialId; with multiple team destination calendars they use destinationCalendar[0] and can request wrong calendar, causing 404.",
+          "confidence": 0.95,
+          "reasoning": "Both comments identify that Calendar.createEvent now requires credentialId and that Office365 and Lark implementations still declare only one parameter, breaking the interface contract. The candidate adds a consequence about wrong destination calendars, but the core issue is the same."
+        },
+        {
+          "golden_comment": "The `credential` may be undefined when passed to `updateEvent` if `reference.credentialId` is set but the credential is not found. This can lead to a runtime error when `updateEvent` is called with an undefined credential, which should be handled to prevent crashes.",
+          "severity": "High",
+          "category": "bug",
+          "matched_candidate": "selectedCalendar can be undefined after credentialId-based lookup; insert uses || 'primary' but the subsequent events.patch passes selectedCalendar undefined, causing patch failure and missing Meet link.",
+          "confidence": 0.9,
+          "reasoning": "Both comments identify the same root issue: when reference.credentialId is set but the credential lookup fails, an undefined value is used later. The golden mentions undefined credential passed to updateEvent; the candidate mentions undefined selectedCalendar passed to events.patch. They describe the same missing fallback/null-check on the update path, with the insert path already using a 'primary' fallback."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "Video conference results no longer write credentialId, so handleCancelBooking's deleteMeeting and updateMeeting are skipped, leaving Zoom/Daily meetings not deleted."
+        },
+        {
+          "candidate": "updateLocation referencesToCreate uses result.externalId from CalendarManager.updateEvent response which lacks externalId, so externalCalendarId is always undefined."
+        },
+        {
+          "candidate": "updateLocation referencesToCreate credentialId relies on result.credentialId and removes fallback to evt.destinationCalendar.credentialId, but updateEvent response doesn't include credentialId, so credentialId becomes undefined."
+        },
+        {
+          "candidate": "Lark service still always uses destinationCalendar[0].externalId as calendarId, ignoring the current credential; with multiple destination calendars it can send Google calendar id to Lark API and fail."
+        },
+        {
+          "candidate": "Office365 service still always uses destinationCalendar[0].externalId to build calendar URL; with multiple destination calendars it can request wrong calendar and return 404."
+        },
+        {
+          "candidate": "dynamicUserList validation throws a plain Error, but catch only maps HttpError/Prisma errors to 400; other errors become 500 'Unable to load users' with no logging, losing original reason."
+        },
+        {
+          "candidate": "When organizer and event type have no default calendar, evt.destinationCalendar is set to null, making `?.push(...teamDestinationCalendars)` a no-op and dropping collected team member calendars."
+        },
+        {
+          "candidate": "Changing references.find to filter makes the recurring allRemainingBookings branch execute once per calendar reference, causing duplicate deleteEvent calls."
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "The optional chaining on mainHostDestinationCalendar?.integration is redundant since you already check mainHostDestinationCalendar in the ternary condition.",
+          "severity": "Low",
+          "category": "style"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 19,
+      "total_golden": 6,
+      "tp": 5,
+      "fp": 8,
+      "fn": 1,
+      "errors_count": 0,
+      "precision": 0.2631578947368421,
+      "recall": 0.8333333333333334,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/calcom/cal.com/pull/10967"
+    }
+  },
+  "https://github.com/calcom/cal.com/pull/14740": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "The addGuests.handler.ts blacklist check uses blacklistedGuestEmails.includes(guest) after lowercasing the blacklist but not the input guest emails, allowing attackers to bypass BLACKLISTED_GUEST_EMAILS restrictions by submitting emails with uppercase characters.",
+          "severity": "High",
+          "category": "security",
+          "matched_candidate": "\u9ed1\u540d\u5355\u4e0e\u91cd\u590d\u53c2\u4e0e\u8005\u6bd4\u5bf9\u672a\u7edf\u4e00\u5927\u5c0f\u5199\uff1aguest \u4f7f\u7528\u8bf7\u6c42\u539f\u59cb\u5927\u5c0f\u5199\uff0c\u9ed1\u540d\u5355\u548c\u5df2\u6709 participant \u6bd4\u5bf9\u5927\u5c0f\u5199\u654f\u611f\uff0c\u53ef\u7ed5\u8fc7\u9ed1\u540d\u5355\u548c\u91cd\u590d\u6821\u9a8c",
+          "confidence": 0.95,
+          "reasoning": "The candidate identifies that guest emails are not lowercased, while blacklist and existing participant comparisons are case-sensitive, enabling blacklist bypass via uppercase emails. This matches the golden comment's underlying issue about case inconsistency in the blacklist check, even though the candidate also mentions duplicate participant validation."
+        },
+        {
+          "golden_comment": "The logic for checking team admin/owner permissions is incorrect. This condition uses AND (&&) which requires both isTeamAdmin AND isTeamOwner to be true, but it should use OR (||) since a user needs to be either an admin OR an owner to have permission.",
+          "severity": "Critical",
+          "category": "bug",
+          "matched_candidate": "isTeamAdminOrOwner \u8bef\u7528 &&\uff1a\u7ba1\u7406\u5458\u548c\u6240\u6709\u8005\u5224\u5b9a\u9700\u8981\u540c\u65f6\u6ee1\u8db3\u4e24\u4e2a\u89d2\u8272\uff0c\u53d8\u91cf\u6052\u4e3a false\uff0c\u975e organizer/attendee \u7684\u56e2\u961f\u7ba1\u7406\u5458\u6216\u6240\u6709\u8005\u8c03\u7528\u88ab FORBIDDEN \u62d2\u7edd",
+          "confidence": 0.98,
+          "reasoning": "The candidate explicitly identifies the misuse of && in isTeamAdminOrOwner, stating it requires both roles simultaneously and is always false, which matches the golden comment's issue that AND should be OR to allow either admin or owner."
+        },
+        {
+          "golden_comment": "The sendAddGuestsEmails function in email-manager.ts passes the full calendarEvent.attendees array when determining which attendees receive AttendeeScheduledEmail vs AttendeeAddGuestsEmail, but checks if newGuests.includes(attendee.email) where newGuests is the input guests array.",
+          "severity": "Medium",
+          "category": "bug",
+          "matched_candidate": "\u672a\u8fc7\u6ee4\u7684\u539f\u59cb guests \u88ab\u7528\u4e8e\u5224\u5b9a\u65b0\u53c2\u4f1a\u4eba\uff1a\u5df2\u5b58\u5728\u7684\u90ae\u7bb1\u88ab uniqueGuests \u8fc7\u6ee4\u4f46\u4ecd\u7559\u5728 newGuests\uff0c\u5bfc\u81f4\u8001\u53c2\u4f1a\u4eba\u6536\u5230\u6574\u5c01 AttendeeScheduledEmail\uff0c\u540c\u4e00\u6279\u4eba\u6536\u5230\u4e24\u79cd\u53e3\u5f84\u90ae\u4ef6",
+          "confidence": 0.95,
+          "reasoning": "The candidate describes the same bug: using the raw `newGuests` input array to identify new attendees instead of the filtered unique guests, causing existing attendees to be misclassified and receive the wrong/duplicate email. This matches the golden comment's core issue about `newGuests.includes(attendee.email)` using the unfiltered input."
+        },
+        {
+          "golden_comment": "uniqueGuests filters out existing attendees and blacklisted emails but does not deduplicate duplicates within the input; createMany can insert duplicate attendee rows if the client submits repeated emails.",
+          "severity": "Medium",
+          "category": "bug",
+          "matched_candidate": "\u53bb\u91cd\u53ea\u5bf9\u6bd4\u5df2\u6709\u53c2\u4e0e\u8005\uff0c\u672a\u5bf9\u8bf7\u6c42\u5185\u91cd\u590d\u90ae\u7bb1\u53bb\u91cd\uff1a\u540c\u4e00\u6b21\u8bf7\u6c42\u4f20\u91cd\u590d\u5730\u5740\u4f1a\u5199\u5165\u591a\u6761 attendee\uff0c\u5bfc\u81f4\u91cd\u590d\u65e5\u5386\u53c2\u4e0e\u8005\u548c\u91cd\u590d\u90ae\u4ef6",
+          "confidence": 0.98,
+          "reasoning": "The candidate describes the same underlying issue: deduplication only checks existing attendees and not duplicate emails within the same request, leading to duplicate attendee rows and duplicate emails. This matches the golden comment's concern about createMany inserting duplicate rows for repeated emails."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "\u56e2\u961f\u901a\u77e5\u5206\u652f\u6c38\u8fdc\u4e0d\u6210\u7acb\uff1a\u4f20\u5165 CalendarEvent \u6ca1\u6709 team \u5b57\u6bb5\uff0ccalendarEvent.team \u6052\u4e3a undefined\uff0c\u56e2\u961f\u6210\u5458\u6536\u4e0d\u5230 OrganizerAddGuestsEmail\uff0c\u6b7b\u4ee3\u7801\u4e14\u56e2\u961f booking \u9759\u9ed8\u5931\u8d25"
+        },
+        {
+          "candidate": "\u9519\u8bef\u63d0\u793a\u515c\u5e95\u6587\u6848\u6c38\u8fdc\u4e0d\u89e6\u53d1\uff1a\u6a21\u677f\u5b57\u7b26\u4e32\u6052\u4e3a\u771f\u503c\u4f7f || t(\"unable_to_add_guests\") \u6210\u6b7b\u5206\u652f\uff0c\u4e14 t(err.message) \u5bf9\u672a\u77e5 key \u539f\u6837\u8fd4\u56de\uff0c\u7528\u6237\u770b\u5230\u672a\u7ffb\u8bd1 key \u548c\u9519\u8bef\u7801"
+        },
+        {
+          "candidate": "\u7ec4\u7ec7\u8005\u901a\u77e5\u4e3b\u9898\u76f4\u63a5\u53d6 attendees[0].name \u672a\u68c0\u67e5\u7a7a\u6570\u7ec4\uff1aattendees \u4e3a\u7a7a\u65f6\u629b TypeError\uff0c\u5bfc\u81f4\u6574\u6279\u65b0\u589e\u5609\u5bbe\u90ae\u4ef6\u53d1\u9001\u5931\u8d25\u4e14\u9519\u8bef\u88ab\u8c03\u7528\u65b9\u541e\u6389"
+        },
+        {
+          "candidate": "\u7ec4\u7ec7\u8005\u901a\u77e5\u4e3b\u9898\u672a\u5bf9\u7a7a\u540d\u5b57\u515c\u5e95\uff1a\u65b0\u5609\u5bbe name \u53ef\u80fd\u4e3a\u7a7a\u5b57\u7b26\u4e32\uff0c\u4e3b\u9898\u4f1a\u6e32\u67d3\u6210 with at date \u7f3a\u5c11\u540d\u5b57"
+        },
+        {
+          "candidate": "\u9884\u8ba2\u6ca1\u6709\u5173\u8054\u7528\u6237\u65f6\u7528 id: booking.userId || 0 \u67e5\u8be2\uff1afindFirstOrThrow \u629b\u51fa\u672a\u5305\u88c5\u7684 Prisma \u5f02\u5e38\uff0ctRPC \u8fd4\u56de 500\uff0c\u524d\u7aef\u65e0\u6cd5\u83b7\u77e5\u771f\u5b9e\u539f\u56e0"
+        },
+        {
+          "candidate": "\u53d1\u4fe1\u5931\u8d25\u53ea console.log \u56fa\u5b9a\u6587\u6848\u4e14\u4e22\u5f03 err\uff1a\u65e5\u5fd7\u65e0\u5806\u6808\u3001\u65e0 bookingId \u7b49\u4e0a\u4e0b\u6587\uff0c\u4e5f\u6ca1\u6709\u8d70\u9879\u76ee logger\uff0c\u65e0\u6cd5\u5b9a\u4f4d\u5931\u8d25\u539f\u56e0"
+        },
+        {
+          "candidate": "guests \u6570\u7ec4\u7f3a\u5c11\u6570\u91cf\u4e0a\u9650\uff1aschema \u4ec5\u6821\u9a8c\u90ae\u7bb1\u683c\u5f0f\u672a\u9650\u5236\u957f\u5ea6\uff0c\u5355\u6b21\u8bf7\u6c42\u53ef\u5199\u5165\u5927\u91cf\u53c2\u4e0e\u8005\u5e76\u89e6\u53d1\u5927\u91cf\u6570\u636e\u5e93\u5199\u5165\u548c\u5916\u90e8\u8c03\u7528"
+        },
+        {
+          "candidate": "label htmlFor=\"emails\" \u6307\u5411\u4e0d\u5b58\u5728\u7684\u5143\u7d20\uff1aEmailField \u7684 label \u662f\u7a7a\u7247\u6bb5\u4e14\u8f93\u5165\u6846\u6ca1\u6709 id=emails\uff0c\u6807\u7b7e\u4e0e\u8f93\u5165\u6846\u672a\u5173\u8054\uff0c\u5f71\u54cd\u65e0\u969c\u788d\u548c\u6d4b\u8bd5"
+        },
+        {
+          "candidate": "\u5217\u8868\u4f7f\u7528\u6570\u7ec4\u4e0b\u6807\u4f5c\u4e3a key\uff1a\u5220\u9664\u4e2d\u95f4\u90ae\u7bb1\u540e React \u4f1a\u9519\u8bef\u590d\u7528 DOM\uff0c\u5bfc\u81f4\u7126\u70b9\u3001\u8f93\u5165\u6cd5\u7ec4\u5408\u72b6\u6001\u548c\u6821\u9a8c\u63d0\u793a\u9519\u4f4d"
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "Starting with an array containing an empty string may cause validation issues. Consider starting with an empty array [] and handling the empty state in the MultiEmail component instead.",
+          "severity": "Low",
+          "category": "bug"
+        },
+        {
+          "golden_comment": "The `sendAddGuestsEmails` function does not check the `disableStandardEmails` flags in the `EventType` metadata, which may result in sending emails to hosts/attendees even when standard emails are disabled for the event type.",
+          "severity": "Medium",
+          "category": "bug"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 13,
+      "total_golden": 6,
+      "tp": 4,
+      "fp": 9,
+      "fn": 2,
+      "errors_count": 0,
+      "precision": 0.3076923076923077,
+      "recall": 0.6666666666666666,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/calcom/cal.com/pull/14740"
+    }
+  },
+  "https://github.com/calcom/cal.com/pull/14943": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "Using retryCount: reminder.retryCount + 1 reads a possibly stale value and can lose increments under concurrency; consider an atomic increment via Prisma (increment: 1) to avoid race conditions (also applies to the similar update in the catch block).",
+          "severity": "High",
+          "category": "concurrency",
+          "matched_candidate": "retryCount \u5931\u8d25\u8ba1\u6570\u4f7f\u7528\u65e7\u503c\u52a0 1 \u8986\u76d6\u5199\uff0c\u91cd\u53e0\u6267\u884c\u65f6\u4f1a\u4e22\u5931\u5931\u8d25\u8ba1\u6570\uff0c\u5bfc\u81f4\u672c\u5e94\u6e05\u7406\u7684\u63d0\u9192\u7ee7\u7eed\u91cd\u8bd5",
+          "confidence": 0.95,
+          "reasoning": "Both identify the same non-atomic increment/race condition issue: using the old retryCount value plus 1 can lose increments under concurrent or overlapping execution. The candidate describes the consequence in Chinese, while the golden also suggests an atomic Prisma increment fix. Semantic match."
+        },
+        {
+          "golden_comment": "The deletion logic in scheduleSMSReminders.ts incorrectly deletes non-SMS workflow reminders (e.g., Email, WhatsApp) that have retryCount > 1. This occurs because the retryCount condition within the OR clause for deletion lacks a method: WorkflowMethods.SMS filter, causing it to apply to all reminder types instead of only SMS reminders, which is the intended scope of this function.",
+          "severity": "High",
+          "category": "bug",
+          "matched_candidate": "deleteMany \u65b0\u589e\u7684 retryCount > 1 \u6e05\u7406\u5206\u652f\u672a\u9650\u5b9a method \u548c scheduled\uff0c\u4f1a\u8bef\u5220\u5df2\u6392\u671f\u6210\u529f\u7684\u63d0\u9192\u8bb0\u5f55\uff0c\u5bfc\u81f4 referenceId \u4e22\u5931\u4e14\u5f71\u54cd\u5176\u4ed6\u63d0\u9192\u7c7b\u578b",
+          "confidence": 0.95,
+          "reasoning": "The candidate identifies the same core bug: the retryCount > 1 deletion branch lacks a method filter, causing it to affect other reminder types beyond SMS. Additional mention of scheduled and referenceId loss does not contradict the golden issue."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "catch \u5757\u4e2d prisma.workflowReminder.update \u672a\u505a\u5931\u8d25\u4fdd\u62a4\uff0c\u8bb0\u5f55\u5df2\u88ab\u5220\u9664\u65f6\u5f02\u5e38\u9003\u9038\u4f1a\u4e2d\u65ad for \u5faa\u73af\u5e76\u8fd4\u56de 500"
+        }
+      ],
+      "false_negatives": [],
+      "errors": [],
+      "total_candidates": 3,
+      "total_golden": 2,
+      "tp": 2,
+      "fp": 1,
+      "fn": 0,
+      "errors_count": 0,
+      "precision": 0.6666666666666666,
+      "recall": 1.0,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/calcom/cal.com/pull/14943"
+    }
+  },
+  "https://github.com/calcom/cal.com/pull/22532": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "logic: macOS-specific sed syntax with empty string after -i flag will fail on Linux systems",
+          "severity": "Low",
+          "category": "bug",
+          "matched_candidate": "\u811a\u672c\u4f7f\u7528 macOS \u4e13\u7528 sed -i ''\uff0cLinux \u4e0a\u4f1a\u62a5\u9519\u4e14\u4e0d\u66f4\u65b0 .env\uff0c\u4f46\u7b2c 73 \u884c\u4ecd\u6253\u5370\u6210\u529f\u4fe1\u606f\uff0c\u63a9\u76d6\u5931\u8d25\u3002",
+          "confidence": 0.95,
+          "reasoning": "The candidate explicitly identifies the macOS-specific sed -i '' syntax and states it will fail on Linux, which is the same underlying issue as the golden comment. The additional note about the success message does not change the core match."
+        },
+        {
+          "golden_comment": "Throwing a generic Error for authentication failures results in a 500 response in tRPC. Instead, it should return a structured TRPCError with an appropriate code, such as FORBIDDEN, to accurately reflect the error type.",
+          "severity": "High",
+          "category": "api",
+          "matched_candidate": "credential \u4e0d\u5b58\u5728\u6216\u4e0d\u5c5e\u4e8e\u5f53\u524d\u7528\u6237\u65f6\u629b\u51fa\u666e\u901a Error \u800c\u975e TRPCError\uff0ctRPC \u8fd4\u56de 500 \u5185\u90e8\u9519\u8bef\u5e76\u8bb0\u5f55\u672a\u9884\u671f\u5f02\u5e38\u3002",
+          "confidence": 0.95,
+          "reasoning": "The candidate describes the same issue: throwing a generic Error for authentication/credential failures causes tRPC to return a 500 internal error, and implies TRPCError should be used instead. It omits the suggested FORBIDDEN code but identifies the same underlying bug."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "deleteCacheMutation \u7684 onSuccess \u672a invalidate viewer.calendars.connectedCalendars\uff0c\u5220\u9664\u7f13\u5b58\u540e\u754c\u9762\u4ecd\u663e\u793a\u65e7\u7684 cache status/last updated \u548c Delete cached data \u83dc\u5355\u9879\uff0c\u7528\u6237\u4f1a\u91cd\u590d\u70b9\u51fb\u3002"
+        },
+        {
+          "candidate": "\u4e0b\u62c9\u83dc\u5355\u9879 DropdownMenuItem \u5185\u5305\u88f9 DropdownItem type=button\uff0c\u952e\u76d8\u7126\u70b9\u89e6\u53d1\u7684\u662f menuitem \u7684 onSelect \u800c\u975e\u5185\u90e8\u6309\u94ae onClick\uff0c\u64cd\u4f5c\u65e0\u6cd5\u6267\u884c\uff0c\u4e14\u4ea7\u751f\u91cd\u590d\u53ef\u805a\u7126\u5143\u7d20\u3002"
+        },
+        {
+          "candidate": "fetchAvailabilityAndSetCache \u672b\u5c3e\u8c03\u7528 updateManyByCredentialId \u53ea\u66f4\u65b0 SelectedCalendar.updatedAt\uff0c\u800c\u754c\u9762\u8bfb\u53d6\u7684\u662f CalendarCache.updatedAt\uff0c\u5199\u5165\u65e0\u6548\u5e76\u4f1a\u91cd\u7f6e\u6240\u6709 SelectedCalendar \u7684 updatedAt\u3002"
+        },
+        {
+          "candidate": "updateManyByCredentialId \u7684\u53c2\u6570\u7c7b\u578b\u4e3a Prisma.SelectedCalendarUpdateInput\uff0c\u5141\u8bb8\u5173\u7cfb\u5b57\u6bb5\uff0c\u4f46 updateMany \u53ea\u63a5\u53d7\u6807\u91cf\u5b57\u6bb5\uff0c\u8c03\u7528\u65b9\u4f20\u5165\u5173\u7cfb\u5b57\u6bb5\u4f1a\u5728\u8fd0\u884c\u65f6\u89e6\u53d1 Prisma \u6821\u9a8c\u5931\u8d25\u3002"
+        },
+        {
+          "candidate": "wrapper \u7ec4\u4ef6\u5c06 connectedCalendars \u7684 cacheUpdatedAt \u4f20\u7ed9 CredentialActionsDropdown\uff0c\u5220\u9664\u7f13\u5b58\u6210\u529f\u540e\u6ca1\u6709 invalidate/refetch connectedCalendars\uff0c\u4e14 refetchOnWindowFocus \u4e3a false\uff0c\u5bfc\u81f4\u7f13\u5b58\u72b6\u6001\u4e00\u76f4\u65e7\u76f4\u5230\u5237\u65b0\u9875\u9762\u3002"
+        },
+        {
+          "candidate": "\u65e5\u5386\u62c9\u53d6\u5931\u8d25\u5206\u652f\u540c\u6837\u4f7f\u7528 CredentialActionsDropdown \u5e76\u900f\u4f20\u53ef\u9009 onChanged\uff0c\u5220\u9664\u7f13\u5b58\u540e\u6ca1\u6709 invalidate/refetch\uff0cAlert \u83dc\u5355\u4ecd\u663e\u793a\u65e7\u7f13\u5b58\u65f6\u95f4\u548c\u5220\u9664\u5165\u53e3\u3002"
+        },
+        {
+          "candidate": "cleanup \u6240\u6709\u5206\u652f\u90fd exit 0\uff0c\u5bfc\u81f4\u96a7\u9053\u542f\u52a8\u5931\u8d25\uff08\u514d\u8d39\u989d\u5ea6\u9650\u5236\u3001\u53d6\u4e0d\u5230 URL\uff09\u4e5f\u8fd4\u56de\u6210\u529f\u9000\u51fa\u7801\u3002"
+        },
+        {
+          "candidate": "\u590d\u7528\u5df2\u8fd0\u884c tmole \u5206\u652f\u76f4\u63a5\u8bfb\u53d6\u56fa\u5b9a /tmp/tmole.log \u53d6 URL\uff0c\u4e0d\u9a8c\u8bc1\u65e5\u5fd7\u5f52\u5c5e\uff0c\u65e7\u65e5\u5fd7\u6b8b\u7559\u4f1a\u5199\u5165\u8fc7\u671f\u96a7\u9053\u5730\u5740\u5230 .env\u3002"
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "The updateManyByCredentialId call uses an empty data object, which prevents Prisma's @updatedAt decorator from updating the updatedAt timestamp. This results in inaccurate cache status tracking, as the timestamp isn't updated when the cache is refreshed. To fix this, explicitly set the updatedAt field.",
+          "severity": "Medium",
+          "category": "bug"
+        },
+        {
+          "golden_comment": "Date is formatted with hardcoded 'en-US' locale instead of using the user's locale from useLocale, which can lead to incorrect date representation for users in different locales.",
+          "severity": "Medium",
+          "category": "bug"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 10,
+      "total_golden": 4,
+      "tp": 2,
+      "fp": 8,
+      "fn": 2,
+      "errors_count": 0,
+      "precision": 0.2,
+      "recall": 0.5,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/calcom/cal.com/pull/22532"
+    }
+  },
+  "https://github.com/calcom/cal.com/pull/8330": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "Incorrect end time calculation using slotStartTime instead of slotEndTime",
+          "severity": "Medium",
+          "category": "bug",
+          "matched_candidate": "\u7b2c 142 \u884c `end` \u88ab\u9519\u8bef\u5730\u7531 `slotStartTime` \u8ba1\u7b97\uff0c\u7b49\u4e8e `start`\uff0c\u5bfc\u81f4 `end > workingHour.endTime` \u5224\u65ad\u6ca1\u6709\u6821\u9a8c slot \u5b9e\u9645\u7ed3\u675f\u65f6\u95f4\uff0c\u7528\u6237\u80fd\u9884\u7ea6\u8d85\u51fa\u5de5\u4f5c\u65f6\u95f4\u7684 slot\u3002",
+          "confidence": 0.98,
+          "reasoning": "The candidate explicitly identifies that `end` is incorrectly calculated using `slotStartTime` instead of the slot's actual end time, and describes the consequence that the end-time boundary check is ineffective. This matches the golden issue."
+        },
+        {
+          "golden_comment": "Using === for dayjs object comparison will always return false as it compares object references, not values. Use .isSame() method instead: dayjs(date.start).add(utcOffset, 'minutes').isSame(dayjs(date.end).add(utcOffset, minutes))",
+          "severity": "Medium",
+          "category": "bug",
+          "matched_candidate": "\u7b2c 114 \u884c\u7528 `===` \u6bd4\u8f83\u4e24\u4e2a dayjs \u5bf9\u8c61\uff0c\u5b9e\u9645\u662f\u6bd4\u8f83\u5bf9\u8c61\u5f15\u7528\u800c\u4e0d\u662f\u65f6\u95f4\u503c\uff0c\u56e0\u6b64 start \u4e0e end \u76f8\u540c\u7684\u5168\u5929\u4e0d\u53ef\u7528 override \u6c38\u8fdc\u5224\u65ad\u4e0d\u5230\uff0c\u5bfc\u81f4\u8fd9\u4e9b\u65e5\u671f\u4ecd\u8fd4\u56de\u53ef\u7ea6\u65f6\u6bb5\u3002",
+          "confidence": 0.95,
+          "reasoning": "Both comments identify the same issue: using `===` to compare dayjs objects compares references rather than values, preventing detection of equal start/end times. The candidate adds consequence details but targets the same bug."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "\u7b2c 133-135 \u884c\u547d\u4e2d date override \u540e\u76f4\u63a5 `return true`\uff0c\u8df3\u8fc7\u4e86\u540e\u7eed\u57fa\u4e8e busy \u7684\u51b2\u7a81\u68c0\u67e5\uff0c\u5373\u4f7f\u65f6\u6bb5\u5df2\u6709 busy \u91cd\u53e0\u4e5f\u4f1a\u88ab\u9519\u8bef\u8fd4\u56de\u4e3a\u53ef\u7ea6\uff0c\u9020\u6210\u91cd\u590d\u9884\u8ba2\u3002"
+        },
+        {
+          "candidate": "\u7b2c 218-223 \u884c\u5bf9\u65f6\u95f4\u6233\u52a0\u65f6\u533a\u5dee\u540e\u53ea\u53d6 `hour()*60+minute()`\uff0c\u4e22\u5931\u65e5\u671f\u4fe1\u606f\uff1b\u7a97\u53e3\u8de8\u5348\u591c\u65f6 `endTime` \u5c0f\u4e8e `startTime`\uff0c\u88ab `buildSlots` \u7684 `start >= end` \u6761\u4ef6\u4e22\u5f03\uff0c\u5bfc\u81f4\u5f53\u5929\u65e0 slot \u8fd4\u56de\u3002"
+        },
+        {
+          "candidate": "`override.timeZone` \u662f\u53ef\u9009\u5b57\u6bb5\uff0c\u4f46\u7b2c 212 \u884c\u76f4\u63a5\u4f20\u7ed9 `dayjs().tz()` \u6ca1\u6709\u5224\u7a7a\uff1b\u7f3a\u503c\u4e3a undefined \u65f6\u56de\u9000\u5230\u670d\u52a1\u5668\u672c\u5730\u65f6\u533a\u5bfc\u81f4 offset \u504f\u79fb\uff0c\u4e3a null \u65f6\u629b RangeError\uff0c\u6574\u4e2a slots \u8bf7\u6c42\u5931\u8d25\u3002"
+        },
+        {
+          "candidate": "\u6784\u5efa override \u65f6 `{ timeZone: availability.timeZone, ...override }` \u7684\u5c55\u5f00\u987a\u5e8f\u8ba9 `override.timeZone` \u8986\u76d6 `availability.timeZone`\uff0c\u4e24\u4e2a\u65f6\u533a\u6765\u6e90\u7684\u4f18\u5148\u7ea7\u6ca1\u6709\u7ea6\u5b9a\uff0c\u53ef\u80fd\u5bfc\u81f4\u65f6\u533a\u88ab\u610f\u5916\u66ff\u6362\u3002"
+        }
+      ],
+      "false_negatives": [],
+      "errors": [],
+      "total_candidates": 7,
+      "total_golden": 2,
+      "tp": 2,
+      "fp": 4,
+      "fn": 0,
+      "errors_count": 0,
+      "precision": 0.2857142857142857,
+      "recall": 1.0,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/calcom/cal.com/pull/8330"
+    }
+  },
+  "https://github.com/discourse/discourse/commit/4f8aed295a29954023b2849c060ef4fb299d1b5d": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "The PollFeed job calls open(SiteSetting.feed_polling_url) without validating the URL, allowing an attacker who controls the feed_polling_url site setting to make the server fetch arbitrary internal or external URLs.",
+          "severity": "Critical",
+          "category": "security",
+          "matched_candidate": "import_remote \u4f7f\u7528 Kernel#open(url) \u672a\u6821\u9a8c scheme \u548c URL \u5f62\u72b6\uff0c`|` \u53ef\u6267\u884c shell \u547d\u4ee4\uff0cfile:// \u6216\u5185\u7f51\u5730\u5740\u53ef\u88ab\u8bfb\u53d6",
+          "confidence": 0.92,
+          "reasoning": "Both comments identify the same underlying vulnerability: an unvalidated open() call on a user-controlled URL, which can lead to SSRF (file:// or internal addresses) and command execution via shell metacharacters. The candidate mentions `import_remote`/`Kernel#open` while the golden mentions the PollFeed job and feed_polling_url setting, but this is the same insecure open issue."
+        },
+        {
+          "golden_comment": "The current origin validation using indexOf is insufficient and can be bypassed. An attacker could use a malicious domain like evil-discourseUrl.com to pass this check.",
+          "severity": "Medium",
+          "category": "security",
+          "matched_candidate": "postMessage \u6765\u6e90\u6821\u9a8c\u7528 indexOf \u5b50\u4e32\u5339\u914d\u800c\u975e\u7cbe\u786e origin\uff0c\u4efb\u4f55 origin \u4e3a discourseUrl \u5b50\u4e32\u7684\u9875\u9762\u90fd\u80fd\u901a\u8fc7",
+          "confidence": 0.85,
+          "reasoning": "Both identify the same issue: origin validation relies on indexOf substring matching instead of exact origin comparison, allowing non-exact origins to bypass. The candidate's wording about which side is the substring is slightly reversed/ambiguous, but the core bug is the same."
+        },
+        {
+          "golden_comment": "postMessage targetOrigin should be the origin (scheme+host+port), not the full referrer URL; using the full URL will cause the message to be dropped and prevent resizing.",
+          "severity": "Medium",
+          "category": "security",
+          "matched_candidate": "embed.html.erb \u5c06 request.referer \u539f\u6837\u63d2\u8fdb\u5185\u8054\u811a\u672c\u4f5c\u4e3a postMessage targetOrigin\uff0c\u672a\u505a JS \u8f6c\u4e49\u4e14\u4e0d\u662f origin\uff0cquery \u542b\u53cd\u659c\u6760\u4f1a\u7834\u574f\u811a\u672c\u4f7f resize \u5931\u6548",
+          "confidence": 0.95,
+          "reasoning": "Both identify that request.referer is inserted as postMessage targetOrigin instead of a proper origin, causing the message to fail and resize to break. Candidate adds an extra JS-escaping concern, but the core issue is the same."
+        },
+        {
+          "golden_comment": "The TopicEmbed.import method is susceptible to a NoMethodError if the contents parameter is nil when attempting to append a string, and an XSS vulnerability due to unescaped url interpolation in the generated HTML.",
+          "severity": "Medium",
+          "category": "bug",
+          "matched_candidate": "topic_embed \u5c06 url \u76f4\u63a5\u62fc\u8fdb\u5355\u5f15\u53f7 HTML\uff0c\u53ea\u6821\u9a8c http(s) \u524d\u7f00\u672a\u505a HTML \u8f6c\u4e49\uff0c\u53ef\u6ce8\u5165\u5c5e\u6027/\u6807\u7b7e\u5e76\u5728 raw_html \u8f93\u51fa\u4e2d\u6267\u884c",
+          "confidence": 0.8,
+          "reasoning": "The candidate identifies the same XSS vulnerability from unescaped url interpolation in raw_html as described in the golden comment, though it does not mention the nil contents NoMethodError issue."
+        },
+        {
+          "golden_comment": "Calling `i.content.scrub` assumes that `i.content` is always populated. However, many RSS feeds do not provide a `content` field, leading to a potential nil pointer exception when `i.content` is nil. A fallback to `description` should be implemented to prevent crashes.",
+          "severity": "High",
+          "category": "bug",
+          "matched_candidate": "poll_feed \u8c03\u7528 i.content.scrub \u524d\u672a\u5224\u7a7a\uff0cRSS 2.0 \u4ec5\u6709 description \u65f6 i.content \u4e3a nil\uff0cNoMethodError \u4e2d\u65ad\u6574\u8f6e\u5bfc\u5165\u4e14 retry false",
+          "confidence": 0.95,
+          "reasoning": "Both identify that i.content.scrub is called without ensuring i.content is non-nil, causing a crash when RSS feeds only provide description and content is nil. The candidate uses NoMethodError rather than nil pointer exception and omits the suggested fallback, but points to the same underlying bug."
+        },
+        {
+          "golden_comment": "An unescaped request header (request.referer) is interpolated into JavaScript without proper escaping, which can lead to XSS vulnerabilities if the referer contains malicious content. This issue can allow attackers to execute arbitrary scripts in the context of the application.",
+          "severity": "Critical",
+          "category": "security",
+          "matched_candidate": "embed.html.erb \u5c06 request.referer \u539f\u6837\u63d2\u8fdb\u5185\u8054\u811a\u672c\u4f5c\u4e3a postMessage targetOrigin\uff0c\u672a\u505a JS \u8f6c\u4e49\u4e14\u4e0d\u662f origin\uff0cquery \u542b\u53cd\u659c\u6760\u4f1a\u7834\u574f\u811a\u672c\u4f7f resize \u5931\u6548",
+          "confidence": 0.75,
+          "reasoning": "Both point to request.referer being interpolated into inline JavaScript without JS escaping. Candidate does not explicitly mention XSS, but it identifies the same unescaped inline-script injection root cause."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "raw_html \u7c7b\u578b\u5e16\u5b50\u63d0\u524d\u8fd4\u56de\uff0c\u7ed5\u8fc7 PostAnalyzer#cook \u548c after_post_cook \u63d2\u4ef6\uff0cFeed \u539f\u59cb HTML \u672a\u6e05\u6d17\u5373\u4f5c\u4e3a cooked \u8f93\u51fa\uff0c\u9020\u6210\u5b58\u50a8\u578b XSS \u4e14\u63d2\u4ef6\u5931\u6548"
+        },
+        {
+          "candidate": "embed \u89c6\u56fe\u5bf9 post.cooked \u4f7f\u7528 raw \u8f93\u51fa\uff0craw_html \u5e16\u5b50\u672a\u6e05\u6d17 HTML \u76f4\u63a5\u5199\u5165 iframe \u9875\u9762\uff0cFeed \u4e2d\u811a\u672c/onerror \u53ef\u6267\u884c"
+        },
+        {
+          "candidate": "embed_url \u672a\u6821\u9a8c\u5373\u5165\u961f\uff0c\u4ec5\u9760\u53ef\u4f2a\u9020\u7684 Referer\uff0c\u533f\u540d\u8bf7\u6c42\u53ef\u4e0d\u65ad\u6362 URL \u7ed5\u8fc7\u8282\u6d41\u704c\u6ee1 retrieve_topic \u961f\u5217\u5e76\u8ba9\u670d\u52a1\u7aef\u5bf9\u5916\u6293\u53d6"
+        },
+        {
+          "candidate": "topic_embed \u66f4\u65b0\u5206\u652f\u672a\u5224\u7a7a embed.post\uff0c\u5e16\u5b50\u88ab\u5220\u9664\u540e PostRevisor.new(nil) \u629b\u9519\uff0c\u4e2d\u65ad\u6574\u8f6e Feed \u5bfc\u5165\u4e14\u6bcf\u5c0f\u65f6\u91cd\u590d"
+        },
+        {
+          "candidate": "embed.js \u672a\u68c0\u67e5 discourse-comments \u5bb9\u5668\u662f\u5426\u5b58\u5728\uff0cappendChild(null) \u629b TypeError\uff0c\u5d4c\u5165\u7ec4\u4ef6\u5b8c\u5168\u65e0\u6cd5\u6e32\u67d3"
+        },
+        {
+          "candidate": "\u8fc1\u79fb\u5bf9 posts \u8868 add_column \u5e26 default NOT NULL \u4f1a\u5728 PostgreSQL <11/MySQL <8 \u9501\u8868\u91cd\u5199\uff0c\u963b\u585e\u6240\u6709\u8bfb\u5199"
+        },
+        {
+          "candidate": "\u65b0\u589e GET /embed/best \u672a\u767b\u5f55\u5373\u53ef\u89e6\u53d1\u5916\u90e8\u6293\u53d6\u5e76\u521b\u5efa\u4e3b\u9898\uff0c\u4ec5 Referer \u6821\u9a8c\uff0c60 \u79d2\u6309 embed_url \u8282\u6d41\u53ef\u88ab\u6362 query \u7ed5\u8fc7"
+        },
+        {
+          "candidate": "embed_url \u5217 255 \u5b57\u7b26\u9650\u5236\uff0cRSS \u957f\u94fe\u63a5\u5199\u5165\u65f6\u62a5 Data too long/StringDataRightTruncation\uff0c\u65e0 rescue \u5bfc\u81f4\u6574\u8f6e feed \u5bfc\u5165\u4e2d\u65ad"
+        },
+        {
+          "candidate": "Disqus \u5bfc\u5165\u5220\u9664 --category \u9009\u9879\uff0c\u6240\u6709\u4e3b\u9898\u843d\u5165\u9ed8\u8ba4\u5206\u7c7b\uff0c\u65e7\u547d\u4ee4\u4f20 -c \u4f1a\u62a5 Unknown switches"
+        },
+        {
+          "candidate": "Disqus \u5bfc\u5165\u6539\u4e3a\u9010\u6761\u6293\u53d6\u5916\u90e8\u94fe\u63a5\u4e14\u65e0\u5f02\u5e38\u5904\u7406\uff0c\u574f\u94fe\u4f1a\u5bfc\u81f4\u6574\u4e2a\u5bfc\u5165\u4e2d\u65ad\u6216\u9759\u9ed8\u4e22\u5f03 thread\uff0c\u91cd\u8dd1\u8fd8\u4f1a\u91cd\u590d\u5bfc\u5165"
+        },
+        {
+          "candidate": "\u9650\u6d41 key \u7684 setnx \u548c expire \u975e\u539f\u5b50\uff0cexpire \u5931\u8d25\u4f1a\u7559\u4e0b\u6c38\u4e45 key\uff0c\u8be5 URL \u6c38\u8fdc\u65e0\u6cd5\u6293\u53d6\u4e14\u4e0d\u80fd\u81ea\u6108"
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "The code sets X-Frame-Options: ALLOWALL which completely disables clickjacking protection. The referer validation can be bypassed (referer headers are easily spoofed), and the fallback to empty string for nil referer masks validation failures.",
+          "severity": "Medium",
+          "category": "security"
+        },
+        {
+          "golden_comment": "The ERB block closes with end if, which is invalid Ruby/ERB and will raise at render; it should just be end to close the if block.",
+          "severity": "Medium",
+          "category": "bug"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 16,
+      "total_golden": 8,
+      "tp": 6,
+      "fp": 11,
+      "fn": 2,
+      "errors_count": 0,
+      "precision": 0.375,
+      "recall": 0.75,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/discourse/discourse/commit/4f8aed295a29954023b2849c060ef4fb299d1b5d"
+    }
+  },
+  "https://github.com/discourse/discourse/commit/ecfa17b5a79dfdc91e7a4d50b42ae78a35d0a293": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "The @loaded_locales instance variable in translate_accelerator.rb is lazily initialized and accessed by multiple concurrent threads without synchronization.",
+          "severity": "Low",
+          "category": "concurrency",
+          "matched_candidate": "ensure_loaded! \u5728 LOAD_MUTEX \u4e4b\u5916\u521d\u59cb\u5316\u548c\u8bfb\u53d6 @loaded_locales\uff0c\u591a\u7ebf\u7a0b\u5e76\u53d1\u65f6\u53ef\u80fd\u8986\u76d6\u5df2\u52a0\u8f7d\u8bb0\u5f55\u5e76\u91cd\u590d\u52a0\u8f7d\u7ffb\u8bd1\u6587\u4ef6",
+          "confidence": 0.98,
+          "reasoning": "Both identify the same unsynchronized lazy initialization/access of @loaded_locales in translate_accelerator.rb under concurrent threads. Candidate adds detail about LOAD_MUTEX and consequences, but it's the same underlying issue."
+        },
+        {
+          "golden_comment": "Consider normalizing the input locale (e.g., to a symbol) when checking/loading here to avoid double-loading if the same locale is passed as a String vs Symbol (also applies to other locations in the PR).",
+          "severity": "Low",
+          "category": "perf",
+          "matched_candidate": "FallbackLocaleList#[] \u672a\u5bf9\u5165\u53c2 locale \u8c03\u7528 to_sym \u5f52\u4e00\u5316\uff0c\u5b57\u7b26\u4e32 locale\uff08\u5982 'en'\uff09\u4e0e :en \u65e0\u6cd5\u88ab uniq \u5408\u5e76\uff0c\u5bfc\u81f4\u540c\u4e00\u8bed\u8a00\u91cd\u590d\u67e5\u627e",
+          "confidence": 0.95,
+          "reasoning": "The candidate identifies the same underlying issue: lack of locale normalization (to_sym) causing String and Symbol locales to be treated as distinct, leading to duplicate loading/lookup. The wording differs but points to the same bug."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "FallbackLocaleList#[] \u6bcf\u6b21\u8c03\u7528\u90fd\u91cd\u65b0\u6784\u9020\u56de\u9000\u94fe\u5e76\u8bfb\u53d6 SiteSetting.default_locale\uff0c\u6ca1\u6709\u7f13\u5b58\uff0c\u5bfc\u81f4\u6bcf\u6b21\u7ffb\u8bd1\u672a\u547d\u4e2d\u65f6\u591a\u4f59\u6570\u7ec4\u5206\u914d\u548c\u8bbe\u7f6e\u8bfb\u53d6"
+        },
+        {
+          "candidate": "FallbackLocaleList#[] \u5bf9 SiteSetting.default_locale \u76f4\u63a5\u8c03\u7528 .to_sym\uff0cnil \u65f6\u629b NoMethodError\uff0c.compact \u5728 .to_sym \u4e4b\u540e\u65e0\u6cd5\u8fc7\u6ee4"
+        },
+        {
+          "candidate": "\u56de\u9000\u8bed\u8a00\u4ec5\u5728\u63a7\u5236\u5668 set_locale \u4e2d\u901a\u8fc7 ensure_loaded! \u52a0\u8f7d\uff0c\u540e\u53f0\u4efb\u52a1\u3001\u90ae\u4ef6\u3001rake \u7b49\u975e Web \u8def\u5f84\u672a\u52a0\u8f7d\u56de\u9000\u8bed\u8a00\uff0c\u7f3a key \u65f6\u4ecd\u8fd4\u56de translation missing"
+        }
+      ],
+      "false_negatives": [],
+      "errors": [],
+      "total_candidates": 5,
+      "total_golden": 2,
+      "tp": 2,
+      "fp": 3,
+      "fn": 0,
+      "errors_count": 0,
+      "precision": 0.4,
+      "recall": 1.0,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/discourse/discourse/commit/ecfa17b5a79dfdc91e7a4d50b42ae78a35d0a293"
+    }
+  },
+  "https://github.com/getsentry/sentry/pull/95633": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [],
+      "false_positives": [
+        {
+          "candidate": "submit \u6355\u83b7\u5f02\u5e38\u540e\u4ecd\u5c06 offset \u6807\u8bb0\u4e3a\u5df2\u5b8c\u6210\uff0c\u5bfc\u81f4\u672a\u5904\u7406\u6d88\u606f\u88ab\u63d0\u4ea4\u5e76\u6c38\u4e45\u4e22\u5931\uff0c\u4f8b\u5982 grouping_fn \u629b\u5f02\u5e38\u6216 work_queue.put \u5931\u8d25\u65f6\u3002"
+        },
+        {
+          "candidate": "\u961f\u5217\u4f7f\u7528\u65e0\u4e0a\u9650\u7684 queue.Queue()\uff0csubmit \u76f4\u63a5 put \u4e0d\u963b\u585e\uff0cpoll \u53ea\u4e0a\u62a5\u6df1\u5ea6\u4e0d\u80cc\u538b\uff0c\u4e0b\u6e38\u53d8\u6162\u65f6\u5185\u5b58\u4f1a\u65e0\u754c\u589e\u957f\uff0c\u6587\u6863\u5ba3\u79f0\u7684\u80cc\u538b\u4e0d\u5b58\u5728\u3002"
+        },
+        {
+          "candidate": "\u5173\u505c\u4f9d\u8d56 Python 3.13 \u7684 queue.Queue.shutdown \u4e0e queue.ShutDown\uff0c\u4f4e\u7248\u672c\u4e0b AttributeError \u88ab except Exception \u541e\u6389\uff0c\u963b\u585e\u7684 worker \u65e0\u6cd5\u5524\u9192\uff0cjoin \u8d85\u65f6\u7b49\u5f85\u3002"
+        },
+        {
+          "candidate": "\u4f18\u96c5\u5173\u95ed\u5148\u628a worker.shutdown \u7f6e True\uff0cworker \u5904\u7406\u5b8c\u5f53\u524d\u4e00\u6761\u5c31\u9000\u51fa\uff0c\u961f\u5217\u4e2d\u5269\u4f59\u6d88\u606f\u4e0d\u518d\u5904\u7406\uff0c\u5269\u4f59 offset \u5361\u4f4f\u5e76\u5bfc\u81f4\u91cd\u542f\u91cd\u590d\u5904\u7406\u3002"
+        },
+        {
+          "candidate": "thread-queue-parallel \u6a21\u5f0f\u4e0b FixedQueuePool \u5728\u5de5\u5382 __init__ \u521b\u5efa\u5e76\u542f\u52a8\uff0c\u800c commit \u7ebf\u7a0b\u5728\u6bcf\u6b21 create_with_partitions \u65b0\u5efa\u5e76\u5171\u4eab\u540c\u4e00\u6c60\uff0c\u5bfc\u81f4\u591a\u4e2a commit \u7ebf\u7a0b\u63d0\u4ea4\u540c\u4e00\u6279 offset \u6216\u5171\u4eab\u6c60\u88ab\u8bef\u5173\u95ed\u3002"
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "The magic number 50 for max_wait is used repeatedly throughout the tests. Consider extracting this as a named constant to improve maintainability.",
+          "severity": "Low",
+          "category": "style"
+        },
+        {
+          "golden_comment": "The test test_thread_queue_parallel_error_handling has a docstring that doesn't match the test implementation.",
+          "severity": "Low",
+          "category": "doc_defect"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 5,
+      "total_golden": 2,
+      "tp": 0,
+      "fp": 5,
+      "fn": 2,
+      "errors_count": 0,
+      "precision": 0.0,
+      "recall": 0.0,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/getsentry/sentry/pull/95633"
+    }
+  },
+  "https://github.com/grafana/grafana/pull/80329": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "The code uses Error log level for what appears to be debugging information. This will pollute error logs in production. Consider using Debug or Info level instead.",
+          "severity": "Low",
+          "category": "perf",
+          "matched_candidate": "MaxAge \u6e05\u7406\u6210\u529f\u8def\u5f84\u4f7f\u7528 Error \u7ea7\u522b\u6253\u5370\u6574\u6279 id\u3001\u67e5\u8be2\u6761\u4ef6\u548c\u6052\u4e3a nil \u7684 err\uff0c\u5bfc\u81f4\u9519\u8bef\u65e5\u5fd7\u544a\u8b66\u548c\u65e5\u5fd7\u81a8\u80c0",
+          "confidence": 0.95,
+          "reasoning": "Both identify the same underlying issue: error log level is used for non-error/debug information on a success path, polluting error logs. The candidate is more specific about the MaxAge cleanup context and nil err, but it matches the golden concern."
+        },
+        {
+          "golden_comment": "The cleanup job ticker was changed from 10 minutes to 1 minute, which can lead to increased database load and contention due to more frequent execution of cleanup tasks. This change should be reviewed to ensure it aligns with performance expectations.",
+          "severity": "Low",
+          "category": "perf",
+          "matched_candidate": "\u6e05\u7406\u4efb\u52a1\u8c03\u5ea6\u5468\u671f\u4ece 10 \u5206\u949f\u6539\u4e3a 1 \u5206\u949f\uff0c\u6240\u6709\u6e05\u7406\u4f5c\u4e1a\u9891\u7387\u63d0\u5347 10 \u500d\uff0c\u589e\u52a0\u6570\u636e\u5e93\u538b\u529b\u5e76\u53ef\u80fd\u8fde\u7eed\u6267\u884c",
+          "confidence": 0.95,
+          "reasoning": "Both comments identify the same issue: the cleanup job interval changed from 10 minutes to 1 minute, causing more frequent cleanup execution and increased database load/pressure. The candidate mentions all cleanup jobs frequency increased 10x, which aligns with the golden concern."
+        }
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "errors": [],
+      "total_candidates": 6,
+      "total_golden": 2,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "errors_count": 0,
+      "precision": 0.3333333333333333,
+      "recall": 1.0,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/grafana/grafana/pull/80329"
+    }
+  },
+  "https://github.com/grafana/grafana/pull/90939": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "The GetWebAssets function implements an incomplete double-checked locking pattern for caching web assets. The function first checks if the cache is populated using a read lock (RLock), and if the cache is empty, it acquires a write lock to populate it. However, it fails to re-check whether the cache was populated by another goroutine while waiting to acquire the write lock.",
+          "severity": "Medium",
+          "category": "concurrency",
+          "matched_candidate": "\u62ff\u5230\u5199\u9501\u540e\u6ca1\u6709\u91cd\u65b0\u68c0\u67e5\u7f13\u5b58\uff0c\u5bfc\u81f4\u5e76\u53d1\u672a\u547d\u4e2d\u65f6\u6bcf\u4e2a\u8bf7\u6c42\u90fd\u91cd\u590d\u8bfb\u53d6\u5e76\u89e3\u6790 assets-manifest.json\uff0c\u4e14\u53ef\u80fd\u7528\u4e0d\u540c\u7684 EntryPointAssets \u5b9e\u4f8b\u8986\u76d6\u7f13\u5b58",
+          "confidence": 0.95,
+          "reasoning": "The candidate explicitly describes the same double-checked locking flaw: after acquiring the write lock, the cache is not re-checked, leading to duplicate reads/parses and potential overwrites. This matches the golden comment's issue of failing to re-check the cache after acquiring the write lock."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "\u72ec\u5360\u5199\u9501\u8986\u76d6\u6574\u4e2a readWebAssetsFromFile \u7684\u78c1\u76d8 I/O\uff0c\u963b\u585e\u5176\u4ed6 RLock \u8bfb\u53d6\uff1bDev \u73af\u5883\u4e0b\u7531\u4e8e\u7f13\u5b58\u6761\u4ef6\u6052\u5047\uff0c\u6240\u6709\u8bf7\u6c42\u90fd\u4f1a\u4e89\u62a2\u5199\u9501\u5e76\u4e32\u884c\u8bfb\u53d6\u6587\u4ef6"
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "In addition to the missing double-check, the function has a critical flaw in its error handling: it unconditionally assigns the fetch result to the cache (line 69: entryPointAssetsCache = result) regardless of whether the fetch succeeded or failed. When an error occurs during asset fetching, result is nil, and this nil value overwrites any previously valid cache entry.",
+          "severity": "High",
+          "category": "bug"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 2,
+      "total_golden": 2,
+      "tp": 1,
+      "fp": 1,
+      "fn": 1,
+      "errors_count": 0,
+      "precision": 0.5,
+      "recall": 0.5,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/grafana/grafana/pull/90939"
+    }
+  },
+  "https://github.com/grafana/grafana/pull/94942": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "The enableSqlExpressions function has flawed logic that always returns false, effectively disabling SQL expressions unconditionally:",
+          "severity": "Critical",
+          "category": "bug",
+          "matched_candidate": "enableSqlExpressions always returns false: it negates IsEnabledGlobally and returns false in all branches, so the FlagSqlExpressions switch has no effect and the SQL query branch always errors.",
+          "confidence": 0.98,
+          "reasoning": "Both comments identify that enableSqlExpressions always returns false, making SQL expressions unconditionally disabled. The candidate adds additional consequence but points to the same underlying flawed logic."
+        },
+        {
+          "golden_comment": "The DB methods NewInMemoryDB().RunCommands, DB.QueryFramesInto, and DB.TablesList in pkg/expr/sql/db.go return hardcoded 'not implemented' errors after removing the go-duck dependency.",
+          "severity": "High",
+          "category": "api",
+          "matched_candidate": "TablesList now uses a stub in-memory DB whose RunCommands only returns not implemented, so every SQL statement fails to parse and NewSQLCommand returns BadRequest for all SQL.",
+          "confidence": 0.85,
+          "reasoning": "The candidate identifies the same core issue: the in-memory DB stub's RunCommands (and related TablesList behavior) returns hardcoded 'not implemented' errors, causing SQL commands to fail. Although it does not explicitly mention QueryFramesInto, it points to the same stub DB problem and downstream BadRequest symptom."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "The error message 'sqlExpressions is not implemented' is misleading because it is triggered by the feature flag check, not by missing functionality, making it hard to diagnose that the flag is off."
+        },
+        {
+          "candidate": "Static error is built with fmt.Errorf without any formatting verbs instead of errors.New."
+        },
+        {
+          "candidate": "SQLCommand.Execute path bypasses the FlagSqlExpressions check in reader.go, so feature flag enforcement is missing on that execution path."
+        }
+      ],
+      "false_negatives": [],
+      "errors": [],
+      "total_candidates": 6,
+      "total_golden": 2,
+      "tp": 2,
+      "fp": 3,
+      "fn": 0,
+      "errors_count": 0,
+      "precision": 0.3333333333333333,
+      "recall": 1.0,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/grafana/grafana/pull/94942"
+    }
+  },
+  "https://github.com/keycloak/keycloak/pull/37038": {
+    "review-pi": {
+      "skipped": false,
+      "true_positives": [
+        {
+          "golden_comment": "In getGroupIdsWithViewPermission, hasPermission is called with groupResource.getId() and the same groupResource.getId() is added to granted, but hasPermission resolves resources by name (treating the argument as a group id) and the GroupPermissionEvaluator contract says this method returns group IDs that are later used as UserModel.GROUPS and in getUsersCount group filters. This mismatch means per-group VIEW_MEMBERS/MANAGE_MEMBERS permissions may not yield the expected group IDs for filtering and counts, and evaluation may effectively only look at the type-level 'all-groups' resource; consider revisiting whether this should operate on the underlying group ids (resource names) instead so it aligns with the JPA queries and the interface contract.",
+          "severity": "High",
+          "category": "api",
+          "matched_candidate": "V2\u6a21\u5f0f\u4e0b\u5199\u5165session\u7684\u7ec4ID\u5b9e\u9645\u662f\u8d44\u6e90ID\uff0c\u5bfc\u81f4\u6309\u7ec4\u8fc7\u6ee4\u7528\u6237\u65f6\u5339\u914d\u4e0d\u5230\u4efb\u4f55\u7ec4\uff0c\u7528\u6237\u641c\u7d22\u5931\u6548",
+          "confidence": 0.95,
+          "reasoning": "The candidate describes the same core problem: group IDs written to the session are actually resource IDs, causing group-based user filtering to fail. The golden comment identifies the same mismatch between groupResource.getId() being stored as granted group IDs while hasPermission/contracts expect underlying group IDs for filtering and counts."
+        }
+      ],
+      "false_positives": [
+        {
+          "candidate": "\u79fb\u9664\u5168\u5c40\u53ef\u89c1\u77ed\u8def\u540e\uff0cV2\u4e0b\u62e5\u6709\u5168\u5c40\u7ec4\u6743\u9650\u7684\u7ba1\u7406\u5458\u5728\u7ec4\u5217\u8868\u4e2d\u770b\u4e0d\u5230\u5df2\u6709\u72ec\u7acb\u8d44\u6e90\u7684\u7ec4"
+        },
+        {
+          "candidate": "switch(resourceType)\u5bf9null\u76f4\u63a5\u629bNullPointerException\uff0c\u4e22\u5931\u539f\u6709\u7684\u5e26\u8d44\u6e90\u7c7b\u578b\u548cID\u7684IllegalStateException"
+        },
+        {
+          "candidate": "V2\u4e0bgroups()\u8fd4\u56deGroupPermissionsV2\uff0c\u5bfc\u81f4\u65e7\u7ec4\u6743\u9650\u7ba1\u7406\u7aef\u70b9\u548c\u5220\u7ec4\u4e8b\u4ef6\u76d1\u542c\u8c03\u7528isPermissionsEnabled/setPermissionsEnabled\u65f6\u629bUnsupportedOperationException"
+        }
+      ],
+      "false_negatives": [
+        {
+          "golden_comment": "In GroupPermissionsV2.canManage(), the permission fallback checks for both VIEW and MANAGE scopes (hasPermission(null, AdminPermissionsSchema.VIEW, AdminPermissionsSchema.MANAGE)), but canManage() should only grant access for MANAGE scope, not VIEW. This means users with only VIEW permission on groups can pass the canManage() check, granting them write access they should not have. The canView() method correctly checks both VIEW and MANAGE, but canManage() should only check MANAGE.",
+          "severity": "High",
+          "category": "bug"
+        }
+      ],
+      "errors": [],
+      "total_candidates": 7,
+      "total_golden": 2,
+      "tp": 1,
+      "fp": 3,
+      "fn": 1,
+      "errors_count": 0,
+      "precision": 0.14285714285714285,
+      "recall": 0.5,
+      "tool": "review-pi",
+      "repo_name": "",
+      "pr_url": "https://github.com/keycloak/keycloak/pull/37038"
+    }
+  }
+}

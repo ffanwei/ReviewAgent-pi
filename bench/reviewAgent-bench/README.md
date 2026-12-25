@@ -1,0 +1,444 @@
+# reviewAgent-bench
+
+ReviewAgent 的代码检视评测仓：**CRB（Code Review Bench）** 与 **AACR-Bench v2** 的数据集、官方判分/评测链路、配置与结果归档。
+
+- 产品代码不在这里。官方判分代码、golden comments、CRB 50 PR diff/快照和 AACR v2 数据都随仓自包含。
+- 唯一外部依赖：**review-pi CLI**（产品仓 `ReviewAgent-pi` 的某个分支/worktree）和模型凭据。
+- 本目录内嵌于 `ReviewAgent-pi/bench/reviewAgent-bench/`，随主仓管理；默认调用主仓根目录的 `review-pi`，也可以通过环境变量显式指向任意分支 worktree。运行产物 `work/`、`.env`、`.venv/` 本地生成且不入库。
+
+## 给一个新分支的接入步骤（先看这里）
+
+假设你要评测某个新分支（例如 `exp/review-mode`，通常已放在 `ReviewAgent-pi/.claude/worktrees/<name>`）：
+
+1. **确认该分支的 review-pi 已构建**
+   ```bash
+   cd D:/Project/ReviewAgent-pi/.claude/worktrees/<branch-worktree>
+   pnpm build:dist
+   ```
+   `review-pi` 的 bin 会检查 `dist/` 是否比源码新，构建过期会直接拒跑。
+
+2. **让评测仓指向这个分支的 review-pi**
+   ```bash
+   # Git Bash / WSL；PowerShell 用 $env:REVIEW_PI_ROOT="..."
+   export REVIEW_PI_ROOT="D:/Project/ReviewAgent-pi/.claude/worktrees/<branch-worktree>"
+   # 也可以直接指定 CLI 入口
+   # export REVIEW_PI_CLI="D:/Project/ReviewAgent-pi/.claude/worktrees/<branch-worktree>/packages/review-pi/bin/review-pi.js"
+   ```
+   注意：路径类覆盖变量（`REVIEW_PI_ROOT` / `REVIEW_PI_CLI` / `CRB_ROOT` / `REVIEW_BENCH_WORK` 等）由 `scripts/paths.py` 在 import 时读取 **shell 环境变量**；只有模型凭据由各脚本从 `.env` 读取。
+
+   不设置时默认 `REVIEW_PI_ROOT` 为评测目录所在的主仓根目录（例如主仓内 `bench/reviewAgent-bench` 时即 `ReviewAgent-pi`），可能不是你要评的分支。
+
+3. **准备 `.env` 并自检**
+   ```bash
+   cp .env.example .env    # 首次；本机已存在则直接编辑
+   # 填 REVIEWER_API_KEY / REVIEWER_BASE_URL / JUDGE_BASE_URL / JUDGE_API_KEY
+   .venv/Scripts/python.exe scripts/doctor.py
+   .venv/Scripts/python.exe scripts/doctor.py --online
+   ```
+   `doctor.py` 会检查 Python/Node/review-pi CLI/数据/配置/凭据（只报 set/missing，不回显 key）。
+
+4. **按需跑 CRB 或 AACR**（命令见下文），原始产物落 `work/`，正式报告放 `results/`。
+
+## 目录
+
+```
+bootstrap.ps1 / bootstrap.sh   # 建 venv、装依赖、解包数据、doctor
+deps.lock                      # 上游 commit / review-pi commit / 数据 sha256
+.env.example                   # 凭据与路径模板（复制为 .env，.env 不入库）
+vendor/crb-official/           # 最小 vendor 的 CRB 官方判分代码（MIT）
+  code_review_benchmark/       #   step2 / step2_5 / step3
+  analysis/score_profiles.py   #   strict/core/all, F1/F2
+  golden_comments/             #   50 PR / 173 golden
+  UPSTREAM.md / PATCHES.md     #   来源与本地常量改动（超时/batch）
+vendor/aacr-bench/             # AACR-Bench v2 数据集 + 官方 eval 框架 + review-pi bridge（Apache-2.0）
+vendor/reviewbench/            # ReviewBench golden / manifest / 官方离线 judge（MIT；node_modules 不提交）
+  evaluation/                  #   pipeline/evaluate/judge/converters/reviewers
+  evaluation/benchmark/AACR-Bench/v2/  # 原始 v2 positive_samples.json + meta
+  evaluation/data/             #   标准 JSONL：全量 151 与 iterF91-108 子集（见下）
+data/crb-offline/              # 自包含 CRB 数据包（zip + stats + manifest）
+configs/                       # 评测配置模板（apiKey 已清空）
+scripts/                       # 数据打包/解包、生成 runner、官方判分编排、AACR bridge、报告
+patches/                       # 官方补丁的说明入口
+results/                       # 已归档报告与摘要（git 跟踪）
+work/                          # 解包数据、runs、judge 日志、临时配置（gitignored）
+```
+
+`work/` 运行时布局：
+
+```
+work/crb-offline/{diffs,repo-snapshots,stats.json,rows.json}
+work/configs/                  # render_config.py 输出（含密钥，勿提交）
+work/arms/<arm>/{runs,results,logs}
+work/official/                 # 官方 step2/2.5/3 的 stage
+work/official-<arm>/           # 按臂跑的官方 stage（本机历史产物）
+work/aacr/results/<...>/       # AACR review 结果、judge metrics、.reviewpi/tasks
+work/aacr/repo/                # AACR 仓库 clone 缓存默认位置
+work/reviewbench/              # ReviewBench 快照/ diff / runs / judge 输出（gitignored）
+```
+
+## 初始化
+
+前置：Python ≥3.10、Node ≥22.19、git；review-pi 检出一份（本机另有仓，或让 bootstrap 克隆并构建）。
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File bootstrap.ps1
+# 或：克隆并构建 review-pi（需要 pnpm）
+powershell -ExecutionPolicy Bypass -File bootstrap.ps1 -CloneReviewPi -ReviewPiRef exp/review-mode
+```
+
+```bash
+# Linux/macOS/Git Bash
+./bootstrap.sh
+```
+
+`.env` 必填项：
+
+```dotenv
+REVIEWER_API_KEY=...        # 生成模型网关
+REVIEWER_BASE_URL=https://<gateway>/v1
+JUDGE_BASE_URL=https://<gateway>/v1
+JUDGE_API_KEY=...
+```
+
+可选：`JUDGE_MODEL`（默认判官）、`JUDGE_USE_MOCK`、`JUDGE_INSTANCE_CONCURRENCY`、AACR judge 的 `JUDGE_THINKING_MODE=disabled` / `JUDGE_MAX_TOKENS=8000`。路径覆盖（`REVIEW_PI_ROOT`、`REVIEW_PI_CLI`、`CRB_ROOT`、`REVIEW_BENCH_WORK`、`REVIEW_BENCH_ENV`、`REVIEW_BENCH_PY`）建议在 shell 环境变量中设置。
+
+**渲染配置的坑**：`scripts/render_config.py` 会替换模板里的 `reviewer.apiKey` 和 `baseUrl`，并且如果 `.env` 里 `REVIEW_MODEL` 非空，会覆盖模板的 `model.default`。要使用模板自己的模型，请把 `.env` 里的 `REVIEW_MODEL=` 留空或删掉。
+
+一次性端到端冒烟（1 个最小 PR，生成 + 官方判分，消耗真实 token）：
+
+```bash
+.venv/Scripts/python.exe scripts/smoke.py --judge hy4-flash
+```
+
+## CRB（Code Review Bench）流程
+
+1. 渲染配置（把 `.env` 的 reviewer key 填进模板，不打印密钥）：
+   ```bash
+   python scripts/render_config.py \
+     --template configs/crb-current-balanced.json \
+     --out work/configs/crb-current-balanced.json
+   ```
+2. 生成（50 PR，PR 间并发可调）：
+   ```bash
+   python scripts/run_crb_arm.py \
+     --arm balanced-skip \
+     --config work/configs/crb-current-balanced.json \
+     --concurrency 8
+   ```
+   - 逐 PR 调 `review-pi review --repo <head快照> --mr-diff <diff> --config <cfg>`，产物在 `work/arms/<arm>/{runs,results,logs}`。
+   - 结果读取 `runs/reviews_all.json`；支持按 `results/*.json` 的 `status=ok` 续跑。
+3. 适配官方输入：
+   ```bash
+   python scripts/build_official_benchmark_data.py \
+     --results-dir work/arms/<arm>/results \
+     --out-dir work/official
+   ```
+4. 官方判分（每个判官各跑一遍 step2 → step2_5 → step3 → score）：
+   ```bash
+   python scripts/run_official_pipeline.py \
+     --stage-dir work/official \
+     --models deepseek-v4-pro hy4-flash MiniMax-M3.1-Flash
+   ```
+5. 报告 / 对比：
+   ```bash
+   python scripts/assemble_official_report.py \
+     --stage-dir work/official \
+     --results-dir work/arms/<arm>/results \
+     --label "balanced + skip tests" \
+     --out work/arms/<arm>/report.md
+
+   python scripts/compare_arms.py
+   ```
+
+评分口径：官方 `score_profiles.py`，profile = `strict / core / all`，F1 与 F2（β=2）；FP 用 `fp` 字段，TP/FN 按类别；**官方榜单 Overall 列 = F2**。三判官各自报分、不平均。
+
+## AACR-Bench v2 流程
+
+数据与框架位于 `vendor/aacr-bench/evaluation/`：
+
+| 数据集 | 条数 | 说明 |
+|---|---:|---|
+| `data/aacr_bench_v2.jsonl` | 151 | 全量 v2 |
+| `data/iterF91-108-c14def.jsonl` | 39 | 108 实验主集 |
+| `data/iterF91-108-small69.jsonl` | 69 | 108 实验小集（含 21+ 的 4 条） |
+| `data/iterF91-108-21plus.jsonl` | 4 | 21+ 专项子集 |
+
+常用命令：
+
+```bash
+# 1) review：调用 review-pi（需要 --config；结果落 work/aacr/results/<run>）
+python scripts/aacr_v2.py review \
+  --dataset vendor/aacr-bench/evaluation/data/iterF91-108-c14def.jsonl \
+  --results-dir work/aacr/results/iterF91-108/reviewpi/<run> \
+  --config work/configs/<cfg>.json \
+  --repo-dir D:/Project/bench/aacr-bench/evaluation/repo \
+  --concurrency 4
+
+# 2) eval：官方 LLM judge 对结果文件打分（读 .env 的 JUDGE_*；不调用 review-pi）
+python scripts/aacr_v2.py eval \
+  --dataset vendor/aacr-bench/evaluation/data/iterF91-108-c14def.jsonl \
+  --results-dir work/aacr/results/iterF91-108/reviewpi/<run> \
+  --eval-rounds 1
+
+# 或一步跑完
+python scripts/aacr_v2.py all --results-dir work/aacr/results/<run> --config work/configs/<cfg>.json
+```
+
+- `--repo-dir` 是 AACR 仓库 clone 缓存目录；缺省 `work/aacr/repo`。本机历史实验复用外部 `D:/Project/bench/aacr-bench/evaluation/repo`（已有 42 个仓库 clone，可省下载）。
+- 如果 clone 缓存需要从网络 fetch 而失败，可设 `http_proxy`/`https_proxy=http://127.0.0.1:7890`，同时用 `no_proxy` / `NO_PROXY` 把网关域名和 `127.0.0.1,localhost` 排除，避免影响模型请求。
+- `eval` 阶段的 `--reviewer claude` 只是因为结果文件是 Claude 兼容 schema（`review_output: [{file, line, summary, failure_scenario}]`），**不会调用 Claude CLI**；真正打分的是 `JUDGE_MODEL`。
+- 108 口径：`main 39 + small69 69`；21plus 4 是 small69 的子集，可单独复跑作专项参考。
+- **评测读取 `reviews_all.json`，不读 `reviews_eval.json`**：bridge 和离线转换脚本（`scripts/aacr_v2_from_reviewpi.py`）都把 `reviews_all.json` 的全量 findings 映射成结果文件。`reviews_eval.json` 是产物侧 presentation 过滤后的子集；如果改读它，需要另行离线重算（本仓未内置该脚本，历史分析见下）。
+
+### 结果文件格式与两种接入方式
+
+```
+<results-dir>/<safe_id>.json     # safe_id = instance_id.replace("/", "__")
+{
+  "status": "ok",
+  "review_output": [
+    {"file": "...", "line": 42, "summary": "...", "failure_scenario": "..."}
+  ],
+  "token_usage": {...}          # 可选，成本统计用
+}
+```
+
+1. **一步式（推荐）**：`aacr_reviewpi_bridge.py` / `aacr_v2.py review` 直接跑 review-pi，读顶层合并后的 `reviews_all.json`，按 finding 映射（`summary=title`，`failure_scenario=description`，路径归一）。
+2. **分离式**：review-pi 已在外层跑完时：
+   ```bash
+   python scripts/aacr_v2_from_reviewpi.py \
+     --tasks-root <tasks-root> --results-dir <results-dir>
+   python scripts/aacr_v2.py eval --results-dir <results-dir>
+   ```
+   要求 taskId 使用 `<safe_id>`。
+
+## ReviewBench 流程
+
+数据与官方离线 judge 位于 `vendor/reviewbench/`（GitHub `review-bench/ReviewBench`，commit 见 `deps.lock`，MIT）。仓库只 vendor golden / manifest / test set / judge 脚本；PR 仓库快照与 diff 不入库，按需拉取到 `work/reviewbench/`。
+
+1. 准备快照与 diff（从 `review-bench/<owner>_<repo>` 镜像 fetch base/head）：
+   ```bash
+   # 测试集 25 PR 全量
+   python scripts/reviewbench_prepare.py --set test
+   # 或按变更行数筛一个 PR 冒烟（1000+ 行）
+   python scripts/reviewbench_prepare.py --set test --min-changed-lines 1000 --max-changed-lines 3000 --limit 1
+   ```
+   产物：`work/reviewbench/repos/<owner>__<repo>/<head8>/`、`work/reviewbench/diffs/<pr_key>.patch`、`work/reviewbench/prepared-test.json`（全量 `--set full` 写 `prepared.json`）。
+2. 渲染配置并跑 review-pi：
+   ```bash
+   python scripts/render_config.py --template configs/crb-current-balanced.json --out work/configs/crb-current-balanced.json
+   python scripts/run_reviewbench.py --arm rb-smoke --config work/configs/crb-current-balanced.json --prepared work/reviewbench/prepared-test.json --concurrency 1
+   ```
+   读取 `runs/reviews_all.json`（全量口径），输出 ReviewBench judging input 到 `work/reviewbench/runs/<arm>/candidates/<pr_key>.json`。
+3. 调官方离线 judge（Node/tsx，独立依赖在 `vendor/reviewbench/node_modules`；`bootstrap` 会执行 `npm ci`）：
+   ```bash
+   python scripts/reviewbench_judge.py --arm rb-smoke --provider openai --model deepseek-v4-pro
+   ```
+   judge 网关从 `.env` 的 `JUDGE_BASE_URL` / `JUDGE_API_KEY` 读取（可用 `REVIEWBENCH_JUDGE_PROVIDER` / `REVIEWBENCH_JUDGE_MODEL` / `REVIEWBENCH_JUDGE_BASE_URL` / `REVIEWBENCH_JUDGE_API_KEY` 覆盖）；模型配置写入隔离的 `work/reviewbench/judge-home/models.json`。官方榜单 judge 是 Claude Sonnet 5，本地用其他模型时分数只作内部口径，报告必须记录实际 judge 模型。
+4. 归档报告：
+   ```bash
+   python scripts/reviewbench_report.py --arm rb-smoke
+   ```
+   输出 `results/YYYY-MM-DD-reviewbench-<arm>/{summary.json,report.md}`。
+
+说明：ReviewBench 全量 219 PR / 187 仓库，测试集 25 PR；仓库体积较大，建议先 test set 闭环再跑全量。`--jsonl` 等产物命名不涉及本 benchmark；结果口径为 grounded/augmented precision/recall（ReviewBench 官方 scorer）。
+
+## 历史实验数据
+
+### 1. 已归档报告（git 跟踪，随仓复制）
+
+| 目录 | 内容 / 关键文件 | 关键结论 |
+|---|---|---|
+| `results/2026-12-16-crb-two-arms/` | A/B 两臂报告、`crb-filtered-b-report.md`、`crb-b-vs-filtered-b.md`、`crb-two-arm-comparison.md`、`crb-vs-official-leaderboard.md`、`gt-location-analysis.md`、`gt-local-anchors-v2.json` | CRB 50 PR：A balanced+skip，B precision+noskip，filtered-B 离线去 test；含三判官分数、文件数桶、GT 位置分析、榜单对照 |
+| `results/2026-12-16-crb-glm54/` | `crb-glm54-report.md`、`crb-glm54-report-summary.json` | glm-5.4 balanced+noskip，三判官（deepseek-v4-pro / tencent/deepseek-v4.1-flash / qwen3.8-flash） |
+| `results/2026-12-17-crb-dsv41/` | `crb-dsv41-report.md`、`crb-dsv41-filtered-offline.md`、`crb-dsv41-report-summary.json` | DeepSeek-v4.1-flash balanced+noskip（单判官 deepseek-v4-pro）+ 离线去 44 条 test 意见重算 |
+| `results/2026-12-17-model-output-analysis/` | `model-output-analysis.md` | A/B/GLM/DSV41 四臂产出规模、类别、token、工具调用、与 A 的重合度对比 |
+| `results/2026-12-17-aacr-precision-skip-glm54/` | `summary.md`、`summary.json`、`metrics-{main,small69,21plus}-deepseek-v4-pro.json`、`rm02-108-comparison.md` | AACR glm-5.4 precision-skip 108 结果与 RM-02 历史对照 |
+| `results/2026-12-19-aacr-tier-dsv41/` | `summary.md`、`summary.json`、`metrics-{precision,balanced,recall}-{main,small69,21plus}-deepseek-v4-pro.json`、`rm02-108-comparison.md`、`aacr-tier-fp-analysis.md`、`aacr-tier-fp-analysis-summary.json` | AACR 三档对照（reviewPriority.mr = precision/balanced/recall，tencent/deepseek-v4.1-flash，skip=true，1 rep，单判官 deepseek-v4-pro 单轮）+ RM-02 历史对照；FP 根因分析：真实但非 GT 51.3% + 同根因文件级漏匹配 22.3%、文件级 judge 与跨文件匹配机制、confidence 校准 |
+| `results/2026-12-19-crb-tier-dsv41/` | `crb-tier-{precision,balanced,recall}-report.md`、`crb-tier-*-report-summary.json`、`crb-tier-3arm-comparison.md`、`crb-tier-vs-2026-12-16-two-arms-all.md`、`crb-tier-root-cause-analysis.md`、`crb-tier-root-cause-analysis-summary.json` | CRB 50 PR 三档对照（同模型/同 skip/单判官 deepseek-v4-pro 判一次）：strict/core/all profile + 文件数桶 + 成本 + 历史 DSV41 对照 + 与 2026-12-16 两臂的 all profile 两次对照；根因分析：FP 性质分类（约 70% 为 valid_not_in_golden）、置信度/仿真、过程证据、`reviews_all` vs `reviews_eval` 口径对比 |
+| `results/2026-12-22-crb-salience-1a-1b/` | `crb-salience-1a-1b-report.md`、`crb-salience-1a-1b-summary.json` | CRB balanced prompt-only 实验 1A/1B（`limits.priorityExperiment = salience-1a / salience-1b`，tencent/deepseek-v4.1-flash，skip=true，单判官 deepseek-v4-pro）：1A 高信号+confidence 刻度+同根因合并（core P48.1/R47.5/F2 47.6）；1B 放宽门槛并取消 <0.5 硬抑制（core P37.2/R54.4/F2 49.8）；均未超 baseline F2 51.6，含 token/判分完整性归档 |
+| `results/2026-12-22-crb-precision-confidence/` | `crb-precision-confidence-report.md`、`crb-precision-confidence-summary.json` | CRB precision 单变量实验 `precision-confidence`（只替换 confidence 概念/刻度，无高信号门槛/无同根因合并，tencent/deepseek-v4.1-flash，skip=true，单判官 deepseek-v4-pro）：TP/FN 不变、FP 202→237、core P31.5→28.2/R58.9/F1 41.1→38.1/F2 50.2→48.3，token 43.83M→49.23M（+12.3%）；新刻度分数通胀且校准变差（AUC .760→.746、0.8+行精度 73%→50%），离线阈值重放 best core F2 49.7 低于基线；含置信度分布/校准/阈值对照与判分完整性 |
+| `results/2026-12-22-reviewbench-rb-smoke-chronicle/` | `report.md`、`summary.json` | ReviewBench 冒烟（1 个 1000+ 行 PR：`mheuss/chronicle#14`，1529 变更行 / 14 文件 / Rust；review-pi 3 片，9 findings；judge deepseek-v4-pro 单轮）：Grounded P/R 0.0/0.0（2 条匹配到 golden FP），Augmented P/R 77.8/41.2，Augmented F1 53.8；非榜单口径 |
+| `results/2026-12-23-aacr-p-phase6-refute/` | `aacr-p-phase6-refute-report.md`、`aacr-p-phase6-refute-summary.json`、`metrics-phase6-refute-{main,small69}-deepseek-v4-pro.json` | AACR-Bench v2 precision 补测 `phase6-refute-ranked` + `findingSelection=shadow`（tencent/deepseek-v4.1-flash，skip=true，单判官 deepseek-v4-pro 单轮）：108 口径 P 40.4→41.8 / R 28.0→29.0 / Balanced 33.0→34.2，findings 436→431，token 70.52M→76.17M（+8.0%）；main 38.7/27.3/32.0、small69 45.3/30.7/36.6；含 429 重试补齐与 shadow/verification 审计 |
+| `results/2026-12-23-crb-r-phase6-refute/` | `crb-r-phase6-refute-report.md`、`crb-r-phase6-refute-summary.json`、`evaluations-deepseek-v4-pro.json` | CRB recall 50 PR `phase6-refute-ranked` + `findingSelection=shadow`（tencent/deepseek-v4.1-flash，skip=true，单判官 deepseek-v4-pro）：core 22.9/68.4/34.3/49.0 → 22.6/63.3/33.3/46.5（P −0.3 / R −5.1 / F2 −2.5pp，明显回退）；findings 515→490，token 43.86M→48.55M（+10.7%），均时 214.9→296.8s；522 条 verdict 中 hard pass=false 24，shadow 丢 51（不影响官方） |
+| `results/2026-12-23-crb-p-phase6-refute-small12/` | `crb-p-phase6-refute-small12-report.md`、`crb-p-phase6-refute-small12-summary.json`、`evaluations-deepseek-v4-pro.json` | CRB precision 分层小样本 12 PR（4 后置拦截 + 4 token 异常 + 2 保留未匹配 + 2 对照）带 verdict 持久化的 `phase6-refute-ranked` + shadow：同 12 PR core 基线 30.6/68.4/42.3/54.9 → 34.1/76.3/47.2/61.2（+3.5/+7.9/+4.9/+6.3pp），但全量 P 同子集仅 26.8/57.9/36.7/47.0（采样方差大，不外推）；findings 95、token 12.48M、verdict 107、shadow 丢 3 |
+
+### 2. CRB 历史成绩速查
+
+口径：官方 judge 管线、`all` profile、F2（β=2）；除注明外判官为 `deepseek-v4-pro` 单判官。
+
+| 实验 | 生成模型 / 配置 | P | R | F1 | F2 | 备注 |
+|---|---|---:|---:|---:|---:|---|
+| A | deepseek-v4-flash · balanced + skip=true | 31.8 | 61.8 | 42.0 | 52.0 | 三判官 all F2 50.9–52.1；366 findings |
+| B | deepseek-v4-flash · precision + skip=false | 34.5 | 57.2 | 43.0 | 50.6 | 三判官 all F2 50.6–53.1；323 findings（23 test） |
+| filtered-B | 同 B，判分前离线去 test 路径意见（323→300） | 36.0 | 56.6 | 44.0 | 50.8 | hy4 all F2 47.5 / MiniMax 51.0 |
+| GLM-5.4 CRB | tencent/glm-5.4 · balanced + skip=false | 25.5 | 56.6 | 35.1 | 45.5 | 403 findings（32 test），27.76M tokens；另两判官 all F2 47.0 / 45.7 |
+| DSV41 CRB | tencent/deepseek-v4.1-flash · balanced + skip=false | 26.9 | 63.6 | 37.8 | 50.0 | strict F2 50.5 / core 51.1；447 findings（44 test），57.09M tokens |
+| DSV41 filtered | 同 DSV41，离线去 44 条 test 意见 | 27.7 | 59.0 | 37.7 | 48.1 | 去 test 意见后 P +0.8pp、R −4.6pp、F2 −1.9pp |
+| CRB tier precision（skip） | tencent/deepseek-v4.1-flash · precision + skip=true | 32.4 | 56.1 | 41.1 | 48.9 | 334 findings，43.8M tokens；strict F2 50.9 / core 50.2；单判官 deepseek-v4-pro |
+| CRB tier balanced（skip） | tencent/deepseek-v4.1-flash · balanced + skip=true | 28.4 | 62.4 | 39.1 | 50.4 | 409 findings，41.8M tokens；strict F2 51.5 / core 51.6；三 profile F2 最高 |
+| CRB tier recall（skip） | tencent/deepseek-v4.1-flash · recall + skip=true | 23.7 | 65.3 | 34.8 | 48.4 | 515 findings，43.9M tokens；strict F2 48.6 / core 49.0 |
+
+- 榜单参考：官方 Overall=F2；A/B 的 F2 中位约 52.1/51.0，按 F2 约在官方榜单 #9–#12 区间（但数据是 50 PR 子集、判官不同，不能直接横比）。详见 `crb-vs-official-leaderboard.md`。
+- GT 位置分析：173 条 golden 中测试文件相关约 11 条（6.4%），72.3% 代码 token 在 diff 变更/上下文行内。详见 `gt-location-analysis.md`。
+
+### 3. AACR-Bench v2 历史（108 口径）
+
+108 = main 39（`iterF91-108-c14def.jsonl`）+ small69 69（`iterF91-108-small69.jsonl`）。判官均为 `deepseek-v4-pro` 单判官，单轮文件级语义匹配。
+
+| 实验 | 模型 | 说明 | P | R | B | 生成意见 | 覆盖 GT / 676 |
+|---|---|---|---:|---:|---:|---:|---:|
+| RM-02 precision | deepseek-v4.1-flash | 3 reps 均值（主集 3 rep × 同一 small69） | 35.0 | 29.5 | 32.0 | 515 | 200 |
+| RM-02 balanced | deepseek-v4.1-flash | 3 reps 均值 | 33.8 | 35.4 | 34.6 | 633 | 239 |
+| RM-02 recall | deepseek-v4.1-flash | 3 reps 均值 | 26.5 | 39.2 | 31.6 | 906 | 265 |
+| RM-02 combo | deepseek-v4.1-flash | 3 reps 均值 | 27.8 | 40.7 | 33.0 | 902 | 275 |
+| RM-02 precision-skip | deepseek-v4.1-flash | 3 reps 均值 | 42.0 | 28.3 | 33.8 | 420 | 191 |
+| RM-02 precision-skip | zhipu/glm-5.4 | 1 rep | 42.7 | 24.3 | 30.9 | 370 | 164 |
+| 2026-12-19 tier precision | tencent/deepseek-v4.1-flash | 1 rep，skip=true，三臂只差 `reviewPriority.mr`（基线 `fix/0.8-stability`） | 40.4 | 28.0 | 33.0 | 436 | 189 |
+| 2026-12-19 tier balanced | tencent/deepseek-v4.1-flash | 1 rep，skip=true | 38.3 | 34.2 | 36.1 | 548 | 231 |
+| 2026-12-19 tier recall | tencent/deepseek-v4.1-flash | 1 rep，skip=true | 33.5 | 37.6 | 35.4 | 693 | 254 |
+
+glm-5.4 precision-skip 分集：main 39 条 / 190 findings → P39.5 / R23.5 / B29.5；small69 69 条 / 180 → P46.1 / R25.1 / B32.5；21plus 专项 4 条 / 29 → P51.7 / R30.2 / B38.1。
+
+2026-12-19 三档对照分集（tencent 路由，skip=true）见 `results/2026-12-19-aacr-tier-dsv41/summary.md`；同 skip 口径的历史对照臂为 RM-02 precision-skip（42.0 / 28.3 / 33.8）。
+
+**`reviews_all` vs `reviews_eval` 离线对比**（不重跑 judge，仅按现有逐条匹配结果过滤到 `reviews_eval` 子集后重新去重）：
+
+| 实验 | all P/R/B | eval P/R/B | B 变化 |
+|---|---|---|---:|
+| RM-02 precision | 35.0 / 29.5 / 32.0 | 38.0 / 25.0 / 30.2 | -1.8pp |
+| RM-02 balanced | 33.8 / 35.4 / 34.6 | 37.6 / 30.9 / 33.9 | -0.7pp |
+| RM-02 recall | 26.5 / 39.2 / 31.6 | 35.6 / 33.6 / 34.5 | +2.9pp |
+| RM-02 combo | 27.8 / 40.7 / 33.0 | 37.0 / 35.6 / 36.2 | +3.2pp |
+| RM-02 precision-skip | 42.0 / 28.3 / 33.8 | 42.5 / 25.7 / 32.0 | -1.8pp |
+| glm-5.4 precision-skip | 42.7 / 24.3 / 30.9 | 42.0 / 22.5 / 29.3 | -1.6pp |
+
+结论：`reviews_eval` 主要滤掉补漏/泛化类意见；低输出高精度实验（precision / precision-skip）会因被滤掉的意见里有真实命中而略降，高输出的 recall/combo 会因大量 FP 被滤掉而上升。
+
+### 4. 本机原始产物（`work/`，gitignored；新机器 clone 不会有）
+
+- CRB 原始生成 / 官方 stage：
+  - `work/arms/a-balanced-noskip-glm54/`
+  - `work/arms/a-balanced-noskip-dsv41/`
+  - `work/official-a-glm54/`、`work/official-a-dsv41/`
+  - 2026-12-19 CRB 三档对照：`work/arms/tier-{precision,balanced,recall}/`、`work/official-tier-{precision,balanced,recall}/`（生成 1 rep + 单判官 deepseek-v4-pro 一次判分）
+  - 两臂 A/B 的原始 run 产物未保留在本机 `work/`，历史数据以 `results/2026-12-16-crb-two-arms/` 报告和 summary 为准。
+- AACR：
+  - `work/aacr/results/iterF91-108/reviewpi/20261217-rm02-precision-skip-glm54-{main,small69,21plus}/`
+  - `work/aacr/results/iterF91-108/reviewpi/20261219-tier-{precision,balanced,recall}-dsv41-{main,small69,21plus}/`（2026-12-19 三档对照，9 个 run；生成 1 rep + 单轮判分）
+  - 每个 run 下：`<safe_id>.json`（给 judge 的结果）、`metrics_claude_*.json`（逐条匹配明细）、`.reviewpi/tasks/<safe_id>/runs/reviews_all.json` / `reviews_eval.json`、`.reviewpi/tasks/<safe_id>/audit/*.json`、`.reviewpi/diff/`。
+  - `work/configs/` 下是已渲染的运行配置（含 key，勿提交）。
+
+### 5. 外部历史数据（不在本仓，需本机已有对应目录）
+
+AACR 早期实验保留在外部 `D:\Project\bench\aacr-bench\evaluation\results\iterF91-108\reviewpi\`：
+
+- `20261214-rm02-{precision,balanced,recall,combo,precision-skip}-rep{1,2,3}`：RM-02 主集 39 的 3 reps
+- `20261214-rm02-small-{precision,balanced,recall,combo,precision-skip}`：RM-02 small69
+- `20261215-rm02-21plus-*-rep1`：RM-02 21+ 专项
+- `20261214-s09loose-*`、`20261214-s09strict-drift`、`20261210-*`、`20261207-p-strict-full108`、`20261208-defaults-108*`、`20261130-*`、`20261201-*`、`20261202-c14-*` 等更早的 108 / 39 / 小集实验。
+- 每个实验目录下通常按 `judge-deepseek-v4-pro/`、`judge-glm-5.3-flash/`、`judge-MiniMax-M3.1-Flash/` 或 `judge-qwen3.8-flash/` 分判官保存 `metrics_claude_*.json`；任务产物在 `.reviewpi/tasks/`。注意：20261214 RM-02 及之后的任务有 `reviews_eval.json`；更早的 20261130/1201/1207/1208 任务没有 `reviews_eval.json`，只能读 `reviews_all.json` / 已有 metrics。
+- 其他外部参考目录：
+  - `D:\Project\bench\aacr-bench\evaluation\repo`：AACR 仓库 clone 缓存（可作 `--repo-dir`）
+  - `D:\Project\bench\code-review-benchmark`：CRB 官方上游仓（原始数据/脚本来源）
+
+## 配置模板说明
+
+| 配置 | 模型 | priority / 测试 / 关键参数 |
+|---|---|---|
+| `configs/init-default.jsonc` | deepseek-v4-flash | 默认模板（不做实验口径覆盖） |
+| `configs/crb-current-balanced.json` | deepseek-v4-flash | `reviewPriority.mr=balanced`，`testFiles.skip=true`，A 臂 |
+| `configs/crb-precision-noskip.json` | deepseek-v4-flash | `reviewPriority.mr=precision`，`testFiles.skip=false`，B 臂 |
+| `configs/crb-glm54-balanced-noskip.json` | tencent/glm-5.4 | balanced + skip=false，stripModelPrefix=false |
+| `configs/crb-dsv41-balanced-noskip.json` | tencent/deepseek-v4.1-flash | balanced + skip=false，stripModelPrefix=false |
+| `configs/aacr-rm02-precision-skip-dsv41.jsonc` | deepseek-v4.1-flash | RM-02 precision-skip，split `maxFilesPerShard=5/maxShards=15` |
+| `configs/aacr-rm02-precision-skip-glm54.jsonc` | zhipu/glm-5.4 | RM-02 precision-skip，stripModelPrefix=false |
+| `configs/aacr-tier-precision-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 三档对照 P 臂：`reviewPriority.mr=precision`，skip=true，stripModelPrefix=false |
+| `configs/aacr-tier-balanced-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 三档对照 B 臂：`reviewPriority.mr=balanced`，skip=true，stripModelPrefix=false |
+| `configs/aacr-tier-recall-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 三档对照 R 臂：`reviewPriority.mr=recall`，skip=true，stripModelPrefix=false |
+| `configs/crb-tier-precision-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 CRB 三档对照 P 臂：`reviewPriority.mr=precision`，skip=true，stripModelPrefix=false，CRB baseline（mrSkip/boundary=null，maxShards=40） |
+| `configs/crb-tier-balanced-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 CRB 三档对照 B 臂：`reviewPriority.mr=balanced`，skip=true，stripModelPrefix=false，CRB baseline |
+| `configs/crb-tier-recall-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 CRB 三档对照 R 臂：`reviewPriority.mr=recall`，skip=true，stripModelPrefix=false，CRB baseline |
+
+带 `/` 的模型 id（`zhipu/glm-5.4`、`tencent/deepseek-v4.1-flash`）通常需 `reviewer.stripModelPrefix=false`；具体以网关是否接受裸 id 为准（裸 id 404 时保留前缀）。
+
+## 新增实验约定
+
+1. 新配置放 `configs/`，`apiKey` 保持空；运行前用 `render_config.py` 生成到 `work/configs/`。
+2. 生成/判分原始产物留在 `work/`；不要提交 `.env`、`work/configs/`、runs、快照、diff、judge cache。
+3. 有结论的实验在 `results/YYYY-MM-DD-<主题>/` 归档报告、summary JSON、必要 metrics；README 的“历史实验数据”表同步加一行。
+4. 记录清楚：模型、priority、test skip、split/boundary 参数、rep 数、判官模型、轮次、读取的是 `reviews_all` 还是其他口径。离线删/过滤类重算必须注明“不重跑 judge / 近似口径”。
+
+## 数据包与可移植性
+
+- `data/crb-offline/` 是自包含 50 PR 数据包（约 3.3 MB）：`diffs.zip`（89 diff）、`repo-snapshots.zip`（50 个 head 快照，无 `.git`）、`stats.json`/`rows.json`、`manifest.json`（sha256）。
+- `scripts/extract_data.py` 校验 manifest 并解包到 `work/crb-offline/`，为每个快照重新 `git init`（review-pi repo 工具需要 worktree）。
+- 重新生成数据包需要已准备好的 CRB 工作目录：`python scripts/build_data_bundle.py --source <prepared-crb-dir> --out data/crb-offline`。
+- 评测仓的脚本、数据包、vendor 代码可随仓迁移；`work/`、外部 `aacr-bench` 历史实验结果、`.env` 不会随仓迁移。
+
+## 评测系统与数据管理规范
+
+### 1. 仓库边界与版本管理
+
+- **产品仓 `ReviewAgent-pi`** 放 review-pi 代码与实验开关，并内嵌 **`bench/reviewAgent-bench/`** 管理评测脚本、vendor 的官方判分代码、配置模板、数据集和归档报告；评测运行产物 `work/`、`.env`、`.venv/` 与本地运行缓存不入库。
+- 本仓应配置远端（公司 Git / 私有 GitHub）并定期推送；当前为单机仓库时，`work/` 和外部历史数据尤其需要另行备份。
+- 每次实验/归档要能追溯到三类版本：
+  - 官方评测/vendor 上游 commit（见 `deps.lock`、`vendor/*/UPSTREAM.md`）；
+  - 被测 review-pi 的 commit 与分支/worktree；
+  - 数据集 sha256（`data/crb-offline/manifest.json`、`deps.lock`）。
+- `deps.lock`、`configs/`、`results/`、`vendor/`、`scripts/`、`README.md` 属于评测系统本体，随 Git 管理。
+
+### 2. 数据分层与保存策略
+
+| 层 | 内容 | 存放位置 | 是否入库 |
+|---|---|---|---|
+| 基准数据（只读） | CRB 50 PR diff/快照、golden；AACR v2 原始数据集 | `data/`、`vendor/aacr-bench/evaluation/data/` | 入库；按 manifest/sha256 校验，不原地修改 |
+| 实验定义与结论 | 配置模板、报告、summary JSON、逐例 metrics、必要 manifest | `configs/`、`results/YYYY-MM-DD-<主题>/` | 入库 |
+| 原始运行产物 | runs、tasks、`reviews_all/eval.json`、audit、judge cache、日志、渲染后含 key 的配置 | `work/` 或外部备份盘/NAS/对象存储 | 不入库 |
+
+具体约定：
+
+- `results/` 只放可读结论和小体积证据：报告、summary、关键 metrics、必要的 `reviews_all` 汇总与 manifest；不要提交整个 `work/`。
+- `work/` 清理或换机前，必须先确认对应实验的报告、summary、metrics 已归档到 `results/`，原始关键产物已备份到外部存储。
+- 外部 `D:\Project\bench\aacr-bench\evaluation\results\iterF91-108\reviewpi\` 的历史实验保持只读，不再改动；应维护一份历史索引（实验目录、模型、dataset、judge、metrics 路径），并把关键 metrics 复制进本仓 `results/`，避免只依赖某一台机器。
+- `work/configs/` 含渲染后的密钥，按敏感数据处理，禁止提交或随意外传。
+
+### 3. 实验生命周期与命名
+
+新实验固定按四步执行：
+
+1. **定义**：在 `configs/` 新增配置（`apiKey` 留空）；在 `results/YYYY-MM-DD-<主题>/` 建实验目录。
+2. **运行**：`render_config.py` 输出到 `work/configs/`；生成产物落 `work/arms/<arm>/` 或 `work/aacr/results/<...>/`。
+3. **判分**：CRB 必须走官方 step2 → step2_5 → step3 → `score_profiles.py`；AACR 走官方 judge。离线重算/过滤类结果必须标注“不重跑 judge / 近似口径”。
+4. **归档**：按上文“新增实验约定”落报告、`summary.json`、关键 metrics（必要时加 `manifest.json` 记录原始产物路径与校验和），并在 README 历史表登记。
+
+命名建议：`<日期>-<benchmark>-<模型或实验名>-<口径>`，例如 `2026-12-17-aacr-precision-skip-glm54`；同一实验的多个 judge/rep 放在同一目录下用文件名区分。实验元数据至少记录：日期、模型、review-pi 分支/commit、配置参数（priority/test skip/split 等）、rep 数、判官模型、轮次、读取口径（`reviews_all` / `reviews_eval`）、成本。
+
+### 4. 运行环境与凭据
+
+- 环境重建只依赖 `bootstrap.*` + `.env.example` + `deps.lock`；新机器按“给一个新分支的接入步骤”即可复现。
+- 被测分支通过 shell 环境变量 `REVIEW_PI_ROOT` / `REVIEW_PI_CLI` 指向对应 worktree，不修改评测仓默认路径。
+- 凭据只放 `.env`；`configs/` 中 `apiKey` 永远为空；`doctor.py` 只报告 set/missing。
+- 换 review-pi 分支/commit 后，先跑 `doctor.py` 和 1 个最小 smoke，再跑批量实验。
+
+### 5. 日常维护清单
+
+- 每次归档后：提交并推送本仓；确认 `work/` 中新增关键产物已备份。
+- 定期：检查外部历史数据索引、数据包校验、`deps.lock` 与上游版本一致性。
+- 对外引用成绩时，必须同时写清 benchmark、数据子集、判官模型、轮次、review-pi commit 与读取口径。
+
+## 安全
+
+- `configs/*.json` 中的 `apiKey` 为空；运行值只写入 `work/`（gitignored）。
+- **不要提交** `.env`、`apiKey`、judge cache、runs、快照、diff。
+- `.gitignore` 覆盖 `.env`、`work/`、runs、logs、zip（数据包 zip 已显式放行）。
+- `doctor.py` 只报告 key 的 set/missing，不回显值。
+
+## 已知限制
+
+- 官方 CRB step2 会用判官模型重写 finding 为候选，候选文本与原始 finding 不是 1:1，离线回映射不可靠。
+- 官方榜单是 1,050 scored PRs，本仓是 CRB offline 50 PR 子集，不能直接横比；判官模型也不同。
+- CRB GT 位置分析是启发式（官方 golden 无 file/line）；详见 `results/2026-12-16-crb-two-arms/gt-location-analysis.md`。
+- CRB step2_5 的 all-singletons 回退是官方设计内行为（不去重），报告需注明回退数；见 `vendor/crb-official/PATCHES.md`。
+- AACR 的 `reviews_eval` 离线替换成绩是用现有逐条匹配结果近似重算，不等价于重新 judge。

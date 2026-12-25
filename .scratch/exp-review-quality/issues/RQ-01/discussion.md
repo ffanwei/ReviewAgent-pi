@@ -246,3 +246,12 @@
   - 阈值平台：0.25/0.30 稳健（ΔF2 CI 均 >0，0.30 P 更高）；0.35 起 R recall 显著下降（ΔR CI [−8.75,−2.04]）且两份数据 ΔF2 CI 跨 0（P=0.948/0.868）；0.40 在 S12 ΔF2 点估为负（P=0.265）。
   - `style_nit` 叠加只让 R F2 +0.07pp、多丢 0.6pp recall，S12 无变化，不启用。
 - 结论：推荐参数 `minSalience=0.30 + dropReasonCodes=["duplicate_root_cause"]` 通过稳健性检查，继续 shadow；下一步跑 AACR P 带持久化独立集验证。
+
+## 2026-12-25 · bench 仓迁入 `bench/reviewAgent-bench/`
+
+- 来源：`D:\Project\bench\reviewAgent-bench`。迁入主仓 worktree 的 `bench/reviewAgent-bench/`，保留现有 `bench/aacr-bench-v2/`、`bench/experiments/` 历史归档不动。
+- 迁入范围：原 bench 仓全部 tracked 当前工作区内容（487 文件，含未提交的 vendor/README 修改）+ 明确应归档的未跟踪配置/结果（3 个 Phase 6 配置模板、`results/2026-12-19-aacr-tier-dsv41` 两份分析、`results/2026-12-22-*`、`results/2026-12-23-*`、`CLAUDE.md`）；共 507 文件、20.29 MB。
+- 排除：`.git/`、`.env`、`.venv/`、`work/`、`__pycache__/`、`node_modules/`、`review-result.json`（运行产物）；历史原始 `work/` 仍留在外部 bench 目录作为备份，不进入主仓。
+- 路径/文档适配：`bench/reviewAgent-bench/scripts/paths.py` 增加 in-tree 默认 `REVIEW_PI_ROOT`（主仓根目录）；更新 bench `README.md`/`CLAUDE.md`/`bootstrap.sh`；主仓 `bench/README.md` 增加活动 harness 索引、`docs/开发指南-仓库结构与文件职责.md` 更新说明；`map.md` 归档引用改为 `bench/reviewAgent-bench/...`；研究脚本 `20261223-verdict-threshold-calibration.py` 与 `20261223-crb-small12-inspect.mjs` 改为相对主仓路径并支持 `REVIEW_BENCH_ROOT` 覆盖；bench `.gitignore` 增加 `review-result.json`。
+- 验证：destination 无 `.git/.env/.venv/work/__pycache__/node_modules`；configs 模板 apiKey 均为空；Python 脚本 AST 解析通过；新 `paths.py` 解析 `REVIEW_PI_ROOT` 为当前主仓 worktree 且 `review-pi.js` 存在；嵌套 `.gitignore` 正确忽略 `work/`、`.env`、`.venv/`。外部原 bench 仓未改动，作为备份保留。
+- 补充：主仓 `AGENTS.md` 与 `CLAUDE.md` 已新增 Evaluation harness (bench) 说明，同步 harness 位置、默认 `REVIEW_PI_ROOT`、忽略目录/密钥边界及历史归档只读约定。

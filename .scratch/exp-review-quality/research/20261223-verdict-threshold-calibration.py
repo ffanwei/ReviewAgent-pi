@@ -31,7 +31,9 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-BENCH = Path("D:/Project/bench/reviewAgent-bench")
+# In-tree harness location; override with REVIEW_BENCH_ROOT to point at an old/external checkout.
+ROOT = Path(__file__).resolve().parents[3]
+BENCH = Path(os.environ.get("REVIEW_BENCH_ROOT", str(ROOT / "bench" / "reviewAgent-bench")))
 PROFILE_CATEGORIES = {
     "strict": frozenset({"bug", "security", "concurrency", "data", "api"}),
     "core": frozenset({"bug", "security", "concurrency", "data", "api", "perf", "test_gap", "doc_defect"}),
