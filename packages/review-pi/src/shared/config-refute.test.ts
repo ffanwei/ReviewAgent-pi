@@ -2,6 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import {
+  DEFAULT_LIMITS,
+  findingSelectionAppliesTo,
+  phase6RefuteAppliesTo,
+} from "./config-limits.js";
 import { ConfigError, loadConfig } from "./config.js";
 
 const temps: string[] = [];
@@ -23,9 +28,13 @@ function load(limits: string) {
   return loadConfig({ configPath: path }).config;
 }
 
-test("ADR-0157 配置缺省为 Phase 6 + 选择层 enforce，且不按原因码设 salience 阈值；新键可解析", () => {
+test("ADR-0157 配置缺省为 Phase 6 + 选择层 enforce（仅 precision 档），且不按原因码设 salience 阈值；新键可解析", () => {
   const defaults = load("{}");
-  expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked");
+  expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked-precision");
+  // 三档都启用的取值仍可显式配置（balanced / recall 需要阶段六时使用）。
+  expect(load(`{"priorityExperiment":"phase6-refute-ranked"}`).limits.priorityExperiment).toBe(
+    "phase6-refute-ranked",
+  );
   expect(defaults.limits.findingSelection.enabled).toBe(true);
   expect(defaults.limits.findingSelection.mode).toBe("enforce");
   expect(defaults.limits.findingSelection.maxPerPr).toBeNull();
@@ -73,4 +82,23 @@ test("非法 findingSelection.mode / verification.contextMode 显式报错", () 
   expect(() => load(`{"findingSelection":{"mode":"bogus"}}`)).toThrow(ConfigError);
   expect(() => load(`{"findingSelection":{"minSalienceByReasonCode":{"bogus":0.2}}}`)).toThrow(ConfigError);
   expect(() => load(`{"verification":{"contextMode":"bogus"}}`)).toThrow(ConfigError);
+  expect(() => load(`{"priorityExperiment":"phase6-refute-ranked-balanced"}`)).toThrow(ConfigError);
+});
+
+test("阶段六与选择层按档位生效：缺省只对 precision 档，phase6-refute(-ranked) 对三档都生效", () => {
+  const tiers = ["precision", "balanced", "recall"] as const;
+  for (const tier of tiers) {
+    // 产品缺省：只有 precision 档走阶段六独立核验与选择层。
+    expect(phase6RefuteAppliesTo(DEFAULT_LIMITS.priorityExperiment, tier)).toBe(tier === "precision");
+    expect(findingSelectionAppliesTo(DEFAULT_LIMITS.priorityExperiment, tier)).toBe(tier === "precision");
+    // 显式配置三档都启用。
+    expect(phase6RefuteAppliesTo("phase6-refute", tier)).toBe(true);
+    expect(phase6RefuteAppliesTo("phase6-refute-ranked", tier)).toBe(true);
+    expect(findingSelectionAppliesTo("phase6-refute-ranked", tier)).toBe(true);
+    // 关闭时三档都不生效。
+    expect(phase6RefuteAppliesTo("none", tier)).toBe(false);
+    expect(findingSelectionAppliesTo("none", tier)).toBe(false);
+  }
+  // phase6-refute 只做核验，不产生选择层。
+  expect(findingSelectionAppliesTo("phase6-refute", "precision")).toBe(false);
 });

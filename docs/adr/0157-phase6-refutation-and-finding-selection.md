@@ -1,6 +1,6 @@
 # 0157. Phase 6 反驳式核验与确定性全局选择层（P/B/R 三档）
 
-**状态**：已接受（2026-12-22，用户决策；已实现；2026-12-25 起切为 MR 默认主路径，见文末修订）
+**状态**：已接受（2026-12-22，用户决策；已实现；2026-12-25 起切为 MR 默认主路径，2026-12-26 起缺省只对 precision 档启用，见文末修订）
 **范围**：MR diff 默认主路径（precision / balanced / recall 三档，含 rule-skill 候选）；repo 扫描与 skill-only 首版 bypass。不改默认生成提示词、公开 `Finding` 契约、现有 `complete=false` / `maxRounds` 语义、呈现侧过滤口径。
 **依据**：`.scratch/exp-review-quality/research/20261222-phase6-refutation-ranking-plan.html`、`20261222-phase6-refutation-global-ranking-industry.md`；CRB 1A/1B 与 `precision-confidence` 归档报告。
 
@@ -110,3 +110,19 @@
 - **连带影响**：`enforce` 下全部意见被置信度门丢弃时，`reviews_all` 为空，收尾总结走「未发现缺陷」模板（此前为「未向平台上报任何检视意见」）；ADR-0056 的逐文件空 `reviewTips: []` 上报不变。离线回放 lane（`scripts/offline-replay`）固定 `priorityExperiment: "none"`，冻结 trace 不随产品缺省切换而失配。
 - **回滚**：配置 `limits.confidence.min: 0.5` 即恢复过滤（此时在 MR diff 主路径上由选择层执行）。
 - **同日后续决策：`findingSelection.minSalienceByReasonCode` 缺省改为 `{}`**（用户决策）。在取消置信度门后的口径下重算（两轮均要求零命中、零 GT 损失；不重跑 judge 的离线重算）：不设阈值时 P 41.69 / R 29.59 / Balanced 34.61（本轮）与 42.42 / 29.14 / 34.55（上一轮）；原四码缺省为 41.23 / 28.25 / 33.53（丢 9 条命中）与 43.92 / 28.85 / 34.82（丢 2 条命中）；两轮零损失的上限 `{ duplicate_root_cause: 0.25, low_salience: 0.20, style_nit: 0.18 }` 为 42.07 / 29.59 / 34.74 与 42.52 / 29.14 / 34.58，只多去掉 4 条 / 1 条非命中，且三个阈值都等于观测到的命中最小 salience，没有余量。因此缺省不再按原因码设阈值，选择层缺省只做事实硬丢、置信度门（缺省 0）与精确去重；`minSalienceByReasonCode` 仍可显式配置，解析结果只含用户给出的键（不再与缺省表合并）。同日另一项缺省调整 `genericReview.suppress.rules` 改为空，见 ADR-0140 修订。
+
+## 修订（2026-12-26，阶段六缺省只对 precision 档启用）
+
+- **决策**（用户决策）：`limits.priorityExperiment` 缺省由 `phase6-refute-ranked` 改为新增取值 `phase6-refute-ranked-precision`，阶段六独立核验与选择层只在 `reviewPriority.mr=precision` 时生效。`phase6-refute` / `phase6-refute-ranked` 的含义不变，仍对三档生效；balanced / recall 需要阶段六时显式配置。`config init` 模板与 `PiAgent.example.jsonc` 同步。
+- **依据**（AACR-Bench v2 iterF91-108，v2 数据集，judge `deepseek-v4-pro` 单轮；归档 `bench/reviewAgent-bench/results/2026-12-26-aacr-tier-default/`，precision 档见 `2026-12-26-aacr-p-default-shadow/`）：
+
+| 档位 | 未启用阶段六 | 启用阶段六 | Balanced 变化 |
+|---|---|---|---|
+| precision | 33.0（12-19 基线） | 35.37（12-26）；另两次为 34.2、34.7 | +1.2 到 +2.4，三次一致 |
+| balanced | 37.00（12-26，同分支关闭阶段六）；36.1（12-19 基线） | 33.48（12-26）；另一次为 32.0 | −3.5（同日同分支）；−2.6 到 −4.1 对基线 |
+| recall | 35.4（12-19 基线） | 37.00（12-26，单轮） | +1.6；CRB recall 档此前为回退（core F2 49.0 降到 46.5） |
+
+- **balanced 档**：同日同分支下，启用阶段六少 41 条意见、少 28 条命中，召回低 4.3 个点，token 多 27%；阶段六之后的选择层参数无法弥补（离线校准任何配置收益不超过 0.2 个 Balanced 点）。关闭阶段六的成绩与基线相当，说明回退来自阶段六本身。
+- **recall 档**：AACR 上单轮为正向，但幅度接近运行之间的波动，且 CRB 上为回退，证据不一致，暂不默认启用。
+- **实现**：`config-limits.ts` 新增 `phase6RefuteAppliesTo` 与 `findingSelectionAppliesTo`，`agent-review-loop.ts`、`review-pass.ts`、`review-run.ts` 统一通过它们判断是否启用，不再直接比较 `priorityExperiment === "phase6-refute-ranked"`。repo 扫描与 skill-only 仍然 bypass。
+- **回滚**：配置 `limits.priorityExperiment: "phase6-refute-ranked"` 即对三档都启用阶段六。

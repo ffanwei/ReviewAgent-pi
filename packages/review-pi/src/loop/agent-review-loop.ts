@@ -50,7 +50,7 @@ import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import { createDetachedUsageScope, type UsageScope } from "../observability/usage-ledger.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import type { GenericReviewLimits } from "../shared/config-limits.js";
-import { reviewPriorityFor } from "../shared/config-limits.js";
+import { phase6RefuteAppliesTo, reviewPriorityFor } from "../shared/config-limits.js";
 import {
   filterGenericSuggestions,
   mergeGenericReviewSuppressions,
@@ -452,11 +452,12 @@ export async function runAgentReviewLoop(
       ? "precision"
       : reviewPriorityFor(inputs.reviewMode, runtime.limits.reviewPriority);
   // ADR-0157：仅 MR diff 默认主路径（含 rule-skill 候选）启用；repo / skill-only bypass。
+  // 是否作用于当前档位由 priorityExperiment 决定：缺省只对 precision 档启用（修订 2026-12-26）。
   const priorityExperiment = runtime.limits.priorityExperiment;
   const refuteEnabled =
     inputs.reviewMode !== "repo" &&
     inputs.skillOnly !== true &&
-    (priorityExperiment === "phase6-refute" || priorityExperiment === "phase6-refute-ranked");
+    phase6RefuteAppliesTo(priorityExperiment, reviewPriority);
   const verifierLimits = runtime.limits.verification;
   const refuteCleanPack = refuteEnabled && verifierLimits.contextMode === "clean-pack";
   // 轮次上限（ADR-0046）：配置驱动；最后一轮强制 complete（见 advancePhase）

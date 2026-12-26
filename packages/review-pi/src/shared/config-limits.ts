@@ -536,8 +536,10 @@ export interface ReviewPriorityLimits {
 }
 
 /**
- * 实验杠杆（**仅实验，不产品化**）：combo-type-gate（RM-02）与 salience-1a（RQ-01）。
- * 不进配置模板 / 示例 / ADR；实验结束后删除或另立产品决策。
+ * 检视优先级实验杠杆。combo-type-gate（RM-02）与 salience-1a / 1b、precision-confidence
+ * （RQ-01）仅实验、不产品化；Phase 6 反驳核验一族（`phase6-*`）自 ADR-0157 起为产品能力：
+ * - `phase6-refute` / `phase6-refute-ranked`：precision / balanced / recall 三档都生效；
+ * - `phase6-refute-ranked-precision`：只在 precision 档生效（产品缺省，ADR-0157 修订 2026-12-26）。
  */
 export type PriorityExperiment =
   | "none"
@@ -546,7 +548,8 @@ export type PriorityExperiment =
   | "salience-1b"
   | "precision-confidence"
   | "phase6-refute"
-  | "phase6-refute-ranked";
+  | "phase6-refute-ranked"
+  | "phase6-refute-ranked-precision";
 
 export interface FindingSelectionScoringLimits {
   readonly weights: {
@@ -607,6 +610,37 @@ export function reviewPriorityFor(
   limits: ReviewPriorityLimits,
 ): ReviewPriorityMode {
   return reviewMode === "repo" ? limits.repo : limits.mr;
+}
+
+/**
+ * Phase 6 反驳核验是否作用于当前档位（ADR-0157 修订 2026-12-26）。
+ * `phase6-refute-ranked-precision` 只在 precision 档生效；`phase6-refute` /
+ * `phase6-refute-ranked` 对三档都生效。repo 扫描与 skill-only 的 bypass 由调用方判断。
+ */
+export function phase6RefuteAppliesTo(
+  experiment: PriorityExperiment,
+  priority: ReviewPriorityMode,
+): boolean {
+  switch (experiment) {
+    case "phase6-refute":
+    case "phase6-refute-ranked":
+      return true;
+    case "phase6-refute-ranked-precision":
+      return priority === "precision";
+    default:
+      return false;
+  }
+}
+
+/** 确定性全局选择层是否作用于当前档位：带排序产物的 Phase 6 变体才会产生选择审计。 */
+export function findingSelectionAppliesTo(
+  experiment: PriorityExperiment,
+  priority: ReviewPriorityMode,
+): boolean {
+  return (
+    experiment === "phase6-refute-ranked" ||
+    (experiment === "phase6-refute-ranked-precision" && priority === "precision")
+  );
 }
 
 /**
@@ -836,9 +870,11 @@ export const DEFAULT_LIMITS: Limits = {
   // 检视优先级（ADR-0155）：MR 缺省 precision（字节冻结现行行为），
   // repo 缺省 balanced。
   reviewPriority: { mr: "precision", repo: "balanced" },
-  // MR diff 主路径默认：Phase 6 核验 + 选择层（enforce）。选择层缺省只做事实硬丢、
-  // 置信度门与精确去重，不按原因码或 salience 阈值丢弃（2026-12-26，ADR-0157 修订）。
-  priorityExperiment: "phase6-refute-ranked",
+  // MR diff 主路径默认：Phase 6 核验 + 选择层（enforce），且只对 precision 档启用
+  // （2026-12-26，ADR-0157 修订：阶段六在 AACR 上对 balanced 档是回退，recall 档证据不一致）。
+  // balanced / recall 需要阶段六时显式配置 "phase6-refute-ranked"。
+  // 选择层缺省只做事实硬丢、置信度门与精确去重，不按原因码或 salience 阈值丢弃。
+  priorityExperiment: "phase6-refute-ranked-precision",
   findingSelection: {
     enabled: true,
     mode: "enforce",
@@ -1914,10 +1950,11 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     priorityExperimentRaw !== "salience-1b" &&
     priorityExperimentRaw !== "precision-confidence" &&
     priorityExperimentRaw !== "phase6-refute" &&
-    priorityExperimentRaw !== "phase6-refute-ranked"
+    priorityExperimentRaw !== "phase6-refute-ranked" &&
+    priorityExperimentRaw !== "phase6-refute-ranked-precision"
   ) {
     throw new ConfigError(
-      `${CONFIG_FILE_NAME}: limits.priorityExperiment must be "none", "combo-type-gate", "salience-1a", "salience-1b", "precision-confidence", "phase6-refute" or "phase6-refute-ranked" (got ${describe(priorityExperimentRaw)})`,
+      `${CONFIG_FILE_NAME}: limits.priorityExperiment must be "none", "combo-type-gate", "salience-1a", "salience-1b", "precision-confidence", "phase6-refute", "phase6-refute-ranked" or "phase6-refute-ranked-precision" (got ${describe(priorityExperimentRaw)})`,
     );
   }
   const priorityExperiment: PriorityExperiment =

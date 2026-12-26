@@ -358,3 +358,49 @@
 - 测试调整：原依赖缺省抑制规则的四个用例（`generic-review-policy`、`coverage-repair`、`repo-spike/run`、`review-run` 审计键序）改为显式配置规则，继续测抑制机制；新增「缺省不抑制」与「配置规则后 `genericReview` 审计键的位置」两条断言。规则为空时审计不出现 `genericReview` 键，与此前显式配置 `rules: []` 的行为一致。
 - 验证：全量 vitest `156 files / 1774 passed / 1 skipped`，typecheck 与 build 通过，`test:replay` 6/6，根包 12 通过。
 - 提交：置信度门并入选择层为 `6dfd209`；本段对应其后一个提交。
+
+## 2026-12-26 · AACR balanced 档补测与选择层离线校准
+
+- 运行：AACR balanced 档 108（main 39 + small69 69），当前默认参数（阶段六 + 选择层 enforce，阈值为空，`confidence.min=0`，不抑制 genericReview），review-pi `a834425`，生成与判分并发 5，judge `deepseek-v4-pro` 单轮。模板 `bench/reviewAgent-bench/configs/aacr-default-balanced-dsv41.jsonc`。结果目录 `work/aacr/results/iterF91-108/reviewpi/20261226-tier-b-{main,small69}`（未归档到 results）。
+  - 官方：P 37.60 / R 30.18 / Balanced 33.48，findings 500，命中 188，GT 204/676，token 91.65M，平均 247.4s；main 35.60 / 29.90 / 32.50（267 条），small69 39.91 / 30.45 / 34.59（233 条）。
+  - 对比基线（2026-12-19，未启用阶段六）38.3 / 34.2 / 36.1：Balanced −2.6，召回 −4.0；与 2026-12-25 的 35.4 / 29.1 / 32.0 方向一致。
+  - 与同日 precision 档（42.15 / 30.47 / 35.37，446 条，命中 188）相比：balanced 多 54 条意见，命中数相同，精确率低 4.6，Balanced 低 1.9，token 多 26%。
+  - 阶段六审计：verdicts 579，pass 515 / fail 64（11.1%）；fail 原因 wrong_claim 27、out_of_hunk 14、impossible_failure_path 12、not_introduced 10、evidence_insufficient 1；12-25 轮为 610 / 541 / 69（11.3%）。基线中原阶段六的 VERIFICATION_FAILED 只有 2 条（precision 档 4 条）。
+- 选择层离线校准（`research/20261226-aacr-b-selection-calibration.{md,py,json}`；不重跑 judge 的离线重算，两轮联合穷举 218 万组）：
+  - 两轮都不丢命中的最优为 `style_nit < 0.2`，每轮只多去掉 1 条非命中，平均 Balanced +0.03。
+  - 每轮最多丢 1 条命中的最优为 `none < 0.42` + `style_nit < 0.2`，平均 +0.18，且一轮上升、另一轮下降；不限损失的最优平均 +0.20。
+  - 全局 `minSalience` 最多 +0.03；`dropReasonCodes` 最多 +0.11；`maxPerPr` 任何取值都降低分数（N=20：32.93 / 31.96）；`confidence.min` 任何大于 0 的取值都降低分数（0.5：31.78 / 30.47）。
+  - 原因：命中分布在整个 salience 区间，`low_salience` 与 `duplicate_root_cause` 的命中最小 salience 为 0.15，没有可安全丢弃的区间。
+- 结论：balanced 档在阶段六之后，选择层的最优配置就是当前默认值；相对基线的下降来自阶段六的驳回（选择层之前）。被驳回的候选没有判分标签，无法离线评估，需通过「关闭阶段六的 balanced 档对照」或调整阶段六对 balanced 档的规则来处理。
+- 进行中：recall 档（同配置，`reviewPriority.mr=recall`，模板 `aacr-default-recall-dsv41.jsonc`）；计划中：balanced 档关闭阶段六的对照（模板 `aacr-balanced-no-phase6-dsv41.jsonc`）。
+
+## 2026-12-26 · AACR recall 档补测与三档默认参数对比
+
+- recall 档运行：108（main 39 + small69 69），产品默认筛选参数，`reviewPriority.mr=recall`，review-pi `a834425`，生成与判分并发 5，judge `deepseek-v4-pro` 单轮。模板 `bench/reviewAgent-bench/configs/aacr-default-recall-dsv41.jsonc`。
+  - 官方：P 34.46 / R 39.94 / Balanced 37.00，findings 708，命中 244，GT 270/676，token 76.94M，平均 240.2s；main 31.50 / 39.00 / 34.85（381 条），small69 37.92 / 40.90 / 39.35（327 条）。
+  - 对比基线（2026-12-19）33.5 / 37.6 / 35.4：P +0.96、R +2.34、Balanced +1.60；单轮结果。CRB recall 档在 2026-12-23 为回退（core F2 49.0→46.5），recall 档证据尚不充分。
+  - 阶段六审计：verdicts 742，pass 709 / fail 33（4.4%）；fail 原因 impossible_failure_path 17、wrong_claim 14、out_of_hunk 1、evidence_insufficient 1；recall 档不对 `not_introduced` 作硬性驳回。
+- 三档默认参数对比（12-26 同日）：recall 37.00 > precision 35.37 > balanced 33.48；基线排序为 balanced 36.1 > recall 35.4 > precision 33.0。
+  - balanced 与 precision 命中数相同（188），多 54 条意见、token 多 26%；被阶段六驳回比例 precision 8.6%、balanced 11.1%、recall 4.4%。
+  - 默认参数下 `reviews_all` 与 `reviews_eval` 的意见集合逐任务一致（两档共 215 个任务）。
+- 归档：`bench/reviewAgent-bench/results/2026-12-26-aacr-tier-default/`（report + summary + balanced / recall 各两份 metrics），bench README 已登记。
+- 待补充：balanced 档关闭阶段六的对照（模板 `aacr-balanced-no-phase6-dsv41.jsonc`，已在 recall 档之后启动）。
+
+## 2026-12-26 · balanced 档关闭阶段六的对照：回退来自阶段六
+
+- 运行：balanced 档 108，`reviewPriority.mr=balanced` + `priorityExperiment=none`（关闭阶段六与选择层），其余设置与同日默认参数轮相同；review-pi `a834425`，judge `deepseek-v4-pro` 单轮。模板 `bench/reviewAgent-bench/configs/aacr-balanced-no-phase6-dsv41.jsonc`。因模型网关间歇性返回 429（上游 RPM 限流，要求等待 60 秒），该配置将 `maxRetryAfterMs` 放宽到 120000、`reviewTurnAttempts` 到 6，仅影响重试。
+- 官方：P 39.93 / R 34.47 / Balanced 37.00，findings 541，命中 216，GT 233/676，token 72.27M，平均 194.1s；main 39.01 / 34.90 / 36.84（282 条），small69 40.93 / 34.03 / 37.16（259 条）。原阶段六驳回 0 条（主会话内），另有 1 条 OUT_OF_SCOPE。
+- 对比：
+  - 与 2026-12-19 基线（旧分支，未启用阶段六）38.3 / 34.2 / 36.1 相当（Balanced +0.9，单轮波动范围内）——当前分支的其他改动没有拉低 balanced 档。
+  - 与同日同分支启用阶段六的默认参数轮 37.60 / 30.18 / 33.48 相比：少 41 条意见、少 28 条命中、少覆盖 29 条 GT，Balanced −3.52、召回 −4.29，token 少 21%（72.27M 对 91.65M）。
+- 结论：balanced 档相对基线的回退来自阶段六，而不是选择层或分支上的其他改动。
+- 归档：metrics 并入 `bench/reviewAgent-bench/results/2026-12-26-aacr-tier-default/`（`metrics-balanced-nophase6-{main,small69}-deepseek-v4-pro.json`），报告第 5、6 节与 bench README 已更新。
+- 三档建议（待用户决策）：precision 默认启用阶段六；balanced 默认不启用；recall 证据不一致（AACR 单轮 +1.6，CRB 12-23 回退），暂不足以支持默认启用。实现上需要让阶段六的默认启用按档位区分，或由 balanced / recall 用户显式配置 `priorityExperiment=none`。
+
+## 2026-12-26 · 阶段六缺省改为只对 precision 档启用
+
+- 用户决策与实现：`limits.priorityExperiment` 缺省由 `phase6-refute-ranked` 改为新增取值 `phase6-refute-ranked-precision`，阶段六独立核验与选择层只在 `reviewPriority.mr=precision` 时生效；`phase6-refute` / `phase6-refute-ranked` 含义不变（三档都生效），balanced / recall 需要阶段六时显式配置。`config-limits.ts` 新增 `phase6RefuteAppliesTo` / `findingSelectionAppliesTo`，`agent-review-loop.ts`、`review-pass.ts`、`review-run.ts` 统一通过它们判断。`config init` 模板与 `PiAgent.example.jsonc` 同步。
+- 测试：新增档位生效单测（三档 × 各取值、非法取值报错）与 run 级用例（缺省下 precision 档走独立核验与选择层，balanced / recall 档不走；显式 `phase6-refute-ranked` 时 balanced 档仍走）。
+- 验证：全量 vitest `156 files / 1778 passed / 1 skipped`，typecheck 与 build 通过，`test:replay` 6/6，根包 12 通过。
+- 文档：ADR-0157 修订（2026-12-26，阶段六缺省只对 precision 档启用）、CONTEXT 术语同步；bench 模板与 README 注明 balanced / recall 两轮是「阶段六显式开启」的结果。
+- 未决：recall 档暂不默认启用阶段六，需补一轮 AACR 或 CRB 的 recall 档结果后再决定。

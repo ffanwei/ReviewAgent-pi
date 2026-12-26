@@ -60,7 +60,7 @@ import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import type { ToolBudgetLimits } from "../shared/config-limits.js";
-import { reviewPriorityFor } from "../shared/config-limits.js";
+import { findingSelectionAppliesTo, reviewPriorityFor } from "../shared/config-limits.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
@@ -858,7 +858,10 @@ async function executeReviewPass(
   // 分片片内不执行，聚合层再跑；repo / skill-only bypass。
   const selectionConfig = input.runtime.limits.findingSelection;
   const selectionActive =
-    input.runtime.limits.priorityExperiment === "phase6-refute-ranked" &&
+    findingSelectionAppliesTo(
+      input.runtime.limits.priorityExperiment,
+      reviewPriorityForSelection,
+    ) &&
     selectionConfig.enabled &&
     input.reviewMode !== "repo" &&
     input.skillOnly !== true &&

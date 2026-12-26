@@ -35,7 +35,7 @@ import {
 import { buildReviewsExport, writeReviewsEn, writeReviewsShadowSelected } from "../export/reviews.js";
 import type { FindingSelectionAudit, VerificationAudit } from "../contracts/verification.js";
 import { applyFindingSelection, mergeVerificationMetadataMaps } from "../finding/selection.js";
-import { reviewPriorityFor } from "../shared/config-limits.js";
+import { findingSelectionAppliesTo, reviewPriorityFor } from "../shared/config-limits.js";
 import { attachOrigins, attachSkillAttribution, type FindingOrigin } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
@@ -1223,7 +1223,7 @@ async function aggregateShards(
   );
   const selectionConfig = context.runtime.limits.findingSelection;
   const selectionActive =
-    context.runtime.limits.priorityExperiment === "phase6-refute-ranked" &&
+    findingSelectionAppliesTo(context.runtime.limits.priorityExperiment, selectionPriority) &&
     selectionConfig.enabled &&
     context.reviewMode !== "repo" &&
     context.skillOnly !== true;

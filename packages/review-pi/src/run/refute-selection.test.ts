@@ -6,6 +6,7 @@ import type { Finding } from "../contracts/finding.js";
 import { fakeFetch, type FakeReply } from "../provider/fake-fetch.js";
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
+import type { PriorityExperiment } from "../shared/config-limits.js";
 import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-runtime.js";
 import { runReview } from "./review-run.js";
 
@@ -285,6 +286,88 @@ test("review-run 缺省 confidence.min=0：通过核验的低置信意见保留�
   expect(DEFAULT_REVIEW_RUNTIME.limits.confidence.min).toBe(0);
   expect(exports.findings).toHaveLength(3);
   expect(auditDoc.findingSelection?.dropped).toBe(0);
+});
+
+type Tier = "precision" | "balanced" | "recall";
+
+/** 指定档位与 priorityExperiment 的运行时；其余取产品缺省（单轮、不重试、六阶段不压缩）。 */
+function tierRuntime(
+  mr: Tier,
+  experiment: PriorityExperiment = DEFAULT_REVIEW_RUNTIME.limits.priorityExperiment,
+): ReviewRuntime {
+  const base = DEFAULT_REVIEW_RUNTIME;
+  return {
+    ...base,
+    limits: {
+      ...base.limits,
+      loop: { ...base.limits.loop, maxRounds: 1, phase5Sweep: false, stageCompression: "off" },
+      retry: { ...base.limits.retry, streamAttempts: 1 },
+      reviewPriority: { ...base.limits.reviewPriority, mr },
+      priorityExperiment: experiment,
+      findingSelection: { ...base.limits.findingSelection, dropReasonCodes: [] },
+    },
+  };
+}
+
+/** 未启用独立核验时，主会话内的原 Phase 6 消费这条裁决回复。 */
+function inSessionVerdicts(): FakeReply {
+  return reply(
+    JSON.stringify({
+      verdicts: [
+        { id: "F001", pass: true, reason: "ok" },
+        { id: "F002", pass: true, reason: "ok" },
+      ],
+      complete: true,
+    }),
+  );
+}
+
+async function runTier(caseId: string, mr: Tier, experiment?: PriorityExperiment) {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-tier-"));
+  tempDirs.push(runsRoot);
+  const refuteOn = experiment !== undefined || mr === "precision";
+  const scripted = fakeFetch(refuteOn ? script() : [...script().slice(0, 5), inSessionVerdicts()]);
+  const result = await runReview({
+    runtime: tierRuntime(mr, experiment),
+    caseId,
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const audit = JSON.parse(readFileSync(result.auditPath, "utf8")) as {
+    verification?: { verdicts?: unknown[] };
+    findingSelection?: { mode?: string };
+  };
+  const exports = JSON.parse(readFileSync(result.reviewsPath, "utf8")) as { findings: Finding[] };
+  return { requests: scripted.requests.length, audit, findings: exports.findings };
+}
+
+test("缺省 priorityExperiment（仅 precision 档）：precision 档走阶段六独立核验与选择层（ADR-0157 修订 2026-12-26）", async () => {
+  const { audit } = await runTier("REFUTE-TIER-PRECISION", "precision");
+  expect(audit.verification?.verdicts).toHaveLength(2);
+  expect(audit.findingSelection?.mode).toBe("enforce");
+});
+
+test("缺省 priorityExperiment（仅 precision 档）：balanced / recall 档不启用阶段六独立核验与选择层", async () => {
+  for (const mr of ["balanced", "recall"] as const) {
+    const { requests, audit, findings } = await runTier(`REFUTE-TIER-OFF-${mr}`, mr);
+    // 主会话六阶段各一次请求；没有独立核验会话，也没有选择审计。
+    expect(requests, mr).toBe(6);
+    expect("verification" in audit, mr).toBe(false);
+    expect("findingSelection" in audit, mr).toBe(false);
+    expect(findings).toHaveLength(2);
+  }
+});
+
+test("显式 phase6-refute-ranked：balanced 档仍启用阶段六独立核验与选择层", async () => {
+  const { audit } = await runTier("REFUTE-TIER-BALANCED-ON", "balanced", "phase6-refute-ranked");
+  expect(audit.verification?.verdicts).toHaveLength(2);
+  expect(audit.findingSelection?.mode).toBe("enforce");
 });
 
 test("review-run + phase6-refute-ranked enforce：选择结果成为 reviews_all 唯一输出", async () => {
