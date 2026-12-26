@@ -105,9 +105,12 @@ export interface LoopLimits {
 }
 
 /**
- * 中文 tips 的置信度过滤（ADR-0052）：`confidence < min` 的检视意见不进入
- * `reviews_eval.json` 与 `mrReviewResult.reviewTips`。英文 findings 不受影响。
- * 取值 0–1，缺省 0.5（= 过滤 Low 档）；`0` = 不过滤，`1` = 只保留满置信。
+ * 置信度过滤（ADR-0052；缺省值见 ADR-0157 修订 2026-12-26）：`confidence < min` 的
+ * 检视意见不进入 `reviews_eval.json` 与 `mrReviewResult.reviewTips`。
+ * 选择层生效的 MR diff 主路径（`priorityExperiment=phase6-refute-ranked` 且
+ * `findingSelection.enabled`）由 findingSelection 执行该门并逐条审计，enforce 下
+ * 同时移出 `reviews_all.json`；其余路径只在呈现层生效，英文 findings 不受影响。
+ * 取值 0–1，缺省 0（= 不过滤）；`0.5` = 过滤 Low 档，`1` = 只保留满置信。
  */
 export interface ConfidenceLimits {
   readonly min: number;
@@ -687,7 +690,9 @@ export const DEFAULT_LIMITS: Limits = {
     streamAttempts: 3,
     streamReplayBudgetMs: 600_000,
   },
-  confidence: { min: 0.5 },
+  // 2026-12-26：缺省 0.5 → 0。AACR P 两轮独立生成上，confidence<0.5 的 62 条命中率 33.9%，
+  // 与保留的 0.5–0.6 档（33.2%）相同；取消后 Balanced +0.93 / +0.78（ADR-0157 修订）。
+  confidence: { min: 0 },
   severity: { min: "P3" },
   testFiles: { skip: false },
   mrFilter: {

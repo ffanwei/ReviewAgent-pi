@@ -7,8 +7,10 @@ import type { TipsFilterRecord } from "../contracts/run.js";
  * 纪律：
  * - 判定恒为 `confidence < min` ⇒ 丢弃（`>= min` 保留，边界值保留）；
  * - 只服务**中文 tips** 的取数（`reviews_eval.json` 与 mrReviewResult），
- *   英文 findings / stdout 永远保留全量；
- * - 过滤阈值来自配置 `limits.confidence.min`（0–1，缺省 0.5）；缺席 = 不过滤
+ *   英文 findings / stdout 永远保留全量；`findingSelection` 生效且为 enforce 的
+ *   MR diff 主路径先由选择层执行同一道门（ADR-0157 修订 2026-12-26），这里成为
+ *   空操作；shadow 与其余路径仍在这里过滤；
+ * - 过滤阈值来自配置 `limits.confidence.min`（0–1，缺省 0）；缺席 = 不过滤
  *   （内核直调 / 单测形态）；CLI 真跑恒传配置值。
  */
 

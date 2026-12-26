@@ -79,6 +79,9 @@ export async function createLane({ runDir, label, scenario, server, index }) {
   // 语言缺陷清单（ADR-0118）：录制期缺省关闭；产品缺省已改为 MR/repo 全开。
   // 回放固定关闭，避免 Phase 5 请求字节变化导致 trace 哈希失配。
   limits.languageRules = { mr: false, repo: false };
+  // Phase 6 反驳核验（ADR-0157）：产品缺省已改为 phase6-refute-ranked；冻结 trace 录制于
+  // 六阶段默认路径。回放固定 none，避免 Phase 6 指令与独立核验会话让请求与 trace 分叉。
+  limits.priorityExperiment = "none";
   // 阶段计划（ADR-0113）：compact 是产品缺省；冻结 trace 录制于哪一版就按哪一版回放。
   // 未声明时沿用产品缺省（compact），声明 off 的旧 trace 不会被默认值改动打穿。
   if (scenario.stageCompression !== undefined) {

@@ -63,7 +63,9 @@ export interface AssembleUnifiedTipsInput {
   readonly codeByFinding: Readonly<Record<string, string>>;
   /**
    * 置信度过滤阈值（ADR-0052：`limits.confidence.min`）。缺席 = 不过滤
-   * （内核直调 / 单测形态）；CLI 真跑恒传配置值（缺省 0.5）。
+   * （内核直调 / 单测形态）；CLI 真跑恒传配置值（缺省 0 = 不过滤）。
+   * 选择层生效的 MR diff 主路径已由 findingSelection 执行同一道门（enforce 下
+   * 低置信意见不在输入里），这里保持空操作，不重复丢弃、不重复计数。
    */
   readonly minConfidence?: number;
   /**

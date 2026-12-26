@@ -872,6 +872,8 @@ async function executeReviewPass(
       metadataByMergeKey: verificationMetadata,
       limits: selectionConfig,
       reviewPriority: reviewPriorityForSelection,
+      // 置信度门并入选择层（ADR-0157 修订 2026-12-26）：enforce 下同步移出 reviews_all。
+      minConfidence: input.runtime.limits.confidence.min,
     });
     selectionAudit = selection.audit;
     if (selectionConfig.mode === "shadow") {

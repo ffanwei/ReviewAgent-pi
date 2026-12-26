@@ -499,9 +499,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0.5，0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0（不过滤，ADR-0157 修订 2026-12-26），0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0.5 });
+    expect(defaults.limits.confidence).toEqual({ min: 0 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),

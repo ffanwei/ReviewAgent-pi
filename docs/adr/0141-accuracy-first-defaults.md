@@ -1,6 +1,7 @@
 # 0141. 准确率优先的缺省参数
 
 **状态**：已接受（2026-12-08）
+**后续修订**（2026-12-26）：[ADR-0157](0157-phase6-refutation-and-finding-selection.md)「置信度门并入选择层」——`limits.confidence.min` 缺省由 0.5 改为 0，并在选择层生效的 MR diff 主路径上由 `findingSelection` 执行；本表其余缺省值不变。
 **关联**：[ADR-0114](0114-retrieval-budget-and-defaults.md)（confidence 缺省）、[ADR-0118](0118-language-defect-checklists.md)（语言缺陷清单）、[ADR-0136](0136-repo-group-concurrency-cap-16.md)（组并发上限）、[ADR-0139](0139-large-mr-admission-sharding-budget.md)（分片上限）
 **范围**：只改下列配置缺省值与 `config init` 模板；显式配置项与运行时算法不变。
 

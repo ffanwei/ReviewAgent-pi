@@ -237,6 +237,59 @@ describe("ADR-0157 分层核验与选择层（纯函数）", () => {
     )).toBe(true);
   });
 
+  test("applyFindingSelection：minConfidence 置信度门——低于阈值丢弃并审计，等于阈值保留；硬丢优先；缺席不过滤", () => {
+    const atThreshold = finding({ id: "F001", title: "at-threshold", confidence: 0.5 });
+    const below = finding({
+      id: "F002",
+      file: "src/Bar.java",
+      line: 20,
+      title: "below",
+      confidence: 0.45,
+    });
+    const high = finding({
+      id: "F003",
+      severity: "P2",
+      file: "src/Baz.java",
+      line: 30,
+      title: "high",
+      confidence: 0.9,
+    });
+    const hardDrop = finding({
+      id: "F004",
+      severity: "P3",
+      file: "src/Qux.java",
+      line: 40,
+      title: "hard-drop",
+      confidence: 0.3,
+    });
+    const base: Omit<Parameters<typeof applyFindingSelection>[0], "minConfidence"> = {
+      findings: [atThreshold, below, high, hardDrop],
+      metadataByMergeKey: new Map<string, VerificationMetadata>([
+        [
+          findingMergeKey(hardDrop),
+          metadata({ pass: false, reasonCode: "wrong_claim", salience: 0.9 }),
+        ],
+      ]),
+      limits: { ...selectionLimits, mode: "enforce", minSalienceByReasonCode: {} },
+      reviewPriority: "precision",
+    };
+
+    const gated = applyFindingSelection({ ...base, minConfidence: 0.5 });
+    expect(gated.selected.map((item) => item.id).sort()).toEqual(["F001", "F003"]);
+    expect(gated.audit.dropped).toBe(2);
+    // 事实硬丢先于置信度门：同一条低置信意见的丢弃原因仍是 pass_false。
+    expect(gated.audit.droppedItems.map((item) => [item.id, item.reason])).toEqual([
+      ["F002", "min_confidence:0.450"],
+      ["F004", "pass_false:wrong_claim"],
+    ]);
+
+    // 缺席 / 0 = 不过滤（产品缺省 confidence.min = 0）
+    for (const open of [applyFindingSelection(base), applyFindingSelection({ ...base, minConfidence: 0 })]) {
+      expect(open.selected.map((item) => item.id).sort()).toEqual(["F001", "F002", "F003"]);
+      expect(open.audit.dropped).toBe(1);
+    }
+  });
+
   test("applyFindingSelection：recall 不硬丢 not_introduced；同键元数据保守合并", () => {
     const f = finding({ id: "F001", title: "A" });
     const merged = mergeVerificationMetadata(

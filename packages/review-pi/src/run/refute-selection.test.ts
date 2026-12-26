@@ -152,6 +152,141 @@ test("review-run + phase6-refute-ranked shadow：正式输出不变，另落 rev
   });
 });
 
+// 与 F001 同文件邻近行：rule 与标题都不同，避免被候选门 DUPLICATE_ID（±5 行同 rule / 标题相似）拦下。
+const LOW_CONFIDENCE = candidate({
+  id: "F003",
+  line: 177,
+  title: "循环内反复创建临时数组带来额外分配开销",
+  rule: "PERF-001",
+  category: "性能",
+  confidence: 0.45,
+});
+
+/** 含一条低置信候选（confidence 0.45，Phase 6 pass=true）的脚本。 */
+function scriptWithLowConfidence(): FakeReply[] {
+  const replies = script();
+  replies[4] = reply(JSON.stringify({ candidates: [...CANDIDATES, LOW_CONFIDENCE] }));
+  const verdicts = JSON.parse(replies[5]?.text ?? "{}") as { verdicts: unknown[] };
+  replies[5] = reply(
+    JSON.stringify({
+      verdicts: [
+        ...verdicts.verdicts,
+        {
+          id: "F003",
+          pass: true,
+          reason: "证据成立",
+          reasonCode: "none",
+          counterEvidence: [],
+          salience: 0.7,
+          duplicateOf: null,
+        },
+      ],
+      complete: true,
+    }),
+  );
+  return replies;
+}
+
+/** 置信度门专用运行时：不按原因码丢弃、不设 salience 阈值，只看 confidence.min。 */
+function confidenceRuntime(mode: "shadow" | "enforce", min: number): ReviewRuntime {
+  const base = runtime(mode);
+  return {
+    ...base,
+    limits: {
+      ...base.limits,
+      confidence: { min },
+      findingSelection: {
+        ...base.limits.findingSelection,
+        mode,
+        dropReasonCodes: [],
+        minSalienceByReasonCode: {},
+      },
+    },
+  };
+}
+
+test("review-run + phase6-refute-ranked enforce + confidence.min：低置信意见由选择层移出 reviews_all 并逐条审计", async () => {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-confidence-enforce-"));
+  tempDirs.push(runsRoot);
+  const scripted = fakeFetch(scriptWithLowConfidence());
+  const result = await runReview({
+    runtime: confidenceRuntime("enforce", 0.5),
+    caseId: "REFUTE-CONFIDENCE-ENFORCE",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const exports = JSON.parse(readFileSync(result.reviewsPath, "utf8")) as { findings: Finding[] };
+  const auditDoc = JSON.parse(readFileSync(result.auditPath, "utf8")) as {
+    findingSelection?: { dropped?: number; droppedItems: { title: string; reason: string }[] };
+  };
+  // 置信度门并入选择层：enforce 下低置信意见不再留在 reviews_all（此前只从 tips 过滤）。
+  expect(exports.findings.map((finding) => finding.title)).toEqual([
+    "parseArray 参数改为 componentClass 可能导致行为变化",
+    "返回值强转可能引入运行时异常风险",
+  ]);
+  expect(auditDoc.findingSelection?.dropped).toBe(1);
+  expect(auditDoc.findingSelection?.droppedItems?.[0]).toMatchObject({
+    title: "循环内反复创建临时数组带来额外分配开销",
+    reason: "min_confidence:0.450",
+  });
+});
+
+test("review-run + phase6-refute-ranked shadow + confidence.min：正式输出不变，shadow selected 已剔除低置信意见", async () => {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-confidence-shadow-"));
+  tempDirs.push(runsRoot);
+  const scripted = fakeFetch(scriptWithLowConfidence());
+  const result = await runReview({
+    runtime: confidenceRuntime("shadow", 0.5),
+    caseId: "REFUTE-CONFIDENCE-SHADOW",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const exports = JSON.parse(readFileSync(result.reviewsPath, "utf8")) as { findings: Finding[] };
+  const shadow = JSON.parse(
+    readFileSync(path.join(runsRoot, "runs", "reviews_shadow_selected.json"), "utf8"),
+  ) as { findings: Finding[] };
+  expect(exports.findings).toHaveLength(3);
+  expect(shadow.findings).toHaveLength(2);
+  expect(shadow.findings.map((finding) => finding.title)).not.toContain("循环内反复创建临时数组带来额外分配开销");
+});
+
+test("review-run 缺省 confidence.min=0：通过核验的低置信意见保留在 reviews_all（ADR-0157 修订 2026-12-26）", async () => {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-confidence-default-"));
+  tempDirs.push(runsRoot);
+  const scripted = fakeFetch(scriptWithLowConfidence());
+  const result = await runReview({
+    runtime: confidenceRuntime("enforce", DEFAULT_REVIEW_RUNTIME.limits.confidence.min),
+    caseId: "REFUTE-CONFIDENCE-DEFAULT",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const exports = JSON.parse(readFileSync(result.reviewsPath, "utf8")) as { findings: Finding[] };
+  const auditDoc = JSON.parse(readFileSync(result.auditPath, "utf8")) as {
+    findingSelection?: { dropped?: number };
+  };
+  expect(DEFAULT_REVIEW_RUNTIME.limits.confidence.min).toBe(0);
+  expect(exports.findings).toHaveLength(3);
+  expect(auditDoc.findingSelection?.dropped).toBe(0);
+});
+
 test("review-run + phase6-refute-ranked enforce：选择结果成为 reviews_all 唯一输出", async () => {
   const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-enforce-"));
   tempDirs.push(runsRoot);

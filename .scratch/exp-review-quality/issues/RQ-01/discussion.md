@@ -307,3 +307,44 @@
 - 用户决策：`config init` 缺省模板采用 `reviews_eval` 口径 P 档离线最优配置；`priorityExperiment: "phase6-refute-ranked"`、`findingSelection:{enabled:true, mode:"enforce", minSalience:0.0, dropReasonCodes:[], maxPerPr:null, minSalienceByReasonCode:{duplicate_root_cause:0.30, low_salience:0.22, style_nit:0.28, generic_advice:0.35}}`；`confidence.min=0.5` / `severity.min=P3` / `genericReview` 呈现层过滤保持独立生效。
 - 实现/同步：`DEFAULT_LIMITS` 与 `configTemplate()` 切默认并重新生成根 `PiAgent.example.jsonc`（与模板逐字节同源单测通过）；`minSalienceByReasonCode` 解析缺省合并默认表，显式配置按 key 覆盖；历史六相位/总轮次/分片计时等夹具显式钉 `priorityExperiment:"none"` 保持基线断言。文档：ADR-0157 状态与文末修订、CONTEXT 术语表同步为“2026-12-25 起 MR 默认主路径”。
 - 验证：全量 `vitest run`（1767 项）、`npm run typecheck`、`npm run build` 见实施结果。回滚：`priorityExperiment:"none"` 与/或 `findingSelection.enabled:false` / `mode:"shadow"`。
+
+## 2026-12-26 · P 档产品默认四码阈值独立 shadow 验证（未通过）
+
+- 运行：AACR P 108（main 39 + small69 69），`phase6-refute-ranked` + 产品默认四码阈值 `{duplicate_root_cause:0.30, low_salience:0.22, style_nit:0.28, generic_advice:0.35}`、`mode=shadow`、`confidence.min=0.5`；生成 `tencent/deepseek-v4.1-flash`，judge `deepseek-v4-pro` 单轮，生成与判分并发均为 5；review-pi `25a2e50`。归档 `bench/reviewAgent-bench/results/2026-12-26-aacr-p-default-shadow/`，配置模板 `configs/aacr-phase6-refute-precision-default-shadow-dsv41.jsonc`。
+- 官方（`reviews_all`）：P 42.15 / R 30.47 / Balanced 35.37，findings 446，命中 188，GT 206/676，token 72.56M，平均 226.5s；main 39.21/28.15/32.77（227 条），small69 45.21/32.84/38.04（219 条）。相对 2026-12-19 P 基线 +1.75 / +2.47 / +2.37。
+- Phase 6 审计：verdicts 501，pass 458 / fail 43，light 9 / deep 449，toolCalls 951 / budget 1089，budgetExhausted 74/108，contextTruncated 12/108；pass reasonCode：none 309、low_salience 93、duplicate_root_cause 42、style_nit 10、generic_advice 4。
+- shadow（离线重算，不重跑 judge / 近似口径）：丢 19 条，其中 10 条命中、损失 11 个唯一 GT。按规则：style_nit 7 条（命中 3）、duplicate_root_cause 5 条（命中 2）、generic_advice 4 条（命中 4）、low_salience 3 条（命中 1）。`reviews_eval` 口径 42.16 / 27.96 / 33.62 → 41.62 / 26.78 / 32.59。
+- 结论：**未通过，四码默认阈值不可直接沿用**。`generic_advice` 规则丢弃的 4 条全部是命中，必须移除；其余阈值是 2026-12-25 单轮离线拟合的结果，每一条都贴在那一轮命中的最小 salience 上。
+- 运行备注：small69 生成被主机内存压力停止一次，按并发 5 断点续跑；续跑时结果目录名过长触发 Windows 路径长度上限（bridge 读取审计报 `FileNotFoundError`），目录改名为 `20261225-p-defaultshadow-small69` 并同步结果文件里的 `audit_path` 后完成。
+
+## 2026-12-26 · 置信度门：缺省改 0 并并入 findingSelection
+
+- 现象：本轮 `reviews_eval` 比 `reviews_all` 少 38 条。`confidence.min=0.5` 过滤 32 条（命中 11、GT 11），genericReview 抑制 7 条（命中 5、GT 6），两项重叠 1 条；`severity.min` 与未覆盖为 0。被置信度门过滤的 32 条全部通过阶段六（`pass=true`；reasonCode：none 15、low_salience 15、duplicate_root_cause 2）。
+- 取消置信度门的离线重算（不重跑 judge / 近似口径；口径为排除 genericReview 抑制项）：
+
+| 轮次 | 置信度门 | 生成 | 命中 | P | R | Balanced |
+|---|---|---:|---:|---:|---:|---:|
+| 本轮 | 0.5 | 408 | 172 | 42.16 | 27.96 | 33.62 |
+| 本轮 | 取消 | 439 | 183 | 41.69 | 29.59 | 34.61 |
+| 上一轮（12-25 calibrated） | 0.5 | 391 | 169 | 43.22 | 27.66 | 33.73 |
+| 上一轮 | 取消 | 422 | 179 | 42.42 | 29.14 | 34.55 |
+
+- 按任务重采样 2000 次：Balanced 变化 +0.93 [0.25, 1.52]（本轮）、+0.78 [0.11, 1.39]（上一轮）；精确率变化 −0.44 [−1.52, 0.58]、−0.83 [−1.88, 0.23]。
+- 信号强度（两轮合计，排除 genericReview 抑制项后 861 条、命中 362 条）：
+  - confidence 分档命中率：`<0.5` 33.9%（62 条）、`0.5–0.6` 33.2%（232 条）、`0.6–0.7` 43.9%、`0.7–0.8` 46.5%、`≥0.9` 57.1%；阈值提到 0.6 时召回降到 21–22。
+  - 预测命中的 AUC：confidence 0.563 / 0.579，Phase 6 salience 0.539 / 0.559。
+  - Phase 6 细分字段：verificationDepth deep 42%（848 条）/ light 31%（13 条）；有 counterEvidence 39% / 无 43%；reasonCode 命中率 duplicate_root_cause 28%、style_nit 30%、low_salience 38%、none 45%、generic_advice 70%（10 条）；81% 的意见来自 budgetExhausted 任务。
+- 用户决策与实现：
+  - `limits.confidence.min` 缺省 0.5 → 0（`DEFAULT_LIMITS`、`config init` 模板、`PiAgent.example.jsonc`）。沿革：ADR-0052 定 0.5，ADR-0114 改 0.3，ADR-0141 改回 0.5。
+  - 置信度门并入选择层：`applyFindingSelection` 新增可选入参 `minConfidence`（取 `limits.confidence.min`），`confidence < min` 时丢弃并记 `min_confidence:<confidence>`，位置在事实硬丢与 `dropReasonCodes` 之后、salience 阈值之前；单遍（`review-pass.ts`）与分片聚合（`review-run.ts`）两处调用同步传入。enforce 下被丢弃意见同步移出 `reviews_all`；shadow 下正式输出不变。选择层不生效的路径（repo 扫描、skill-only、`priorityExperiment=none`）仍在呈现层过滤。未新增配置键。
+  - 不采纳「阶段六通过后更新 confidence」：到达该门的意见已全部通过阶段六，核验细分字段对命中没有区分度，得出的校准值接近常数。
+- 连带影响：enforce 下全部意见被置信度门丢弃时，收尾总结由「未向平台上报任何检视意见」变为「未发现缺陷」（新增 CLI 用例覆盖；原 ADR-0056 用例显式钉 `priorityExperiment:"none"` 继续测呈现层路径）。离线回放 lane 自 25a2e50（产品缺省切到 `phase6-refute-ranked`）起 6 个场景中 5 个失败（Phase 6 请求字节与冻结 trace 不一致），本次在 `scripts/offline-replay/lib/lane.mjs` 固定 `priorityExperiment:"none"` 后恢复 6/6。
+- 新口径下的四码阈值复核（两轮均要求零命中、零 GT 损失；不重跑 judge / 近似口径）：
+  - 当前默认：本轮 41.23 / 28.25 / 33.53（丢 9 条命中），上一轮 43.92 / 28.85 / 34.82（丢 2 条命中），两轮合计净负。
+  - 零损失上限 `{duplicate_root_cause:0.25, low_salience:0.20, style_nit:0.18, generic_advice:0}`：本轮 42.07 / 29.59 / 34.74，上一轮 42.52 / 29.14 / 34.58，相对不筛选 +0.13 / +0.03，只多去掉 4 条 / 1 条非命中；三个阈值都恰好等于观测到的命中最小 salience，没有余量。
+  - 允许每轮丢 1 条命中的最优组合平均 Balanced 34.67，与零损失持平。
+- 其它缺省值复核（两轮合计，同上口径）：
+  - genericReview 默认规则每轮抑制 7 条，其中命中 5 条（本轮）/ 2 条（上一轮）；去掉后 Balanced +0.76 / +0.13。
+  - `severity.min` 改为 P2 会使 Balanced 从 34.61 降到 30.80（本轮），不建议改；P3 命中率 39% / 31%，与 P2 的 42% / 44% 接近。
+  - `maxPerPr` 维持 null。
+- 验证：全量 vitest `156 files / 1772 passed / 1 skipped`，typecheck 与 build 通过，`test:replay` 6/6，根包 12 通过。文档：ADR-0157 修订（2026-12-26），ADR-0052 / ADR-0141 增加后续修订指引，CONTEXT 术语同步。

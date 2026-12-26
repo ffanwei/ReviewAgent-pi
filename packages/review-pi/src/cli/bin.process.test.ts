@@ -3028,19 +3028,19 @@ test(
       expect(existsSync(cwdCopy)).toBe(true);
       expect(readFileSync(cwdCopy, "utf8")).toBe(readFileSync(tipsPath, "utf8"));
 
-      // 置信度过滤留痕（ADR-0052）：阈值恒写，丢弃 0 条（0.5 = 阈值，保留）
+      // 置信度过滤留痕（ADR-0052）：阈值恒写（缺省 0 = 不过滤，ADR-0157 修订 2026-12-26），丢弃 0 条
       const auditDir = path.join(outDir, CLI_TASK_ID, "audit");
       const auditFile = readdirSync(auditDir)[0] as string;
       const audit = JSON.parse(readFileSync(path.join(auditDir, auditFile), "utf8")) as {
         tipsFilter?: unknown;
         severityFilter?: unknown;
       };
-      expect(audit.tipsFilter).toEqual({ minConfidence: 0.5, droppedTips: 0 });
+      expect(audit.tipsFilter).toEqual({ minConfidence: 0, droppedTips: 0 });
       expect(audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
       const record = JSON.parse(
         readFileSync(path.join(outDir, CLI_TASK_ID, "runs", "run.json"), "utf8"),
       ) as { baseline: { audit: { tipsFilter?: unknown; severityFilter?: unknown } } };
-      expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0.5, droppedTips: 0 });
+      expect(record.baseline.audit.tipsFilter).toEqual({ minConfidence: 0, droppedTips: 0 });
       expect(record.baseline.audit.severityFilter).toEqual({ minSeverity: "P3", droppedTips: 0 });
 
       expectNoKeyLeak([
@@ -4179,13 +4179,15 @@ test(
     const mcp = await startMcpStub();
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
-      // min=0.99：唯一候选（0.5）被置信度过滤 ⇒ 本片没有任何可发的中文意见
+      // min=0.99：唯一候选（0.5）被置信度过滤 ⇒ 本片没有任何可发的中文意见。
+      // 这里测的是「finding 存在、只在呈现层被过滤」的路径（ADR-0056），显式关掉选择层：
+      // 选择层生效时置信度门由 findingSelection 执行，见下一个用例。
       const configText = `${JSON.stringify(
         {
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { confidence: { min: 0.99 } },
+          limits: { confidence: { min: 0.99 }, priorityExperiment: "none" },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
             report: { server: "stub" },
@@ -4234,6 +4236,98 @@ test(
         "endTask",
       ]);
       expect(mcpLog.calls.every((call) => call.ok)).toBe(true);
+    } finally {
+      await stub.close();
+      await mcp.close();
+    }
+  },
+  180_000,
+);
+
+test(
+  "置信度门由选择层执行（enforce）：全部候选被过滤 ⇒ reviews_all 为空、总结走「未发现缺陷」，文件仍上报空 tips（ADR-0157 修订 2026-12-26）",
+  async () => {
+    const ZERO = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0 } as const;
+    const diffPath = "src/main/java/com/alibaba/fastjson/serializer/ObjectArrayCodec.java";
+    const candidate = {
+      id: "F100",
+      severity: "P2",
+      category: "correctness",
+      file: diffPath,
+      line: 174,
+      title: "哨兵意见标题",
+      description: "哨兵意见描述。",
+      evidence: [`${diffPath}:174`],
+      rule: "sentinel-rule",
+      confidence: 0.5,
+    };
+    const stub = await startLoopbackStub([
+      { text: "ok", usage: ZERO },
+      { text: "ok", usage: ZERO },
+      { text: "ok", usage: ZERO },
+      { text: "ok", usage: ZERO },
+      { text: JSON.stringify({ candidates: [candidate] }), usage: ZERO },
+      {
+        text: JSON.stringify({
+          verdicts: [{ id: "F100", pass: true, reason: "stub verdict: evidence holds" }],
+          complete: true,
+        }),
+        usage: ZERO,
+      },
+    ]);
+    const mcp = await startMcpStub();
+    try {
+      const outDir = makeTempDir("review-pi-cli-out-");
+      // 缺省配置下选择层 enforce 生效：置信度门在选择层执行，低置信意见不再留在 reviews_all。
+      const configText = `${JSON.stringify(
+        {
+          version: 1,
+          reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
+          model: { default: REVIEW_MODEL_ID },
+          limits: { confidence: { min: 0.99 } },
+          mcp: {
+            servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
+            report: { server: "stub" },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+      const run = await runCliReview(outDir, writeMr(goldenFixture("vul4j-1.diff")), {
+        configText,
+      });
+
+      expect(run.status).toBe(0);
+      const business = mcp.toolCalls().filter((call) => call.name !== "report_events");
+      expect(business.map((call) => call.name)).toEqual([
+        "startTask",
+        "mrReviewResult",
+        "saveReviewSummary",
+        "endTask",
+      ]);
+      // ADR-0056 仍然成立：文件照常上报，只是没有意见。
+      expect(business[1]?.args).toEqual({
+        taskId: CLI_TASK_ID,
+        filePath: diffPath,
+        reviewTips: [],
+      });
+      const summaryMarkdown = String(
+        (business[2]?.args as { readonly markdownContent?: unknown }).markdownContent,
+      );
+      // 意见在选择层已被移除 = 本次检视没有意见，与其它选择层丢弃同一口径。
+      expect(summaryMarkdown).toContain("本次检视未发现缺陷。");
+      expect(summaryMarkdown).not.toContain("未向平台上报任何检视意见");
+      const taskDir = path.join(outDir, CLI_TASK_ID);
+      const reviewsAll = JSON.parse(
+        readFileSync(path.join(taskDir, "runs", "reviews_all.json"), "utf8"),
+      ) as { findings: unknown[] };
+      expect(reviewsAll.findings).toEqual([]);
+      const auditFile = readdirSync(path.join(taskDir, "audit"))[0] as string;
+      const audit = JSON.parse(readFileSync(path.join(taskDir, "audit", auditFile), "utf8")) as {
+        findingSelection?: { dropped?: number; droppedItems: { reason: string }[] };
+      };
+      expect(audit.findingSelection?.dropped).toBe(1);
+      expect(audit.findingSelection?.droppedItems?.[0]?.reason).toBe("min_confidence:0.500");
     } finally {
       await stub.close();
       await mcp.close();

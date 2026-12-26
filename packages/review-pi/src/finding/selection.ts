@@ -412,6 +412,13 @@ export function applyFindingSelection(input: {
   readonly metadataByMergeKey: ReadonlyMap<string, VerificationMetadata>;
   readonly limits: FindingSelectionLimits;
   readonly reviewPriority: string;
+  /**
+   * 置信度下限（`limits.confidence.min`，ADR-0157 修订 2026-12-26）：选择层生效时，
+   * 置信度门由本层执行——`finding.confidence < minConfidence` 丢弃并逐条审计
+   * （`min_confidence:<confidence>`），enforce 下同步移出 `reviews_all`。
+   * 缺席 / 0 = 不过滤。
+   */
+  readonly minConfidence?: number;
 }): FindingSelectionResult {
   const { limits, findings, metadataByMergeKey } = input;
   const scoring = limits.scoring;
@@ -444,6 +451,15 @@ export function applyFindingSelection(input: {
     }
     if (dropReasonSet.has(reasonCode)) {
       dropped.push({ finding, reason: `reason:${reasonCode}`, score });
+      continue;
+    }
+    // 置信度门：排在 salience 阈值之前，被丢弃的条目不参与排序 / 去重 / maxPerPr。
+    if (input.minConfidence !== undefined && finding.confidence < input.minConfidence) {
+      dropped.push({
+        finding,
+        reason: `min_confidence:${finding.confidence.toFixed(3)}`,
+        score,
+      });
       continue;
     }
     const reasonMinSalience = limits.minSalienceByReasonCode[reasonCode] ?? 0;
