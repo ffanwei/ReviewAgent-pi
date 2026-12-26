@@ -1067,12 +1067,11 @@ ${excludeGlobLines}
       // mode="shadow" 时选择结果（不改变正式输出）的落盘文件名。
       "shadowSelectedArtifact": "reviews_shadow_selected.json",
       "minSalience": 0.0,
-      "minSalienceByReasonCode": {
-        "duplicate_root_cause": 0.30,
-        "low_salience": 0.22,
-        "style_nit": 0.28,
-        "generic_advice": 0.35
-      },
+      // 按阶段六 reasonCode 设置的 salience 下限：实际下限取 max(minSalience, 该原因码
+      // 的阈值)，严格 < 丢弃、等于阈值保留。缺省空 = 不按原因码丢弃；按原因码拟合的
+      // 阈值在独立生成上会丢命中，使用前需自行校准。
+      // 格式示例（数值仅示意）：{ "low_salience": 0.2 }
+      "minSalienceByReasonCode": {},
       "dropReasonCodes": [],
       "maxPerPr": null,
       // 排序评分：score = 各维度加权和；duplicate_root_cause 额外扣 duplicatePenalty。
@@ -1156,21 +1155,10 @@ ${excludeGlobLines}
     // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
     // 候选豁免。suppress.rules 是「severity × category」规则列表：命中任一规则
     // 即抑制；单条规则 severities 为空 = 该规则不生效，categories 为空 = 不限类别。
-    // 缺省：可测试性全等级抑制；可读性只抑制 P3。reviews_all / stdout 仍保留全量。
-    "genericReview": {
-      "suppress": {
-        "rules": [
-          {
-            "severities": ["P0", "P1", "P2", "P3"],
-            "categories": ["可测试性"]
-          },
-          {
-            "severities": ["P3"],
-            "categories": ["可读性"]
-          }
-        ]
-      }
-    },
+    // 缺省 []（不抑制）；reviews_all / stdout 无论如何都保留全量。
+    // 想隐藏某类建议时显式配置，例如不展示可测试性建议：
+    // "rules": [{ "severities": ["P0", "P1", "P2", "P3"], "categories": ["可测试性"] }]
+    "genericReview": { "suppress": { "rules": [] } },
     // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。
     // minMatchChars 是长代码片段的窗口匹配长度；整段逐字命中不受此限。
     "evidence": { "mode": "warn", "minMatchChars": 30 },

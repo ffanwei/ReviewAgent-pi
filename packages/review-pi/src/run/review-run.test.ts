@@ -111,7 +111,11 @@ const DOTTED_TOOL_NAMES = [
   "review.search_code",
 ];
 
-/** 无规则包时的审计顶层键序（ledger 恒投影、ruleSkill/skillPassLog 恒为数组） */
+/**
+ * 无规则包、缺省配置下的审计顶层键序（ledger 恒投影、ruleSkill/skillPassLog 恒为数组）。
+ * `genericReview` 键只在配置了抑制规则时出现：缺省规则为空（ADR-0140 修订 2026-12-26），
+ * 位置见下一个用例。
+ */
 const AUDIT_KEYS = [
   "runId",
   "caseId",
@@ -135,10 +139,38 @@ const AUDIT_KEYS = [
   "ruleSkill",
   "skillPassLog",
   "toolBudget",
-  "genericReview",
   "coverage",
   "usageLedger",
 ];
+
+test("审计键序：配置了 genericReview 抑制规则时，genericReview 键位于 toolBudget 与 coverage 之间", async () => {
+  const script = fakeFetch(sixPhaseNoToolCorpus());
+  const base = sixPhaseRuntime();
+  const rules = [{ severities: ["P3"], categories: ["可读性"] }] as const;
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: { ...base.limits, genericReview: { suppress: { rules } } },
+  };
+  const { auditPath } = await runReview({
+    caseId: "VUL4J-1",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: VUL4J_1_ISSUE,
+    apiKey: "offline-test",
+    fetch: script.fetch,
+    runsRoot: tempRunsRoot(),
+    rep: 1,
+    runtime,
+    ruleSkillLoader: async () => [],
+  });
+  const audit = readAudit(auditPath) as Record<string, unknown>;
+  const keys = Object.keys(audit);
+  const position = keys.indexOf("genericReview");
+  expect(position).toBe(keys.indexOf("toolBudget") + 1);
+  expect(keys[position + 1]).toBe("coverage");
+  // 有规则但没有命中：留痕仍在，dropped 为 0。
+  expect(audit.genericReview).toMatchObject({ policy: { rules }, dropped: 0 });
+}, 120_000);
 
 test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局与审计键序", async () => {
   const script = fakeFetch(sixPhaseNoToolCorpus());
@@ -188,6 +220,8 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局
   // 审计文件：顶层键序 + 请求面 + 恒投影的 ledger
   const audit = readAudit(auditPath);
   expect(Object.keys(audit)).toEqual(AUDIT_KEYS);
+  // 缺省不抑制：审计里没有 genericReview 键（与显式 rules: [] 相同）。
+  expect("genericReview" in audit).toBe(false);
   expect(audit.ledger).toEqual([]);
   expect(audit.ruleSkill).toEqual([]);
   expect(audit.skillPassLog).toEqual([]);

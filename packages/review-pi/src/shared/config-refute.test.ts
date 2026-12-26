@@ -23,18 +23,14 @@ function load(limits: string) {
   return loadConfig({ configPath: path }).config;
 }
 
-test("ADR-0157 配置缺省为 P 档 eval 最优默认且新键可解析", () => {
+test("ADR-0157 配置缺省为 Phase 6 + 选择层 enforce，且不按原因码设 salience 阈值；新键可解析", () => {
   const defaults = load("{}");
   expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked");
   expect(defaults.limits.findingSelection.enabled).toBe(true);
   expect(defaults.limits.findingSelection.mode).toBe("enforce");
   expect(defaults.limits.findingSelection.maxPerPr).toBeNull();
-  expect(defaults.limits.findingSelection.minSalienceByReasonCode).toEqual({
-    duplicate_root_cause: 0.3,
-    low_salience: 0.22,
-    style_nit: 0.28,
-    generic_advice: 0.35,
-  });
+  // 缺省空（修订 2026-12-26）：按原因码的阈值只在显式配置时生效。
+  expect(defaults.limits.findingSelection.minSalienceByReasonCode).toEqual({});
   expect(defaults.limits.findingSelection.dropReasonCodes).toEqual([]);
   expect(defaults.limits.verification.contextMode).toBe("clean-pack");
   expect(defaults.limits.verification.deepConfidenceBelow).toBe(0.75);
@@ -61,10 +57,8 @@ test("ADR-0157 配置缺省为 P 档 eval 最优默认且新键可解析", () =>
   expect(configured.limits.findingSelection.mode).toBe("enforce");
   expect(configured.limits.findingSelection.maxPerPr).toBe(5);
   expect(configured.limits.findingSelection.minSalienceByReasonCode).toEqual({
-    duplicate_root_cause: 0.3,
-    low_salience: 0.22,
     style_nit: 0.25,
-    generic_advice: 0.35,
+    duplicate_root_cause: 0.3,
   });
   expect(configured.limits.findingSelection.scoring.weights.salience).toBe(0.5);
   expect(configured.limits.findingSelection.scoring.weights.confidence).toBe(0.2);

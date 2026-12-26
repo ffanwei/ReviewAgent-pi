@@ -257,10 +257,12 @@ test("真跑：通用建议类抑制在 repo 模式同样生效，审计留痕",
     },
   ]);
   let reportedFindings: readonly { id: string }[] = [];
+  // 缺省已不抑制（ADR-0140 修订 2026-12-26）；显式配置规则，测 repo 模式下的抑制与留痕。
   const code = await runRepoSpike(options(root, out), {
     apiKey: "test-key",
     baseUrl: "http://example.invalid",
     fetch: script.fetch,
+    genericReview: { suppress: { rules: [{ severities: ["P3"], categories: ["可读性"] }] } },
     now: () => new Date("2026-11-24T00:00:00.000Z"),
     onGroupReviewed: async (batch) => {
       reportedFindings = batch.findings;

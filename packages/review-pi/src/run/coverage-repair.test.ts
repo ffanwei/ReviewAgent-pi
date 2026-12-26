@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
 import type { CoverageRepairLimits } from "../shared/config-limits.js";
-import { DEFAULT_LIMITS } from "../shared/config-limits.js";
 import type { RetryPolicy } from "../shared/llm-retry.js";
 import { buildCoverageLedger } from "./coverage-ledger.js";
 import {
@@ -371,7 +370,8 @@ describe("repairCoverageGaps", () => {
       ledger,
       findings: [],
       limits: { ...LIMITS, maxRequests: 10 },
-      genericReview: DEFAULT_LIMITS.genericReview,
+      // 缺省已不抑制（ADR-0140 修订 2026-12-26）；这里显式配置规则，测抑制机制本身。
+      genericReview: { suppress: { rules: [{ severities: ["P3"], categories: ["可读性"] }] } },
       llm: llm(fetch),
     });
     expect(result.findings).toHaveLength(1);

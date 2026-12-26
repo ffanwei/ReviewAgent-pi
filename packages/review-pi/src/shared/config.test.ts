@@ -712,16 +712,10 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits\.findingScope\.contextLines must be in 0…2000/);
   });
 
-  test("limits.genericReview：规则矩阵默认值与校验；旧 severities/categories 兼容告警", () => {
+  test("limits.genericReview：规则矩阵缺省为空（不抑制）与校验；旧 severities/categories 兼容告警", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.genericReview).toEqual({
-      suppress: {
-        rules: [
-          { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
-          { severities: ["P3"], categories: ["可读性"] },
-        ],
-      },
-    });
+    // 缺省 []（ADR-0140 修订 2026-12-26）：不再默认抑制可测试性与可读性 P3。
+    expect(defaults.limits.genericReview).toEqual({ suppress: { rules: [] } });
 
     const tuned = loadConfig({
       configPath: writeConfig(
@@ -739,13 +733,6 @@ describe("loadConfig：失败策略", () => {
       },
     });
     expect(tuned.overridden).toContain("limits.genericReview.suppress");
-
-    const disabled = loadConfig({
-      configPath: writeConfig(
-        minimalConfig(`,"limits":{"genericReview":{"suppress":{"rules":[]}}}`),
-      ),
-    }).config;
-    expect(disabled.limits.genericReview.suppress).toEqual({ rules: [] });
 
     // 旧字段仍可读，等价于一条规则；装载期必须告警。
     const legacy = loadConfig({

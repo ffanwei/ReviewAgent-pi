@@ -69,17 +69,31 @@ test("规则内 categories 为空 = 不限类别；severities 为空 = 该规则
   expect(disabled.suppression).toBeUndefined();
 });
 
-test("缺省策略：可测试性全等级抑制，可读性只抑制 P3", () => {
-  const out = filterGenericSuggestions(
-    [
-      { id: "A", severity: "P3", category: "可测试性" },
-      { id: "B", severity: "P0", category: "可测试性" },
-      { id: "C", severity: "P2", category: "可读性" },
-      { id: "D", severity: "P3", category: "可读性" },
-      { id: "E", severity: "P2", category: "可维护" },
-    ],
-    DEFAULT_LIMITS.genericReview,
-  );
+const SUPPRESSION_SAMPLES = [
+  { id: "A", severity: "P3", category: "可测试性" },
+  { id: "B", severity: "P0", category: "可测试性" },
+  { id: "C", severity: "P2", category: "可读性" },
+  { id: "D", severity: "P3", category: "可读性" },
+  { id: "E", severity: "P2", category: "可维护" },
+];
+
+test("缺省策略为空（ADR-0140 修订 2026-12-26）：不抑制任何通用检视建议，也不产生抑制留痕", () => {
+  expect(DEFAULT_LIMITS.genericReview.suppress.rules).toEqual([]);
+  const out = filterGenericSuggestions(SUPPRESSION_SAMPLES, DEFAULT_LIMITS.genericReview);
+  expect(out.kept.map((item) => item.id)).toEqual(["A", "B", "C", "D", "E"]);
+  expect(out.suppressed).toEqual([]);
+  expect(out.suppression).toBeUndefined();
+});
+
+test("显式规则：可测试性全等级抑制、可读性只抑制 P3（2026-12-08 至 2026-12-25 的缺省值）", () => {
+  const out = filterGenericSuggestions(SUPPRESSION_SAMPLES, {
+    suppress: {
+      rules: [
+        { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
+        { severities: ["P3"], categories: ["可读性"] },
+      ],
+    },
+  });
   expect(out.kept.map((item) => item.id)).toEqual(["C", "E"]);
   expect(out.suppressed.map((item) => item.id)).toEqual(["A", "B", "D"]);
   expect(out.suppression).toMatchObject({

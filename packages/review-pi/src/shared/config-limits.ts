@@ -618,7 +618,7 @@ export function reviewPriorityFor(
  * - `rules` 是「severity × category」规则列表；命中任一规则即抑制；
  * - 单条规则内 `severities` 为空 = 该规则不生效；`categories` 为空 = 不限类别；
  * - 旧字段 `severities` / `categories` 仍被识别（装载期告警），等价于一条规则；
- * - 缺省：可测试性全等级抑制；可读性只抑制 P3。
+ * - 缺省 `[]`（不抑制，ADR-0140 修订 2026-12-26）；需要隐藏某类建议时显式配置。
  */
 export interface GenericReviewSuppressRule {
   readonly severities: readonly ReviewSeverity[];
@@ -701,12 +701,11 @@ export const DEFAULT_LIMITS: Limits = {
     excludeRegex: [],
   },
   findingScope: { enabled: true, contextLines: 10 },
+  // 2026-12-26：缺省规则由「可测试性全等级 + 可读性 P3」改为空（ADR-0140 修订）。
+  // AACR P 两轮独立生成上，默认规则每轮抑制 7 条，其中 5 条 / 2 条是 judge 命中。
   genericReview: {
     suppress: {
-      rules: [
-        { severities: ["P0", "P1", "P2", "P3"], categories: ["可测试性"] },
-        { severities: ["P3"], categories: ["可读性"] },
-      ],
+      rules: [],
     },
   },
   evidence: { mode: "warn", minMatchChars: 30 },
@@ -837,7 +836,8 @@ export const DEFAULT_LIMITS: Limits = {
   // 检视优先级（ADR-0155）：MR 缺省 precision（字节冻结现行行为），
   // repo 缺省 balanced。
   reviewPriority: { mr: "precision", repo: "balanced" },
-  // 2026-12-25 P 档 eval 口径最优默认：Phase 6 核验 + 条件 selection（enforce）。
+  // MR diff 主路径默认：Phase 6 核验 + 选择层（enforce）。选择层缺省只做事实硬丢、
+  // 置信度门与精确去重，不按原因码或 salience 阈值丢弃（2026-12-26，ADR-0157 修订）。
   priorityExperiment: "phase6-refute-ranked",
   findingSelection: {
     enabled: true,
@@ -845,13 +845,9 @@ export const DEFAULT_LIMITS: Limits = {
     shadowSelectedArtifact: "reviews_shadow_selected.json",
     maxPerPr: null,
     minSalience: 0.0,
-    minSalienceByReasonCode: {
-      duplicate_root_cause: 0.30,
-      low_salience: 0.22,
-      style_nit: 0.28,
-      generic_advice: 0.35,
-    },
-    // 不按 reasonCode 无条件丢弃；只保留 Phase 6 事实硬丢 + 条件 salience 阈值。
+    // 缺省空：按原因码拟合的 salience 阈值在独立生成上会丢命中，零损失的取值收益不足
+    // 0.2 个 Balanced 点，且没有余量（ADR-0157 修订 2026-12-26）。
+    minSalienceByReasonCode: {},
     dropReasonCodes: [],
     scoring: {
       weights: {

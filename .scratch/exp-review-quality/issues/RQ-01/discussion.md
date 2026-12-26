@@ -348,3 +348,13 @@
   - `severity.min` 改为 P2 会使 Balanced 从 34.61 降到 30.80（本轮），不建议改；P3 命中率 39% / 31%，与 P2 的 42% / 44% 接近。
   - `maxPerPr` 维持 null。
 - 验证：全量 vitest `156 files / 1772 passed / 1 skipped`，typecheck 与 build 通过，`test:replay` 6/6，根包 12 通过。文档：ADR-0157 修订（2026-12-26），ADR-0052 / ADR-0141 增加后续修订指引，CONTEXT 术语同步。
+
+## 2026-12-26 · 两项缺省值调整：四码阈值置空、genericReview 缺省不抑制
+
+- 用户决策与实现：
+  - `findingSelection.minSalienceByReasonCode` 缺省由四码阈值改为 `{}`。选择层缺省现在只做事实硬丢、置信度门（缺省 0）与精确去重；该键仍可显式配置。
+  - `limits.genericReview.suppress.rules` 缺省由「可测试性全等级 + 可读性 P3」改为 `[]`。规则形态与判定语义不变；MR 与全仓扫描都受影响，依据只来自 MR。
+  - 同步 `DEFAULT_LIMITS`、`config init` 模板、`PiAgent.example.jsonc`；ADR-0157 修订补充、ADR-0140 修订、CONTEXT。
+- 测试调整：原依赖缺省抑制规则的四个用例（`generic-review-policy`、`coverage-repair`、`repo-spike/run`、`review-run` 审计键序）改为显式配置规则，继续测抑制机制；新增「缺省不抑制」与「配置规则后 `genericReview` 审计键的位置」两条断言。规则为空时审计不出现 `genericReview` 键，与此前显式配置 `rules: []` 的行为一致。
+- 验证：全量 vitest `156 files / 1774 passed / 1 skipped`，typecheck 与 build 通过，`test:replay` 6/6，根包 12 通过。
+- 提交：置信度门并入选择层为 `6dfd209`；本段对应其后一个提交。

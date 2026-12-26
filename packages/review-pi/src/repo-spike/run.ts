@@ -114,7 +114,7 @@ export interface RepoSpikeDeps {
   readonly languageRules?: LanguageRulesLimits;
   /**
    * 通用检视建议类抑制：来自配置 `limits.genericReview`。
-   * 缺席 = 内置缺省（P3 + 可维护 / 可读性 / 可测试性）。
+   * 缺席 = 内置缺省（不抑制；ADR-0140 修订 2026-12-26）。
    */
   readonly genericReview?: GenericReviewLimits;
   /**
