@@ -1,5 +1,4 @@
 import {
-  CPP_OCR_SYNC_RULE_TEXT,
   LANGUAGE_RULE_TEXTS,
   type AstLanguage,
 } from "./language-rule-texts.js";
@@ -7,12 +6,13 @@ import {
 /**
  * 语言缺陷清单的选择与拼装（ADR-0118）。
  *
- * - 只支持 AST 已支持的 5 种语言；
+ * - 支持 6 种语言的规则清单（java / typescript / python / go / cpp / rust；
+ *   rust 仅用于规则注入，codeintel 的 AST 解析器仍不支持 rust）；
  * - 按文件扩展名分组；组内混合语言时用 `<rules for="…">` 按文件标注，
  *   避免模型把一种语言的规则套到另一种语言上；
  * - 规则块只作为 Phase 5 的附加段，不进入 system prompt；
- * - `variant = "precision-broad-scope"`（2026-12-28 实验）使用同步 OCR 的
- *   C++/C 清单，并放宽 MR 前言对“风格/命名/拼写/注释类问题”的抑制。
+ * - 各语言清单已同步 OCR 规则（中文）；`variant = "precision-neutral-scope"`
+ *   使用中性 MR 前言（只去禁止、不正面列举/鼓励类别）。
  */
 
 export type LanguageRuleMode = "mr" | "repo";
@@ -39,6 +39,7 @@ const LANGUAGE_BY_EXTENSION: Readonly<Record<string, AstLanguage>> = {
   ".hpp": "cpp",
   ".hh": "cpp",
   ".hxx": "cpp",
+  ".rs": "rust",
 };
 
 /** 固定顺序 = 规则块顺序，保证同一文件集合的提示词字节稳定 */
@@ -48,6 +49,7 @@ const LANGUAGE_ORDER: readonly AstLanguage[] = [
   "python",
   "go",
   "cpp",
+  "rust",
 ];
 
 const PREAMBLE: Readonly<Record<LanguageRuleMode, string>> = {
@@ -119,15 +121,10 @@ export function buildLanguageRulesText(
       continue;
     }
     const paths = [...bucket].sort(compareText).join(", ");
-    const ruleText =
-      (variant === "precision-broad-scope" || variant === "precision-neutral-scope") &&
-      language === "cpp"
-        ? CPP_OCR_SYNC_RULE_TEXT
-        : LANGUAGE_RULE_TEXTS[language];
     blocks.push(
       [
         `<rules for="${paths}">`,
-        ruleText,
+        LANGUAGE_RULE_TEXTS[language],
         "</rules>",
       ].join("\n"),
     );

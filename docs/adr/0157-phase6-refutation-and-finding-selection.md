@@ -132,3 +132,15 @@
 - **决策**（用户决策）：`limits.priorityExperiment` 缺省由 `phase6-refute-ranked-precision` 改为 `precision-neutral-scope`。默认 MR precision 档沿用阶段六反驳核验 + 选择层（与 `phase6-refute-ranked-precision` 等价，仅 precision 档生效），同时启用 neutral 的 P 档范围句（去掉“不要报测试缺失、文档/注释/命名/格式类建议”等禁止与“必须有具体失败场景”的硬门槛，但不在提示词中正面列举允许类别）和同步 open-code-review 的中文 C++ 清单（`CPP_OCR_SYNC_RULE_TEXT`）。`config init` 模板与 `PiAgent.example.jsonc` 同步；旧行为可显式配置 `phase6-refute-ranked-precision`，实验取值 `precision-broad-scope` 保留用于对照。
 - **依据**：AACR-Bench v2.1 C++ 子集（24 PR / 180 GT，judge `deepseek-v4-pro` 单轮，`repair` 开启）提示词消融：12-28 补漏轮 C++ 26.7/21.1/23.6（131 条、35 命中、38 GT）；round1 broad（正面列举允许类别 + 清单鼓励）253 条、64 命中、71 GT，25.3/39.4/30.8（P3 155 条）；round2 neutral 205 条、60 命中、65 GT，29.3/36.1/32.3（相对补漏 P +2.6 / R +15.0 / B +8.7；相对 OCR 28.5/30.6/29.5，P +0.8 / R +5.5 / B +2.8；相对 broad P +4.0 / R −3.3 / B +1.5）。单轮、180 GT，存在运行间波动；其他语言待全量验证。归档 `bench/reviewAgent-bench/results/2026-12-28-aacr-v21-cpp-prompt-ablation/`，讨论见 `.scratch/exp-review-quality/issues/RQ-17/discussion.md`。
 - **回滚**：配置 `limits.priorityExperiment: "phase6-refute-ranked-precision"` 恢复旧提示词口径；`"none"` 关闭阶段六/选择层并回到 base prompt（回放 lane 已固定 `"none"`）。
+
+## 修订（2026-12-29，全量多语言与 CRB 验证）
+
+- **多语言语言清单同步**：`typescript` / `python` / `go` / `java` 中文清单同步 open-code-review 对应规则，新增 `rust` 清单；`cpp` 沿用 12-28 同步版（详见 ADR-0118 修订）。语言清单仅在 Phase 5 注入；默认 `priorityExperiment=precision-neutral-scope` 与 neutral P 档范围句覆盖 MR precision 档。
+- **AACR v2.1 可运行子集（139 PR / 805 GT，repair 开启，judge `deepseek-v4-pro` 单轮）**：
+  - 10 语言子集拼接：889 条 / 290 命中 / 覆盖 319 GT，P 32.6 / R 39.6 / B 35.8（token 104.42M）；
+  - 完整 139 PR 单轮两次：第 1 次 904 / 287 / 312，31.7 / 38.8 / 34.9（106.71M）；第 2 次 867 / 279 / 311，32.2 / 38.6 / 35.1（108.58M）。完整两轮 B 相差 0.2，三次聚合结果极差 0.9；逐 PR 生成数仅 43/139 相同，存在单 PR 波动。
+  - 同配置关闭 repair（`enabled=false`）：814 / 251 / 279，30.8 / 34.7 / 32.6（104.25M）；repair 开启相对关闭 B +2.5（第 2 次）/ +2.3（第 1 次），token 约 +4%。
+  - 对照同集合 OCR：721 / 236 / 268，32.7 / 33.3 / 33.0（189.79M）；neutral 三次 B 为 OCR +1.9 ~ +2.8，token 约为 OCR 的 55%–57%。
+- **离线过滤参数复核（不重跑 judge）**：当前 889 条拼接结果上，除 `findingSelection.dropReasonCodes=["style_nit"]` 微弱 +0.2 B（噪声内）外，`minSalience`、`minSalienceByReasonCode`、`maxPerPr`、`confidence.min`、按 severity/category 或建议关键词过滤都会降低 B；保持缺省不过滤。
+- **CRB offline 50 PR（neutral 配置 + CRB 口径放宽 boundary/mrSkip=null、maxShards=40、repair 开启；`deepseek-v4-pro` 单判官）**：501 findings、44.90M token、均时 200s；strict 21.8/68.3/F2 47.9、core 23.3/65.2/F2 47.9、all 24.8/64.7/F2 49.0。相对 12-19 precision 基线（strict F2 50.9 / core 50.2 / all 48.9）strict −3.0、core −2.3、all +0.1；同样是召回上升、精确率下降，且基线为旧代码口径，非单变量对照。
+- 归档：`bench/reviewAgent-bench/results/2026-12-29-aacr-v21-neutral-language-full/`、`bench/reviewAgent-bench/results/2026-12-29-crb-precision-neutral/`。

@@ -51,3 +51,15 @@ open-code-review 维护了一套按语言/文件类型的短规则文档（64 �
 - 测试：`knowledge/language-rules.test.ts`（映射 / 分块 / 模式约束）、
   `shared/config.test.ts`（默认与解析）、`repo-spike/run.test.ts` 与
   `run/review-run.test.ts`（只在 Phase 5 注入、关闭时不注入）。
+
+## 修订（2026-12-28，同步 OCR 规则并扩展到 Rust）
+
+- **清单同步**：`cpp`、`typescript`（含 JS/TSX/JSX）、`python`、`go`、`java` 保持中文；2026-12-28 已将 `cpp` 同步 open-code-review `cpp.md` + `c.md`，`typescript` 同步 `ts_js_tsx_jsx.md`，`python` 同步 `python.md`，`go` 同步 `go.md`，`java` 同步 `java.md`（含拼写、死代码、代码质量、React、异步、并发、资源、安全等条目，按中文清单格式合并）。此前只保留缺陷导向条目的过滤口径据此扩展为同步 OCR 相关规则条目。
+- **新增 Rust**：新增 `rust` 规则块（同步 `rust.md`：所有权与生命周期、错误处理与 panic、unsafe 边界、并发、异步取消安全、集合/迭代器性能、类型与 API 设计、宏、安全、拼写）；`.rs` 映射到 `rust`。`rust` 仅用于 Phase 5 语言规则注入，codeintel 的 AST 解析器支持列表不变（仍为 java/typescript/python/go/cpp）。
+- **前门口径**：默认 `priorityExperiment=precision-neutral-scope` 时 MR 前言使用中性措辞（只去禁止、不正面列举/鼓励某一类）；repo 前言保持原有缺陷导向文案。
+
+## 修订（2026-12-29，同步清单的验证与边界）
+
+- **验证**：在 neutral 配置（`priorityExperiment=precision-neutral-scope`、repair 开启、judge `deepseek-v4-pro` 单轮）下，AACR v2.1 可运行子集 139 PR / 805 GT 的 10 语言子集拼接为 32.6/39.6/35.8（B 35.8）；完整单轮两次为 31.7/38.8/34.9 与 32.2/38.6/35.1，聚合稳定，较同集合 OCR 33.0 高 1.9–2.8。逐语言看同步后 C++/TS/Rust/C/Java/JavaScript/PHP/C# 较 12-28 补漏轮提升或持平，Go 略回落（-2.7 B，对 OCR 基本持平），Python 持平（对 OCR 仍差 3.7）；各语言细节见归档报告。
+- **CRB**：同步清单 + neutral 配置在 CRB 50 PR 上 strict/core F2 低于 12-19 precision 基线、all 持平，召回上升/精确率下降；语言清单不是唯一变量，不能据此单独归因。
+- **边界**：PHP / C# 暂无对应语言规则（仅使用 neutral P 档范围句）；Rust 仍为 prompt-only（codeintel AST 未支持 `.rs`）。
