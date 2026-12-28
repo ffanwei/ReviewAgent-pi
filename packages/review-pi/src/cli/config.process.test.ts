@@ -153,6 +153,7 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.values["limits.lite.mode"]).toBe("auto");
   expect(snapshot.values["limits.exploration.maxPlanItems"]).toBe(6);
   expect(snapshot.values["limits.confidence.min"]).toBe(0);
+  expect(snapshot.values["limits.priorityExperiment"]).toBe("precision-neutral-scope");
   expect(snapshot.values["limits.languageRules.mr"]).toBe(true);
   expect(snapshot.values["limits.languageRules.repo"]).toBe(true);
   expect(snapshot.values["limits.timeouts.mrHardMs"]).toBe(7_200_000);

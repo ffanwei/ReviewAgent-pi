@@ -1055,16 +1055,18 @@ ${excludeGlobLines}
     // MR 缺省 precision；Repo 缺省 balanced（repo 侧零实测的产品赌注，退路 precision）。
     // MR recall 推荐 1-5 文件；中大型实测 B 净负，不是 precision 的单调加强档。
     "reviewPriority": { "mr": "precision", "repo": "balanced" },
-    // Phase 6 反驳核验 + 确定性全局选择（MR diff 主路径）。
-    // phase6-refute-ranked-precision：只在 reviewPriority.mr=precision 时启用（缺省值）。
+    // Phase 6 反驳核验 + 确定性全局选择（MR diff 主路径）+ 默认 P 档提示词口径。
+    // precision-neutral-scope：缺省值；等价 phase6-refute-ranked-precision 的阶段六/选择层，
+    // 并在 reviewPriority.mr=precision 时启用 neutral P 档范围句与同步 OCR 的中文 C++ 清单。
+    // phase6-refute-ranked-precision：旧行为（仅阶段六/选择层，不启用 neutral 范围句/清单）。
     // phase6-refute-ranked：precision / balanced / recall 三档都启用。
-    // 缺省只对 precision 档启用，是因为 AACR 上阶段六对 precision 档是稳定提升，
+    // 缺省只对 precision 档启用阶段六，是因为 AACR 上阶段六对 precision 档是稳定提升，
     // 对 balanced 档是稳定回退，recall 档的证据不一致。
     // enforce 下选择结果才是 reviews_all / reviews_eval 的输入；shadow 只落
     // reviews_shadow_selected.json 与选择审计，不改变正式输出。
     // 置信度门（上面的 confidence.min）由本层执行；呈现层 severity / genericReview
     // 仍独立生效。reasonCode 条件阈值按严格 < 丢弃、等于阈值保留。
-    "priorityExperiment": "phase6-refute-ranked-precision",
+    "priorityExperiment": "precision-neutral-scope",
     "findingSelection": {
       "enabled": true,
       "mode": "enforce",
@@ -1102,8 +1104,8 @@ ${excludeGlobLines}
         "duplicatePenalty": 0.2
       }
     },
-    // Phase 6 独立反驳核验（priorityExperiment 为 phase6-refute、phase6-refute-ranked
-    // 或 phase6-refute-ranked-precision 时生效）。
+    // Phase 6 独立反驳核验（priorityExperiment 为 phase6-refute、phase6-refute-ranked、
+    // phase6-refute-ranked-precision、precision-broad-scope 或 precision-neutral-scope 时生效）。
     // contextMode=clean-pack：验证会话只带结构化 VerificationPack；history 仅作对照。
     // contextPackMaxChars 超限优先保留候选 hunk 并标记 contextTruncated。
     // confidenceScale / confidenceCalibration 为刻度与校准版本标识（首版 legacy / identity）。

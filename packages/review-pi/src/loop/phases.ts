@@ -170,6 +170,21 @@ export const SCAN_PHASE_INSTRUCTIONS: readonly string[] = [
 export const MR_PRECISION_PHASE5_SCOPE =
   "只报本次 diff 新增/修改行直接支撑、由本次变更引入或加重、且有具体失败场景的问题；finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
 
+/**
+ * 2026-12-28 实验 precision-broad-scope（仅 MR precision + 实验键生效）：
+ * 放宽 Phase 5 意见范围，去掉“必须有具体失败场景”的硬门槛与
+ * “不报测试缺失、文档/注释/命名/格式类建议”的限制；保留 diff 锚点与来源约束。
+ */
+export const MR_PRECISION_BROAD_PHASE5_SCOPE =
+  "报告本次 diff 新增/修改行直接支撑、由本次变更引入或加重的问题，包括缺陷、潜在风险、测试缺失、文档/注释/命名/格式、可维护性与设计改进建议；能给出具体触发场景或失败后果时一并说明。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。不要报“仓库里本来存在”的问题。";
+
+/**
+ * 2026-12-28 实验 precision-neutral-scope（仅 MR precision + 实验键生效）：
+ * 只去掉禁止与硬门槛，不在提示词中正面列举或鼓励某一类建议。
+ */
+export const MR_PRECISION_NEUTRAL_PHASE5_SCOPE =
+  "报告本次 diff 新增/修改行直接支撑、由本次变更引入或加重的问题，并说明判断依据；能给出具体触发场景或失败后果时一并说明。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。不要报“仓库里本来存在”的问题。";
+
 /** MR balanced Phase 5 范围句（A5，S-09 实测文案） */
 export const MR_BALANCED_PHASE5_SCOPE =
   "报告本次 diff 新增/修改行直接支撑、由本次变更引入或加重的潜在问题与可疑设计后果，并说明行为影响（这段代码做了什么 → 会导致什么）；无法确定是否为作者有意为之的行为，以「事实+后果」陈述报出、交由作者确认，不要因存疑而不报，也不要把「可能是设计意图」当作不报的理由。已确认的缺陷照常给出具体失败场景。finding 位置必须落在本遍 diff 的变更 hunk 内。search_code 的命中只能作为上下文，不能单独发起候选。仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。";
@@ -306,6 +321,20 @@ function applyMrPriority(
   priority: ReviewPriorityMode,
   experiment: PriorityExperiment = "none",
 ): string {
+  if (
+    experiment === "precision-broad-scope" &&
+    priority === "precision" &&
+    index === CANDIDATES_PHASE_INDEX
+  ) {
+    return instruction.replace(MR_PRECISION_PHASE5_SCOPE, MR_PRECISION_BROAD_PHASE5_SCOPE);
+  }
+  if (
+    experiment === "precision-neutral-scope" &&
+    priority === "precision" &&
+    index === CANDIDATES_PHASE_INDEX
+  ) {
+    return instruction.replace(MR_PRECISION_PHASE5_SCOPE, MR_PRECISION_NEUTRAL_PHASE5_SCOPE);
+  }
   if (
     experiment === "salience-1a" &&
     priority === "balanced" &&

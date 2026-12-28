@@ -14,8 +14,12 @@ import {
   PRECISION_CONFIDENCE_SYSTEM_PROMPT,
   MR_BALANCED_SCOPE,
   MR_COMBO_SCOPE,
+  MR_PRECISION_BROAD_SCOPE,
+  MR_PRECISION_NEUTRAL_SCOPE,
   MR_PRECISION_SCOPE,
   MR_RECALL_SCOPE,
+  PRECISION_BROAD_SYSTEM_PROMPT,
+  PRECISION_NEUTRAL_SYSTEM_PROMPT,
   PRIORITY_SEVERITY_TAIL,
   RECALL_SYSTEM_PROMPT,
   SCAN_BALANCED_SCOPE,
@@ -224,5 +228,51 @@ test("precision-confidence：仅 diff + precision + 实验键生效，只替换 
       "- confidence: 0 到 1 之间的数字",
     ),
   ).toBe(SYSTEM_PROMPT);
+});
+
+test("precision-broad-scope：仅 diff + precision + 实验键生效，放宽范围句且默认 prompt 不变", () => {
+  expect(systemPromptFor("diff", "precision", "precision-broad-scope")).toBe(
+    PRECISION_BROAD_SYSTEM_PROMPT,
+  );
+  expect(systemPromptFor("diff", "balanced", "precision-broad-scope")).toBe(
+    BALANCED_SYSTEM_PROMPT,
+  );
+  expect(systemPromptFor("diff", "recall", "precision-broad-scope")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "precision", "precision-broad-scope")).toBe(SCAN_SYSTEM_PROMPT);
+  expect(systemPromptFor("diff", "precision", "none")).toBe(SYSTEM_PROMPT);
+  expect(PRECISION_BROAD_SYSTEM_PROMPT).toContain(MR_PRECISION_BROAD_SCOPE);
+  expect(PRECISION_BROAD_SYSTEM_PROMPT).not.toContain(MR_PRECISION_SCOPE);
+  expect(PRECISION_BROAD_SYSTEM_PROMPT).toContain("测试缺失、文档/注释/命名/格式");
+  expect(PRECISION_BROAD_SYSTEM_PROMPT).toContain("能给出具体触发场景或失败后果时一并说明");
+  expect(PRECISION_BROAD_SYSTEM_PROMPT).toContain("不要报“仓库里本来存在”的问题");
+  expect(PRECISION_BROAD_SYSTEM_PROMPT.replace(MR_PRECISION_BROAD_SCOPE, MR_PRECISION_SCOPE)).toBe(
+    SYSTEM_PROMPT,
+  );
+  // 默认 base 仍逐字保持旧口径。
+  expect(SYSTEM_PROMPT).toContain(MR_PRECISION_SCOPE);
+  expect(SYSTEM_PROMPT).toContain("不要报测试缺失、文档/注释/命名/格式类建议");
+});
+
+test("precision-neutral-scope：仅 diff + precision + 实验键生效，只去禁止、不列举类别", () => {
+  expect(systemPromptFor("diff", "precision", "precision-neutral-scope")).toBe(
+    PRECISION_NEUTRAL_SYSTEM_PROMPT,
+  );
+  expect(systemPromptFor("diff", "balanced", "precision-neutral-scope")).toBe(
+    BALANCED_SYSTEM_PROMPT,
+  );
+  expect(systemPromptFor("diff", "recall", "precision-neutral-scope")).toBe(RECALL_SYSTEM_PROMPT);
+  expect(systemPromptFor("repo", "precision", "precision-neutral-scope")).toBe(SCAN_SYSTEM_PROMPT);
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).toContain(MR_PRECISION_NEUTRAL_SCOPE);
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).not.toContain(MR_PRECISION_SCOPE);
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).not.toContain("不要报测试缺失、文档/注释/命名/格式类建议");
+  for (const category of ["测试缺失", "文档/注释/命名/格式", "可维护性与设计改进建议"]) {
+    expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).not.toContain(category);
+  }
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).toContain("说明判断依据");
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).toContain("能给出具体触发场景或失败后果时一并说明");
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT).toContain("不要报“仓库里本来存在”的问题");
+  expect(PRECISION_NEUTRAL_SYSTEM_PROMPT.replace(MR_PRECISION_NEUTRAL_SCOPE, MR_PRECISION_SCOPE)).toBe(
+    SYSTEM_PROMPT,
+  );
 });
 

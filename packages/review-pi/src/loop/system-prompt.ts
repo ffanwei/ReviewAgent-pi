@@ -181,6 +181,24 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 export const MR_PRECISION_SCOPE =
   "只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
 
+/**
+ * 2026-12-28 实验 precision-broad-scope（仅 MR + precision + 实验键生效）：
+ * 放宽 P 档意见范围，允许缺陷、潜在风险与测试/文档/注释/命名/格式/可维护性/设计改进建议；
+ * 去掉“必须有具体失败场景”的硬门槛；保留 diff hunk 锚点、本次变更引入或加重、
+ * 仓库已有问题不报与 search_code 仅上下文约束。
+ */
+export const MR_PRECISION_BROAD_SCOPE =
+  "报告**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题，包括缺陷、潜在风险、测试缺失、文档/注释/命名/格式、可维护性与设计改进建议；能给出具体触发场景或失败后果时一并说明。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
+/**
+ * 2026-12-28 实验 precision-neutral-scope（仅 MR + precision + 实验键生效）：
+ * 只去掉“不要报测试缺失/文档/注释/命名/格式类建议”的禁止与“必须有具体失败场景”的硬门槛，
+ * 不在提示词里正面列举或鼓励某一类建议；保留 diff hunk 锚点、本次变更引入或加重、
+ * 仓库已有问题不报与 search_code 仅上下文约束。
+ */
+export const MR_PRECISION_NEUTRAL_SCOPE =
+  "报告**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题；说明判断依据，能给出具体触发场景或失败后果时一并说明。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
+
 /** MR balanced 范围句（A2，S-09 实测文案） */
 export const MR_BALANCED_SCOPE =
   "报告**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的潜在问题与可疑设计后果，并说明行为影响（这段代码做了什么 → 会导致什么）。无法确定是否为作者有意为之的行为，以「事实+后果」方式报出、交由作者确认，不要因存疑而不报；不要把「可能是设计意图」当作不报的理由。已确认的缺陷照常给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。仍不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。";
@@ -258,6 +276,18 @@ export const SALIENCE_1B_SYSTEM_PROMPT = SYSTEM_PROMPT
 export const PRECISION_CONFIDENCE_SYSTEM_PROMPT = SYSTEM_PROMPT
   .replace("- confidence: 0 到 1 之间的数字", CONFIDENCE_RUBRIC_PRECISION);
 
+/** 2026-12-28 实验 precision-broad-scope（MR precision）：范围句放宽，其余逐字沿用 base。 */
+export const PRECISION_BROAD_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+  MR_PRECISION_SCOPE,
+  MR_PRECISION_BROAD_SCOPE,
+);
+
+/** 2026-12-28 实验 precision-neutral-scope（MR precision）：只去禁止、不列举类别。 */
+export const PRECISION_NEUTRAL_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+  MR_PRECISION_SCOPE,
+  MR_PRECISION_NEUTRAL_SCOPE,
+);
+
 /** MR combo（loose + 类型闸；仅 RM-02 实验，不进产品档位） */
 export const COMBO_SYSTEM_PROMPT = SYSTEM_PROMPT
   .replace(MR_PRECISION_SCOPE, MR_COMBO_SCOPE)
@@ -296,6 +326,12 @@ export function systemPromptFor(
   }
   if (experiment === "precision-confidence" && priority === "precision") {
     return PRECISION_CONFIDENCE_SYSTEM_PROMPT;
+  }
+  if (experiment === "precision-broad-scope" && priority === "precision") {
+    return PRECISION_BROAD_SYSTEM_PROMPT;
+  }
+  if (experiment === "precision-neutral-scope" && priority === "precision") {
+    return PRECISION_NEUTRAL_SYSTEM_PROMPT;
   }
   if (experiment === "combo-type-gate" && priority === "balanced") {
     return COMBO_SYSTEM_PROMPT;

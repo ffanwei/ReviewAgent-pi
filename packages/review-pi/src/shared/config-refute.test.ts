@@ -30,7 +30,7 @@ function load(limits: string) {
 
 test("ADR-0157 配置缺省为 Phase 6 + 选择层 enforce（仅 precision 档），且不按原因码设 salience 阈值；新键可解析", () => {
   const defaults = load("{}");
-  expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked-precision");
+  expect(defaults.limits.priorityExperiment).toBe("precision-neutral-scope");
   // 三档都启用的取值仍可显式配置（balanced / recall 需要阶段六时使用）。
   expect(load(`{"priorityExperiment":"phase6-refute-ranked"}`).limits.priorityExperiment).toBe(
     "phase6-refute-ranked",
@@ -98,6 +98,11 @@ test("阶段六与选择层按档位生效：缺省只对 precision 档，phase6
     // 关闭时三档都不生效。
     expect(phase6RefuteAppliesTo("none", tier)).toBe(false);
     expect(findingSelectionAppliesTo("none", tier)).toBe(false);
+    // 2026-12-28 实验 precision-broad-scope：等同 phase6-refute-ranked-precision，仅 precision 档生效。
+    expect(phase6RefuteAppliesTo("precision-broad-scope", tier)).toBe(tier === "precision");
+    expect(findingSelectionAppliesTo("precision-broad-scope", tier)).toBe(tier === "precision");
+    expect(phase6RefuteAppliesTo("precision-neutral-scope", tier)).toBe(tier === "precision");
+    expect(findingSelectionAppliesTo("precision-neutral-scope", tier)).toBe(tier === "precision");
   }
   // phase6-refute 只做核验，不产生选择层。
   expect(findingSelectionAppliesTo("phase6-refute", "precision")).toBe(false);

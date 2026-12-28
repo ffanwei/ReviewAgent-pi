@@ -126,3 +126,9 @@
 - **recall 档**：AACR 上单轮为正向，但幅度接近运行之间的波动，且 CRB 上为回退，证据不一致，暂不默认启用。
 - **实现**：`config-limits.ts` 新增 `phase6RefuteAppliesTo` 与 `findingSelectionAppliesTo`，`agent-review-loop.ts`、`review-pass.ts`、`review-run.ts` 统一通过它们判断是否启用，不再直接比较 `priorityExperiment === "phase6-refute-ranked"`。repo 扫描与 skill-only 仍然 bypass。
 - **回滚**：配置 `limits.priorityExperiment: "phase6-refute-ranked"` 即对三档都启用阶段六。
+
+## 修订（2026-12-28，P 档缺省提示词切换为 precision-neutral-scope）
+
+- **决策**（用户决策）：`limits.priorityExperiment` 缺省由 `phase6-refute-ranked-precision` 改为 `precision-neutral-scope`。默认 MR precision 档沿用阶段六反驳核验 + 选择层（与 `phase6-refute-ranked-precision` 等价，仅 precision 档生效），同时启用 neutral 的 P 档范围句（去掉“不要报测试缺失、文档/注释/命名/格式类建议”等禁止与“必须有具体失败场景”的硬门槛，但不在提示词中正面列举允许类别）和同步 open-code-review 的中文 C++ 清单（`CPP_OCR_SYNC_RULE_TEXT`）。`config init` 模板与 `PiAgent.example.jsonc` 同步；旧行为可显式配置 `phase6-refute-ranked-precision`，实验取值 `precision-broad-scope` 保留用于对照。
+- **依据**：AACR-Bench v2.1 C++ 子集（24 PR / 180 GT，judge `deepseek-v4-pro` 单轮，`repair` 开启）提示词消融：12-28 补漏轮 C++ 26.7/21.1/23.6（131 条、35 命中、38 GT）；round1 broad（正面列举允许类别 + 清单鼓励）253 条、64 命中、71 GT，25.3/39.4/30.8（P3 155 条）；round2 neutral 205 条、60 命中、65 GT，29.3/36.1/32.3（相对补漏 P +2.6 / R +15.0 / B +8.7；相对 OCR 28.5/30.6/29.5，P +0.8 / R +5.5 / B +2.8；相对 broad P +4.0 / R −3.3 / B +1.5）。单轮、180 GT，存在运行间波动；其他语言待全量验证。归档 `bench/reviewAgent-bench/results/2026-12-28-aacr-v21-cpp-prompt-ablation/`，讨论见 `.scratch/exp-review-quality/issues/RQ-17/discussion.md`。
+- **回滚**：配置 `limits.priorityExperiment: "phase6-refute-ranked-precision"` 恢复旧提示词口径；`"none"` 关闭阶段六/选择层并回到 base prompt（回放 lane 已固定 `"none"`）。

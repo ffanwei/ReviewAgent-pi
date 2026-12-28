@@ -9,7 +9,7 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
 import { VUL4J_1_ISSUE, vul4j1Corpus } from "../testing/vul4j1-script.js";
-import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
+import { PRECISION_NEUTRAL_SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import {
   DOMAIN_WARNING_OUT_OF_BOUNDARY,
   DOMAIN_WARNING_UNMEASURABLE,
@@ -456,7 +456,7 @@ test("全链边界内零漂移：护栏键全缺席 + req0 消息面逐字节断
     tools?: { function: { name: string } }[];
   };
   expect(req0.messages).toEqual([
-    { role: "system", content: SYSTEM_PROMPT },
+    { role: "system", content: PRECISION_NEUTRAL_SYSTEM_PROMPT },
     { role: "user", content: buildInitialUserMessage("VUL4J-1", VUL4J_1_ISSUE, inBoundaryDiff) },
     { role: "user", content: PHASE_INSTRUCTIONS[0] },
   ]);

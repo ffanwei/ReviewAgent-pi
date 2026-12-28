@@ -403,9 +403,9 @@ describe("loadConfig：失败策略", () => {
     expect(reviewPriorityFor("repo", limits)).toBe("balanced");
   });
 
-  test("limits.priorityExperiment：缺省 phase6-refute-ranked-precision（仅 precision 档）；只接受已知取值（RM-02）", () => {
+  test("limits.priorityExperiment：缺省 precision-neutral-scope（仅 precision 档）；只接受已知取值（RM-02）", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.priorityExperiment).toBe("phase6-refute-ranked-precision");
+    expect(defaults.limits.priorityExperiment).toBe("precision-neutral-scope");
 
     const combo = loadConfig({
       configPath: writeConfig(
@@ -434,6 +434,20 @@ describe("loadConfig：失败策略", () => {
       ),
     }).config;
     expect(precisionConf.limits.priorityExperiment).toBe("precision-confidence");
+
+    const precisionBroad = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"priorityExperiment":"precision-broad-scope"}`),
+      ),
+    }).config;
+    expect(precisionBroad.limits.priorityExperiment).toBe("precision-broad-scope");
+
+    const precisionNeutral = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"priorityExperiment":"precision-neutral-scope"}`),
+      ),
+    }).config;
+    expect(precisionNeutral.limits.priorityExperiment).toBe("precision-neutral-scope");
 
     expect(() =>
       loadConfig({

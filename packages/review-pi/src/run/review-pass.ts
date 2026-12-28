@@ -43,7 +43,10 @@ import { buildTranscript, transcriptStem, writeTranscript } from "../export/tran
 import { buildDiffScope } from "../gate/diff-scope.js";
 import { parseUnifiedDiff } from "../diff/parse.js";
 import type { RuleSkill } from "../knowledge/rule-skill.js";
-import { buildLanguageRulesText } from "../knowledge/language-rules.js";
+import {
+  buildLanguageRulesText,
+  type LanguageRuleVariant,
+} from "../knowledge/language-rules.js";
 import type { SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { runAgentReviewLoop } from "../loop/agent-review-loop.js";
 import { createCandidateRepair } from "../loop/candidate-repair.js";
@@ -582,8 +585,14 @@ async function executeReviewPass(
       ? (input.fileSnapshot?.map((file) => file.path) ?? listChangedFilePaths(input.diff))
       : listChangedFilePaths(input.diff)
     : [];
+  const languageRulesVariant: LanguageRuleVariant =
+    input.reviewMode !== "repo" &&
+    (input.runtime.limits.priorityExperiment === "precision-broad-scope" ||
+      input.runtime.limits.priorityExperiment === "precision-neutral-scope")
+      ? input.runtime.limits.priorityExperiment
+      : "default";
   const languageRulesText = languageRulesEnabled
-    ? buildLanguageRulesText(languageRuleFiles, languageRulesMode)
+    ? buildLanguageRulesText(languageRuleFiles, languageRulesMode, languageRulesVariant)
     : undefined;
   // 工具预算（大 diff 方案 §8）：按本遍片 / 组与 lite / repo 档派生。
   // skill-only 按 non-lite 档（主会话只有 Phase 6，lite 档的 P5 语义不适用）。

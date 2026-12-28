@@ -12,7 +12,7 @@ import { DEFAULT_REVIEW_RUNTIME, type ReviewRuntime } from "../shared/review-run
 import { goldenFixture } from "../testing/golden.js";
 import { repoFixturePath } from "../testing/repos.js";
 import { VUL4J_1_ISSUE } from "../testing/vul4j1-script.js";
-import { SYSTEM_PROMPT } from "../loop/system-prompt.js";
+import { PRECISION_NEUTRAL_SYSTEM_PROMPT, SYSTEM_PROMPT } from "../loop/system-prompt.js";
 import { runReview } from "./review-run.js";
 import { NoReviewableFilesError } from "./mr-input.js";
 
@@ -322,7 +322,7 @@ test("Zone A 跨 MR 字节稳定：不同 case / 仓库 / diff，system 逐字�
   expect(secondSystem).toEqual(firstSystem);
   expect(firstSystem).toEqual({
     role: "system",
-    content: SYSTEM_PROMPT,
+    content: PRECISION_NEUTRAL_SYSTEM_PROMPT,
   });
 }, 120_000);
 

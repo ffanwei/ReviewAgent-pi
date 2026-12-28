@@ -4,6 +4,10 @@
  *
  * 只支持 AST 已支持的 5 种语言（java / typescript / python / go / cpp）。
  * 规则在 Phase 5（候选生成）按组/变更文件注入，不进入 system prompt。
+ *
+ * 2026-12-28：`LANGUAGE_RULE_TEXTS.cpp` 已切换为同步 open-code-review cpp.md / c.md
+ * 的中文规则（含智能指针、RAII、STL、auto、const、死代码、拼写、malloc/free、有界字符串等；
+ * `CPP_OCR_SYNC_RULE_TEXT` 为同一文本的别名）。
  */
 export const LANGUAGE_RULE_TEXTS = {
   java: `#### 空值与契约
@@ -150,34 +154,57 @@ export const LANGUAGE_RULE_TEXTS = {
 - 密钥/令牌/个人信息进日志或错误；math/rand 用于安全场景；unsafe/reflect/cgo 无边界检查。`,
 
   cpp: `#### 资源与所有权
-- new/delete 不配对；异常路径泄漏；用裸指针管理动态内存。
-- unique_ptr/shared_ptr/weak_ptr 误用；shared_ptr 循环引用；所有权不清晰导致重复释放。
-- RAII 缺失：资源获取后没有在所有路径释放。
+- new/delete、new[]/delete[]、malloc/free 不配对；异常路径或错误路径泄漏；用裸指针管理动态内存。
+- unique_ptr/shared_ptr/weak_ptr 误用；shared_ptr 循环引用未用 weak_ptr 打破；所有权不清晰导致重复释放、释放后使用。
+- RAII 缺失：资源未在构造时获取、析构时释放；应优先使用栈对象和 RAII 封装，避免手动管理资源。
+- free 后未将指针置空，可能导致重复释放或悬垂引用。
 
 #### 空值与生命周期
 - 空指针解引用；悬垂引用/迭代器；返回局部变量或临时对象的引用。
-- move 之后继续使用对象；对象切片；迭代器在容器修改后失效。
+- move/forward 之后继续使用对象；对象切片；迭代器在容器修改后失效。
 
 #### 边界与未定义行为
-- 数组/vector/string 下标越界；指针算术越界；越界 memcpy/strcpy。
+- 数组/vector/string 下标越界；指针算术越界；越界 memcpy/strcpy；循环边界/长度计算错误。
 - 有符号整数溢出；除零；未初始化变量；格式化字符串与参数不匹配。
 - 释放后使用、重复释放、跨线程共享生命周期不明确的对象。
+- 分配大小计算溢出或截断、未检查 malloc/realloc 返回值即使用。
 
-#### 异常安全
-- catch (...) 吞掉所有异常；析构函数抛异常；异常路径资源未释放或状态不一致。
+#### 字符串与内存安全
+- 缓冲区溢出；使用 strcpy/strcat/sprintf/gets 等无长度检查函数处理外部输入；应使用 strncpy/strncat/snprintf 等有界版本并保证正确终止。
+- 命令/路径/SQL 拼接不可信输入；路径穿越、不安全解压、临时文件权限；SSRF 或敏感头跨主机转发。
+- 不可信数据的反序列化；使用弱随机数生成安全令牌；密钥/令牌/个人信息进日志或错误。
+
+#### 异常安全与异常处理
+- catch (...) 吞掉所有异常，或捕获后静默忽略错误；应捕获具体异常类型并处理。
+- 析构函数抛异常；异常路径资源未释放或状态不一致。
 - 捕获后继续使用已失效的对象。
+
+#### const 正确性与 auto
+- 成员函数可标记 const 而未标记；参数应按 const 引用传递却按值传递；指针/引用中 const 位置错误；const 成员变量使用不当。
+- 复杂类型未使用 auto；简单类型过度使用 auto；应使用 auto&/const auto& 避免不必要的拷贝。
+
+#### STL 容器与算法
+- 应优先使用 STL 容器而非裸数组；应使用 STL 算法替代手写循环。
+- 容器类型选择不当，忽略其性能与复杂度特征（如查找/插入退化、循环内重复分配）。
+
+#### 死代码与拼写
+- 永远不可达的代码块（条件恒假分支、return 之后的代码）。
+- 声明但从未读取或引用的变量；大段被注释掉的代码（无保留意图）。
+- 变量名/常量名/函数名在声明处拼写错误（调用处不报）；日志或异常消息中影响可读性的拼写错误。
 
 #### 并发
 - 数据竞争；锁顺序死锁；锁未释放；条件变量虚假唤醒/丢失唤醒。
 - 原子与非原子访问混用；共享对象无同步。
 
-#### 安全
-- 缓冲区溢出；命令/路径/SQL 拼接不可信输入；整数截断导致分配过小。
-- 不可信数据的反序列化；使用弱随机数生成安全令牌。
-
 #### 性能
 - 循环内拷贝大对象（应按 const 引用传递）；不必要的 shared_ptr 拷贝。
 - O(n^2) 查找且存在明显更优解；循环内重复分配。`,
 } as const;
+
+/**
+ * 2026-12-28：同步 open-code-review 的 C++ / C 规则（中文）后的别名；
+ * 与 `LANGUAGE_RULE_TEXTS.cpp` 同一文本，保留常量名供测试与实验变体引用。
+ */
+export const CPP_OCR_SYNC_RULE_TEXT = LANGUAGE_RULE_TEXTS.cpp;
 
 export type AstLanguage = keyof typeof LANGUAGE_RULE_TEXTS;

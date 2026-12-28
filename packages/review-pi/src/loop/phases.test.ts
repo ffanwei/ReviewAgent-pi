@@ -3,6 +3,8 @@ import {
   CANDIDATES_PHASE_INDEX,
   MR_BALANCED_PHASE5_SCOPE,
   MR_COMBO_PHASE5_SCOPE,
+  MR_PRECISION_BROAD_PHASE5_SCOPE,
+  MR_PRECISION_NEUTRAL_PHASE5_SCOPE,
   MR_PRECISION_PHASE5_SCOPE,
   MR_PRECISION_PHASE6_VERDICT,
   MR_RECALL_PHASE5_SCOPE,
@@ -404,6 +406,125 @@ test("precision-confidence：仅 precision + 实验键替换 Phase 5 confidence 
   }
   expect(
     buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "precision", "precision-confidence"),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "precision"));
+});
+
+test("precision-broad-scope：仅 diff + precision + 实验键替换 Phase 5 范围句，其余阶段与档位不变", () => {
+  const precision = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "precision",
+  );
+  const variant = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "precision",
+    "precision-broad-scope",
+  );
+  expect(variant).toContain(MR_PRECISION_BROAD_PHASE5_SCOPE);
+  expect(variant).not.toContain(MR_PRECISION_PHASE5_SCOPE);
+  expect(variant).toContain("测试缺失、文档/注释/命名/格式");
+  expect(variant).not.toContain("且有具体失败场景的问题");
+  expect(variant).not.toContain("不要报测试缺失、文档/注释/命名/格式类建议");
+  expect(variant).toContain("不要报“仓库里本来存在”的问题");
+  expect(variant).toContain("每个文件位置各报一条候选");
+  expect(variant.replace(MR_PRECISION_BROAD_PHASE5_SCOPE, MR_PRECISION_PHASE5_SCOPE)).toBe(
+    precision,
+  );
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(index, false, "off", "diff", "precision", "precision-broad-scope"),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "precision"));
+  }
+  for (const priority of ["balanced", "recall"] as const) {
+    expect(
+      buildStageInstruction(
+        CANDIDATES_PHASE_INDEX,
+        false,
+        "off",
+        "diff",
+        priority,
+        "precision-broad-scope",
+      ),
+    ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", priority));
+  }
+  expect(
+    buildStageInstruction(
+      CANDIDATES_PHASE_INDEX,
+      false,
+      "off",
+      "repo",
+      "precision",
+      "precision-broad-scope",
+    ),
+  ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "precision"));
+});
+
+test("precision-neutral-scope：仅 diff + precision + 实验键替换 Phase 5 范围句，只去禁止不列举类别", () => {
+  const precision = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "precision",
+  );
+  const variant = buildStageInstruction(
+    CANDIDATES_PHASE_INDEX,
+    false,
+    "off",
+    "diff",
+    "precision",
+    "precision-neutral-scope",
+  );
+  expect(variant).toContain(MR_PRECISION_NEUTRAL_PHASE5_SCOPE);
+  expect(variant).not.toContain(MR_PRECISION_PHASE5_SCOPE);
+  expect(variant).not.toContain("不要报测试缺失、文档/注释/命名/格式类建议");
+  expect(variant).not.toContain("测试缺失");
+  expect(variant).not.toContain("可维护性与设计改进建议");
+  expect(variant).not.toContain("且有具体失败场景的问题");
+  expect(variant).toContain("说明判断依据");
+  expect(variant).toContain("不要报“仓库里本来存在”的问题");
+  expect(variant).toContain("每个文件位置各报一条候选");
+  expect(variant.replace(MR_PRECISION_NEUTRAL_PHASE5_SCOPE, MR_PRECISION_PHASE5_SCOPE)).toBe(
+    precision,
+  );
+  for (const index of [0, 1, 2, 3, 5]) {
+    expect(
+      buildStageInstruction(
+        index,
+        false,
+        "off",
+        "diff",
+        "precision",
+        "precision-neutral-scope",
+      ),
+    ).toBe(buildStageInstruction(index, false, "off", "diff", "precision"));
+  }
+  for (const priority of ["balanced", "recall"] as const) {
+    expect(
+      buildStageInstruction(
+        CANDIDATES_PHASE_INDEX,
+        false,
+        "off",
+        "diff",
+        priority,
+        "precision-neutral-scope",
+      ),
+    ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "diff", priority));
+  }
+  expect(
+    buildStageInstruction(
+      CANDIDATES_PHASE_INDEX,
+      false,
+      "off",
+      "repo",
+      "precision",
+      "precision-neutral-scope",
+    ),
   ).toBe(buildStageInstruction(CANDIDATES_PHASE_INDEX, false, "off", "repo", "precision"));
 });
 
