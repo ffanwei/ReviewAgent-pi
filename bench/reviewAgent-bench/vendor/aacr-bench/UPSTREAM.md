@@ -13,8 +13,15 @@ License: Apache-2.0 (see `LICENSE`)
 - `evaluation/report_aacr.py`, `evaluation/postprocess_aacr.py`: report / result cleanup helpers
 - `evaluation/benchmark/AACR-Bench/v2/`: raw v2 `positive_samples.json` + `.meta.json` (sha256 `2e83975a…3010ba`)
 - `evaluation/data/aacr_bench_v2.jsonl`: converted standard dataset, 151 instances (527 KB)
+- `evaluation/benchmark/AACR-Bench/v2.1/`: raw v2.1 `positive_samples.json` + `.meta.json` (sha256 `68a15f30…93b4d1`), added 2026-12-27 from upstream commit `93c953cb5abf6bebe2c24871fd9a8000c865e84d` ("feat(dataset): add AACR-Bench v2.1"); upstream keeps the raw file under `dataset/v2.1/`, it is stored here next to v2. v2.1 = v2 with 81 reference comments removed after human review and 3 PRs dropped (148 PRs / 863 reference comments)
+- `evaluation/data/aacr_bench_v2_1_runnable.jsonl`: **local derived subset, not an upstream file** (added 2026-12-27): the 139 PRs of v2.1 that review-pi could run on this machine (138 ok + 1 with no reviewable files; 805 reference comments), filtered from `aacr_bench_v2_1.jsonl`. Default AACR dataset for `scripts/aacr_v2.py` since 2026-12-27. The 9 excluded PRs: 7 whose commits no longer exist upstream and 2 whose repository download failed
+- `evaluation/data/aacr_bench_v2_1.jsonl`: converted v2.1 standard dataset, 148 instances (converted with the vendored converter `--input benchmark/AACR-Bench/v2.1/positive_samples.json --validate`); instance ids and commits of the 148 PRs are identical to v2
 
 Not vendored: `.venv`, `.env`, `results/`, `metrics/`, `repo/` clone cache, calibration/iteration datasets, benchmark configs, and experiment-specific `tmp-*` scripts.
+
+## Judge / evaluation code vs the v2.1 upstream commit
+
+The vendored framework stays at `c648685`. Between that commit and the v2.1 commit (`93c953c`, 6 commits) upstream changed `evaluation/judge.py`, `evaluate.py`, `config.py`, `converters/aacr_bench.py`, `pipeline.py`, `repo_utils.py` and the reviewer adapters, but **not the scoring semantics**: `judge.py` only reorganises the semaphore / LLM client per event loop, adds a persistent judge loop and stores the full `judge_reason` instead of the first 500 characters; `evaluate.py` adds streaming per-instance evaluation with a shard cache and keeps the same `evaluate_file_level_semantics` + `compute_cr_statistics` calls (upstream documents the aggregated metrics as field-for-field identical); `config.py` adds an `instances/` result layout with a fallback to the flat layout; the converter only adds `--version`. The vendored judge was therefore not updated for v2.1; only the dataset was added.
 
 ## Local changes vs upstream
 

@@ -34,7 +34,8 @@ sys.path.insert(0, str(AACR_ROOT))
 from aacr_reviewpi_bridge import map_findings, read_usage, write_result  # noqa: E402
 from schema import load_instances  # noqa: E402
 
-DEFAULT_DATASET = AACR_ROOT / "data" / "aacr_bench_v2.jsonl"
+# 缺省评测集（2026-12-27 起）：AACR-Bench v2.1 中本机可运行的 139 个 PR。
+DEFAULT_DATASET = AACR_ROOT / "data" / "aacr_bench_v2_1_runnable.jsonl"
 
 
 def convert_instance(instance: Any, tasks_root: Path, results_dir: Path) -> tuple[str, int]:

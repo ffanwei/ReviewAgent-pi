@@ -27,7 +27,7 @@
 
 - precision 档的收益在三次独立运行中一致（Balanced 比基线高 1.2 到 2.4）。
 - balanced 档的回退在两次独立运行中一致（12-25 为 35.4 / 29.1 / 32.0）。
-- recall 档只有本次一轮结果。
+- recall 档另有同配置的第二轮结果，见第 2 节补充说明。
 - token 消耗相对基线：precision +3%，balanced +37%，recall +21%。
 
 ## 2. 分桶
@@ -39,7 +39,19 @@
 | recall | main | 381 | 120 | 133 / 341 | 31.50 | 39.00 | 34.85 | 38.64M |
 | recall | small69 | 327 | 124 | 137 / 335 | 37.92 | 40.90 | 39.35 | 38.31M |
 
-对应基线：balanced main 36.4 / 32.8 / 34.5、small69 40.3 / 35.5 / 37.7；recall main 32.5 / 39.0 / 35.5、small69 34.6 / 36.1 / 35.3。balanced 档两个子集都下降，recall 档两个子集都略升。
+对应基线：balanced main 36.4 / 32.8 / 34.5、small69 40.3 / 35.5 / 37.7；recall main 32.5 / 39.0 / 35.5、small69 34.6 / 36.1 / 35.3。balanced 档两个子集都下降，recall 档第一轮两个子集都略升。
+
+### recall 档第二轮
+
+配置与第一轮相同（阶段六显式开启），生成并发为 2。实际使用的配置放宽了重试等待上限（`maxRetryAfterMs` 120000）与尝试次数（`reviewTurnAttempts` 6），只影响遇到限流时的重试。
+
+| recall 档 | P | R | Balanced | 意见数 | 命中 | 命中 GT / 676 | token |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 基线（12-19，未启用阶段六） | 33.5 | 37.6 | 35.4 | 693 | 232 | 254 | 63.50M |
+| 启用阶段六，第一轮 | 34.46 | 39.94 | 37.00 | 708 | 244 | 270 | 76.94M |
+| 启用阶段六，第二轮 | 34.54 | 38.17 | 36.26 | 689 | 238 | 258 | 83.29M |
+
+第二轮相对基线：P +1.04、R +0.57、Balanced +0.86。分桶：main 33.33 / 39.00 / 35.95（363 条，GT 133/341），small69 35.89 / 37.31 / 36.59（326 条，GT 125/335）。阶段六审计：裁决 748 条，驳回 36 条（4.8%），原因 wrong_claim 21、impossible_failure_path 13、out_of_hunk 2。
 
 ## 3. 阶段六审计（108 任务）
 
@@ -56,7 +68,7 @@
 - **默认参数下三档的排序变了**。基线是 balanced（36.1）高于 recall（35.4）高于 precision（33.0）；启用阶段六后是 recall（37.00）高于 precision（35.37）高于 balanced（33.48）。
 - **balanced 档被另外两档同时超过**。它与 precision 档的命中数相同（都是 188 条），但多 54 条意见、token 多 26%；它的意见数少于 recall 档，命中也更少（188 对 244）。balanced 档多报的存疑意见在启用阶段六后没有带来命中。
 - **阶段六对 balanced 档的驳回最多**（11.1%）。被驳回的候选不进入判分，无法直接知道其中有多少是命中；balanced 档召回下降 4 个点与此相符，但因果关系没有单独验证。
-- **recall 档的证据还不充分**。AACR 上只有一轮正向结果；CRB 的 recall 档在 2026-12-23 的结果是回退的（core F2 49.0 降到 46.5，召回 68.4 降到 63.3）。
+- **recall 档在 AACR 上两轮都是正向，但幅度不同**。Balanced 比基线高 1.6 和 0.9，精确率两轮都高约 1.0 个点，召回高 2.3 和 0.6 个点；token 多 21% 和 31%。CRB 的 recall 档在 2026-12-23 的结果是回退的（core F2 49.0 降到 46.5，召回 68.4 降到 63.3）。
 - **选择层无法弥补 balanced 档的下降**。离线校准显示，阶段六之后的任何选择层参数配置收益都不超过 0.2 个 Balanced 点（`.scratch/exp-review-quality/research/20261226-aacr-b-selection-calibration.md`，不重跑 judge 的离线重算）。
 
 ## 5. balanced 档关闭阶段六的对照
@@ -77,7 +89,7 @@
 
 - **precision 档**：阶段六是稳定收益，三次独立运行的 Balanced 比基线高 1.2 到 2.4。建议默认启用。
 - **balanced 档**：阶段六是稳定回退，两次运行比基线低 2.6 和 4.1，同日对照低 3.5；阶段六之后的选择层参数无法弥补。建议默认不启用。
-- **recall 档**：AACR 上只有一轮正向结果（+1.6），CRB 上此前为回退（core F2 49.0 降到 46.5）。证据不一致，暂不足以支持默认启用。
+- **recall 档**：AACR 上两轮均为正向（+1.6、+0.9），CRB 上此前为回退（core F2 49.0 降到 46.5）。两个评测集结论相反，建议在当前代码上复跑一轮 CRB 的 recall 档后再决定是否默认启用。
 - 关闭阶段六的 balanced 档（37.00）是这批结果里 Balanced 最高的配置之一，与启用阶段六的 recall 档（37.00）相同，两者区别是前者精确率更高、后者召回更高。
 
 ## 7. 产物
@@ -86,3 +98,4 @@
 - `metrics-balanced-{main,small69}-deepseek-v4-pro.json`
 - `metrics-recall-{main,small69}-deepseek-v4-pro.json`
 - `metrics-balanced-nophase6-{main,small69}-deepseek-v4-pro.json`
+- `metrics-recall-round2-{main,small69}-deepseek-v4-pro.json`

@@ -1,4 +1,4 @@
-"""Run AACR-Bench v2 with review-pi + the vendored evaluation framework.
+"""Run AACR-Bench (default dataset: v2.1 runnable set) with review-pi + the vendored evaluation framework.
 
 Two stages, mirroring the AACR framework:
   review : run review-pi through aacr_reviewpi_bridge.py (writes <safe_id>.json)
@@ -26,7 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paths  # noqa: E402
 
 AACR_ROOT = (paths.ROOT / "vendor" / "aacr-bench" / "evaluation").resolve()
-AACR_DATASET = AACR_ROOT / "data" / "aacr_bench_v2.jsonl"
+# 缺省评测集（2026-12-27 起）：AACR-Bench v2.1 中本机可运行的 139 个 PR。
+# 全量 v2（151）、全量 v2.1（148）与旧的 iterF91-108 子集仍在 data/ 下，用 --dataset 显式指定。
+AACR_DATASET = AACR_ROOT / "data" / "aacr_bench_v2_1_runnable.jsonl"
 DEFAULT_RESULTS = (paths.WORK / "aacr" / "results" / "reviewpi").resolve()
 DEFAULT_REPO_DIR = (paths.WORK / "aacr" / "repo").resolve()
 
@@ -57,7 +59,7 @@ def child_env() -> dict[str, str]:
 
 def check_aacr() -> None:
     if not AACR_DATASET.exists():
-        raise SystemExit(f"missing AACR v2 dataset: {AACR_DATASET}")
+        raise SystemExit(f"missing AACR dataset: {AACR_DATASET}")
     if not (AACR_ROOT / "pipeline.py").exists():
         raise SystemExit(f"missing vendored AACR framework: {AACR_ROOT}")
 

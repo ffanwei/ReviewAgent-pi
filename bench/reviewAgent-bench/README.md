@@ -1,6 +1,6 @@
 # reviewAgent-bench
 
-ReviewAgent 的代码检视评测仓：**CRB（Code Review Bench）** 与 **AACR-Bench v2** 的数据集、官方判分/评测链路、配置与结果归档。
+ReviewAgent 的代码检视评测仓：**CRB（Code Review Bench）** 与 **AACR-Bench v2 / v2.1** 的数据集、官方判分/评测链路、配置与结果归档。AACR 缺省评测集自 2026-12-27 起为 v2.1 可运行子集（139 PR）。
 
 - 产品代码不在这里。官方判分代码、golden comments、CRB 50 PR diff/快照和 AACR v2 数据都随仓自包含。
 - 唯一外部依赖：**review-pi CLI**（产品仓 `ReviewAgent-pi` 的某个分支/worktree）和模型凭据。
@@ -159,26 +159,26 @@ JUDGE_API_KEY=...
 
 | 数据集 | 条数 | 说明 |
 |---|---:|---|
+| **`data/aacr_bench_v2_1_runnable.jsonl`** | 139 | **缺省评测集（2026-12-27 起）**：v2.1 全量中本机可运行的 PR（138 个成功 + 1 个无可检视文件），共 805 条参考意见；不含 9 个无法运行的 PR（7 个提交上游已不存在，2 个下载失败） |
+| `data/aacr_bench_v2_1.jsonl` | 148 | 全量 v2.1（2026-12-27 加入；v2 经人工复核去掉 81 条参考意见、3 个 PR，共 863 条参考意见） |
 | `data/aacr_bench_v2.jsonl` | 151 | 全量 v2 |
-| `data/iterF91-108-c14def.jsonl` | 39 | 108 实验主集 |
-| `data/iterF91-108-small69.jsonl` | 69 | 108 实验小集（含 21+ 的 4 条） |
+| `data/iterF91-108-c14def.jsonl` | 39 | 旧 108 实验主集（2026-12-27 之前的历史口径，v2 数据） |
+| `data/iterF91-108-small69.jsonl` | 69 | 旧 108 实验小集（含 21+ 的 4 条，v2 数据） |
 | `data/iterF91-108-21plus.jsonl` | 4 | 21+ 专项子集 |
 
-常用命令：
+常用命令（不传 `--dataset` 即使用缺省评测集）：
 
 ```bash
 # 1) review：调用 review-pi（需要 --config；结果落 work/aacr/results/<run>）
 python scripts/aacr_v2.py review \
-  --dataset vendor/aacr-bench/evaluation/data/iterF91-108-c14def.jsonl \
-  --results-dir work/aacr/results/iterF91-108/reviewpi/<run> \
+  --results-dir work/aacr/results/<run> \
   --config work/configs/<cfg>.json \
   --repo-dir D:/Project/bench/aacr-bench/evaluation/repo \
   --concurrency 4
 
 # 2) eval：官方 LLM judge 对结果文件打分（读 .env 的 JUDGE_*；不调用 review-pi）
 python scripts/aacr_v2.py eval \
-  --dataset vendor/aacr-bench/evaluation/data/iterF91-108-c14def.jsonl \
-  --results-dir work/aacr/results/iterF91-108/reviewpi/<run> \
+  --results-dir work/aacr/results/<run> \
   --eval-rounds 1
 
 # 或一步跑完
@@ -188,7 +188,8 @@ python scripts/aacr_v2.py all --results-dir work/aacr/results/<run> --config wor
 - `--repo-dir` 是 AACR 仓库 clone 缓存目录；缺省 `work/aacr/repo`。本机历史实验复用外部 `D:/Project/bench/aacr-bench/evaluation/repo`（已有 42 个仓库 clone，可省下载）。
 - 如果 clone 缓存需要从网络 fetch 而失败，可设 `http_proxy`/`https_proxy=http://127.0.0.1:7890`，同时用 `no_proxy` / `NO_PROXY` 把网关域名和 `127.0.0.1,localhost` 排除，避免影响模型请求。
 - `eval` 阶段的 `--reviewer claude` 只是因为结果文件是 Claude 兼容 schema（`review_output: [{file, line, summary, failure_scenario}]`），**不会调用 Claude CLI**；真正打分的是 `JUDGE_MODEL`。
-- 108 口径：`main 39 + small69 69`；21plus 4 是 small69 的子集，可单独复跑作专项参考。
+- **缺省评测集（2026-12-27 起）**：`data/aacr_bench_v2_1_runnable.jsonl`，共 139 个 PR、805 条参考意见。`scripts/aacr_v2.py` 与 `scripts/aacr_v2_from_reviewpi.py` 不传 `--dataset` 时使用它。与 2026-12-27 之前的历史结果（旧 108 口径、v2 参考意见）不可直接比较：v2.1 去掉了部分参考意见，PR 范围也不同。需要复现历史口径时，用 `--dataset` 显式指定旧子集。缺省集上的首轮成绩见 `results/2026-12-27-aacr-v21-full-precision/`。
+- 旧 108 口径：`main 39 + small69 69`；21plus 4 是 small69 的子集，可单独复跑作专项参考。
 - **评测读取 `reviews_all.json`，不读 `reviews_eval.json`**：bridge 和离线转换脚本（`scripts/aacr_v2_from_reviewpi.py`）都把 `reviews_all.json` 的全量 findings 映射成结果文件。`reviews_eval.json` 是产物侧 presentation 过滤后的子集；如果改读它，需要另行离线重算（本仓未内置该脚本，历史分析见下）。
 
 ### 结果文件格式与两种接入方式
@@ -264,8 +265,13 @@ python scripts/aacr_v2.py all --results-dir work/aacr/results/<run> --config wor
 | `results/2026-12-25-aacr-p-phase6-refute-calibrated/` | `aacr-p-phase6-refute-calibrated-report.md`、`aacr-p-phase6-refute-calibrated-summary.json`、`metrics-calibrated-{main,small69}-deepseek-v4-pro.json` | AACR-Bench v2 precision 独立集验证（`phase6-refute-ranked` + 校准 shadow `minSalience=0.30` + `dropReasonCodes=["duplicate_root_cause"]`）：108 口径 42.2/29.4/34.7（相对基线 +1.8/+1.4/+1.7pp；findings 429；token 74.23M +5.3%）；shadow 离线重算会丢 25 命中/30 GT、Balanced −2.4pp，**不能 enforce**；main 38.8/28.2/32.7、small69 46.0/30.7/36.8 |
 | `results/2026-12-25-aacr-b-phase6-refute-aacrcal/` | `aacr-b-phase6-refute-aacrcal-report.md`、`aacr-b-phase6-refute-aacrcal-summary.json`、`metrics-aacrcal-{main,small69}-deepseek-v4-pro.json` | AACR-Bench v2 balanced（B 档）`phase6-refute-ranked` + AACR P 最优条件 shadow `{duplicate_root_cause:0.30, low_salience:0.22, style_nit:0.28}`（判官 deepseek-v4-pro 单轮）：108 口径 35.4/29.1/32.0（findings 506，token 76.82M），低于 B 档基线 38.3/34.2/36.1 与 P 档 phase6 42.2/29.4/34.7；shadow 丢 19 条中 7 命中/7 GT、Balanced −0.7pp，**P 档阈值不迁移到 B 档，不能 enforce**；main 31.6/25.5/28.2、small69 39.1/32.8/35.7 |
 | `results/2026-12-26-aacr-p-default-shadow/` | `aacr-p-default-shadow-report.md`、`aacr-p-default-shadow-summary.json`、`metrics-defaultshadow-{main,small69}-deepseek-v4-pro.json` | AACR-Bench v2 precision 独立生成验证产品默认四码条件阈值（`phase6-refute-ranked` + shadow `{duplicate_root_cause:0.30, low_salience:0.22, style_nit:0.28, generic_advice:0.35}`；review-pi `25a2e50`，tencent/deepseek-v4.1-flash，生成/判分并发 5，单判官 deepseek-v4-pro 单轮）：官方 `reviews_all` 108 口径 42.15/30.47/35.37（findings 446，token 72.56M；相对基线 +1.75/+2.47/+2.37pp）；main 39.21/28.15/32.77、small69 45.21/32.84/38.04；shadow 离线重算（不重跑 judge / 近似口径）丢 19 条中 10 命中/11 GT，`reviews_eval` 口径 Balanced 33.62→32.59，`generic_advice<0.35` 丢的 4 条全部命中，**四码默认阈值未通过验证** |
-| `results/2026-12-26-aacr-tier-default/` | `aacr-tier-default-report.md`、`aacr-tier-default-summary.json`、`metrics-{balanced,recall}-{main,small69}-deepseek-v4-pro.json` | AACR-Bench v2 balanced / recall 两档在产品默认参数下的补测（阶段六开启、选择层 enforce 且阈值为空、`confidence.min=0`、不抑制 genericReview；review-pi `a834425`，tencent/deepseek-v4.1-flash，生成/判分并发 5，单判官 deepseek-v4-pro 单轮）：balanced 108 口径 37.60/30.18/33.48（findings 500，token 91.65M；基线 38.3/34.2/36.1，Balanced −2.6，与 12-25 的 35.4/29.1/32.0 方向一致）；recall 34.46/39.94/37.00（findings 708，token 76.94M；基线 33.5/37.6/35.4，Balanced +1.6，单轮）；默认参数下三档排序为 recall > precision（42.15/30.47/35.37）> balanced；balanced 与 precision 命中数相同（188）但多 54 条意见；同分支同日 balanced 关闭阶段六的对照为 39.93/34.47/37.00（findings 541，token 72.27M，与 12-19 基线 38.3/34.2/36.1 相当），即 balanced 档的回退来自阶段六（Balanced −3.5、召回 −4.3），metrics 另存 `metrics-balanced-nophase6-{main,small69}-deepseek-v4-pro.json` |
+| `results/2026-12-26-aacr-tier-default/` | `aacr-tier-default-report.md`、`aacr-tier-default-summary.json`、`metrics-{balanced,recall}-{main,small69}-deepseek-v4-pro.json` | AACR-Bench v2 balanced / recall 两档在产品默认参数下的补测（阶段六开启、选择层 enforce 且阈值为空、`confidence.min=0`、不抑制 genericReview；review-pi `a834425`，tencent/deepseek-v4.1-flash，生成/判分并发 5，单判官 deepseek-v4-pro 单轮）：balanced 108 口径 37.60/30.18/33.48（findings 500，token 91.65M；基线 38.3/34.2/36.1，Balanced −2.6，与 12-25 的 35.4/29.1/32.0 方向一致）；recall 34.46/39.94/37.00（findings 708，token 76.94M；基线 33.5/37.6/35.4，Balanced +1.6，单轮）；默认参数下三档排序为 recall > precision（42.15/30.47/35.37）> balanced；balanced 与 precision 命中数相同（188）但多 54 条意见；同分支同日 balanced 关闭阶段六的对照为 39.93/34.47/37.00（findings 541，token 72.27M，与 12-19 基线 38.3/34.2/36.1 相当），即 balanced 档的回退来自阶段六（Balanced −3.5、召回 −4.3），metrics 另存 `metrics-balanced-nophase6-{main,small69}-deepseek-v4-pro.json`；recall 档第二轮（并发 2，同配置）34.54/38.17/36.26（findings 689，token 83.29M；对基线 +1.0/+0.6/+0.9），两轮均为正向，metrics 另存 `metrics-recall-round2-{main,small69}-deepseek-v4-pro.json` |
 | `results/2026-12-23-crb-r-phase6-refute/` | `crb-r-phase6-refute-report.md`、`crb-r-phase6-refute-summary.json`、`evaluations-deepseek-v4-pro.json` | CRB recall 50 PR `phase6-refute-ranked` + `findingSelection=shadow`（tencent/deepseek-v4.1-flash，skip=true，单判官 deepseek-v4-pro）：core 22.9/68.4/34.3/49.0 → 22.6/63.3/33.3/46.5（P −0.3 / R −5.1 / F2 −2.5pp，明显回退）；findings 515→490，token 43.86M→48.55M（+10.7%），均时 214.9→296.8s；522 条 verdict 中 hard pass=false 24，shadow 丢 51（不影响官方） |
+| `results/2026-12-27-crb-r-phase6-refute-r2/` | `crb-r-phase6-refute-r2-report.md`、`crb-r-phase6-refute-r2-summary.json`、`evaluations-deepseek-v4-pro.json` | CRB recall 档在当前代码（review-pi `27c7216`）上显式开启阶段六的复核轮（`phase6-refute-ranked` + 选择层 enforce 空阈值；tencent/deepseek-v4.1-flash，生成并发 4，单判官 deepseek-v4-pro）：strict 22.5/69.8/F2 49.1、core 24.3/67.7/F2 49.9、all 25.6/66.5/F2 50.4；findings 514，token 53.15M。12-23 的回退未复现（core F2 对基线 +0.9、对 12-23 +3.4，TP 107 对 100） |
+| `results/2026-12-27-aacr-v21-full-precision/` | `aacr-v21-full-precision-report.md`、`aacr-v21-full-precision-summary.json`、`metrics-v21-full-precision-deepseek-v4-pro.json` | AACR-Bench **v2.1 全量** 148 PR · precision 档 · 产品默认参数（review-pi `27c7216`，tencent/deepseek-v4.1-flash，单判官 deepseek-v4-pro 单轮）：138 ok / 1 skipped / 9 failed（7 个提交上游已不存在，2 个下载失败）；官方汇总（未运行的 PR 按 0 输出计）36.10/24.60/29.30；离线重算可运行的 139 个 PR 为 36.07/26.34/30.45，其中与旧 108 重合的 106 个为 38.41/28.23/32.54、新增的 33 个为 28.10/20.00/23.37；同一批 106 个 PR 上，12-26 那轮生成结果按 v2.1 参考意见重新判分为 39.73/31.29/35.01（两轮相差 2.5 个 Balanced 点） |
+| `results/2026-12-28-aacr-v21-ocr/` | `aacr-v21-ocr-report.md`、`aacr-v21-ocr-summary.json`、`metrics-ocr-v1.14.13-deepseek-v4-pro.json` | 默认评测集（v2.1 可运行子集 139 PR）上的最新版 OCR 对照：open-code-review v1.14.13，同模型同判官（tencent/deepseek-v4.1-flash，deepseek-v4-pro 单轮）——OCR 32.73/33.29/33.01（721 条意见，覆盖 268/805），review-pi（12-27 轮）36.07/26.34/30.45（535 条，212/805）；OCR 召回高 6.9、review-pi 精确率高 3.3，差距主要来自新增的 33 个较大 PR（31.14 对 23.37） |
+| `results/2026-12-28-aacr-v21-coverage-repair/` | `aacr-v21-coverage-repair-report.md`、`aacr-v21-coverage-repair-summary.json`、`metrics-crepair-deepseek-v4-pro.json` | 默认评测集（v2.1 可运行子集 139 PR）precision 档 + 覆盖补漏开（`limits.coverage.repair.enabled=true`，其余同 `aacr-v21-default-precision-dsv41`；review-pi `27c7216`，tencent/deepseek-v4.1-flash，生成并发 5，单判官 deepseek-v4-pro 单轮）：138 ok / 1 skipped；34.80/30.43/32.47（638 条意见，222 命中，覆盖 245/805；token 116.01M，均时 228s），对照 12-27 默认档 36.07/26.34/30.45（P −1.3、R +4.1、B +2.0）与同集合 OCR 32.73/33.29/33.01（B −0.5）；补漏 707 请求 / 1663 hunk / 候选 319 / 采纳 54 / 输出 0.33M token，最终补漏意见 54 条（`findingSelection.unverifiedItems`；12 命中、13 GT，其中 C++ 17 条 6 命中 6 GT），主检视 584 条（210 命中、232 GT）；按语言 C++/TS/Rust/Python 仍落后 OCR（ΔB −5.9/−7.1/−4.4/−3.7），JavaScript 打平，Go/Java/C/PHP/C# 领先 |
+| `results/2026-12-28-aacr-v21-cpp-prompt-ablation/` | `aacr-v21-cpp-prompt-ablation-report.md`、`aacr-v21-cpp-prompt-ablation-summary.json`、`metrics-broad-deepseek-v4-pro.json`、`metrics-neutral-deepseek-v4-pro.json` | AACR v2.1 **C++ 子集**（24 PR / 180 GT）提示词消融（review-pi `27c7216` + 未提交的 OCR 同步中文 C++ 清单 + P 档范围口径实验；tencent/deepseek-v4.1-flash 生成并发 5，deepseek-v4-pro 单轮；其余配置同覆盖补漏轮，repair 开启）：round1 broad（正面列举允许类别 + 清单鼓励前言）253 条 / 64 命中 / 71 GT，P 25.3 / R 39.4 / B 30.8（token 27.73M、均时 343.9s）；round2 neutral（只去掉禁止与硬性失败场景门槛、不正面列举鼓励）205 条 / 60 命中 / 65 GT，P 29.3 / R 36.1 / B **32.3**（token 25.94M、均时 306.1s）；对照 12-28 覆盖补漏轮 C++ 26.7/21.1/23.6 与 OCR 28.5/30.6/29.5；neutral 相对补漏 R +15.0、B +8.7，相对 OCR P +0.8、R +5.5、B +2.8；单轮、C++ 180 GT 噪声需复测 |
 | `results/2026-12-23-crb-p-phase6-refute-small12/` | `crb-p-phase6-refute-small12-report.md`、`crb-p-phase6-refute-small12-summary.json`、`evaluations-deepseek-v4-pro.json` | CRB precision 分层小样本 12 PR（4 后置拦截 + 4 token 异常 + 2 保留未匹配 + 2 对照）带 verdict 持久化的 `phase6-refute-ranked` + shadow：同 12 PR core 基线 30.6/68.4/42.3/54.9 → 34.1/76.3/47.2/61.2（+3.5/+7.9/+4.9/+6.3pp），但全量 P 同子集仅 26.8/57.9/36.7/47.0（采样方差大，不外推）；findings 95、token 12.48M、verdict 107、shadow 丢 3 |
 
 ### 2. CRB 历史成绩速查
@@ -366,10 +372,15 @@ AACR 早期实验保留在外部 `D:\Project\bench\aacr-bench\evaluation\results
 | `configs/aacr-phase6-refute-precision-default-shadow-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-26 P 档：`reviewPriority.mr=precision` + `phase6-refute-ranked` + 2026-12-25 产品默认四码条件阈值的 shadow 验证（`confidence.min=0.5` 为当时取值） |
 | `configs/aacr-default-balanced-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-26 balanced 档在产品默认筛选参数下（阶段六显式开启；其后产品缺省改为仅 precision 档启用）：`reviewPriority.mr=balanced` + `phase6-refute-ranked` + 选择层 enforce（阈值为空）+ `confidence.min=0` + 不抑制 genericReview |
 | `configs/aacr-default-recall-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-26 recall 档在产品默认筛选参数下（阶段六显式开启；其后产品缺省改为仅 precision 档启用）：`reviewPriority.mr=recall`，其余同上 |
+| `configs/aacr-v21-default-precision-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-27 AACR v2.1 全量（148 PR）precision 档：产品默认筛选参数（`phase6-refute-ranked-precision` + 选择层 enforce 空阈值 + `confidence.min=0` + 不抑制 genericReview） |
+| `configs/aacr-v21-precision-coverage-repair-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-28 AACR v2.1 默认评测集 precision 档 + 覆盖补漏开：与 `aacr-v21-default-precision-dsv41` 完全相同，仅 `limits.coverage.repair.enabled=true`（其余默认 `maxRequests=8`、`maxHunksPerRequest=12`、`maxChars=24000`） |
+| `configs/aacr-v21-precision-cpp-prompt-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-28 C++ 子集提示词消融 round1 broad：基于覆盖补漏轮配置，仅 `limits.priorityExperiment="precision-broad-scope"`（正面列举 P 档允许类别 + OCR 同步中文 C++ 清单 + MR 清单鼓励前言） |
+| `configs/aacr-v21-precision-cpp-prompt-neutral-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-28 C++ 子集提示词消融 round2 neutral：基于覆盖补漏轮配置，仅 `limits.priorityExperiment="precision-neutral-scope"`（只去掉禁止与硬性失败场景门槛、不正面列举/鼓励类别 + 同一份 OCR 同步中文 C++ 清单） |
 | `configs/aacr-balanced-no-phase6-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-26 balanced 档对照：`reviewPriority.mr=balanced` + `priorityExperiment=none`（关闭阶段六与选择层），其余同 `aacr-default-balanced`；因网关间歇性 429 将 `maxRetryAfterMs` 放宽到 120000、`reviewTurnAttempts` 到 6（仅影响重试） |
 | `configs/crb-tier-precision-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 CRB 三档对照 P 臂：`reviewPriority.mr=precision`，skip=true，stripModelPrefix=false，CRB baseline（mrSkip/boundary=null，maxShards=40） |
 | `configs/crb-tier-balanced-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 CRB 三档对照 B 臂：`reviewPriority.mr=balanced`，skip=true，stripModelPrefix=false，CRB baseline |
 | `configs/crb-tier-recall-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-19 CRB 三档对照 R 臂：`reviewPriority.mr=recall`，skip=true，stripModelPrefix=false，CRB baseline |
+| `configs/crb-default-recall-dsv41.jsonc` | tencent/deepseek-v4.1-flash | 2026-12-27 CRB recall 档复核轮：`reviewPriority.mr=recall` + `phase6-refute-ranked`（显式开启阶段六）+ 选择层 enforce（空阈值）+ `confidence.min=0` + 不抑制 genericReview |
 
 带 `/` 的模型 id（`zhipu/glm-5.4`、`tencent/deepseek-v4.1-flash`）通常需 `reviewer.stripModelPrefix=false`；具体以网关是否接受裸 id 为准（裸 id 404 时保留前缀）。
 

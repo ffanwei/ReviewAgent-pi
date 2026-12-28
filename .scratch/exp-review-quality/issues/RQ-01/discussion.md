@@ -404,3 +404,90 @@
 - 验证：全量 vitest `156 files / 1778 passed / 1 skipped`，typecheck 与 build 通过，`test:replay` 6/6，根包 12 通过。
 - 文档：ADR-0157 修订（2026-12-26，阶段六缺省只对 precision 档启用）、CONTEXT 术语同步；bench 模板与 README 注明 balanced / recall 两轮是「阶段六显式开启」的结果。
 - 未决：recall 档暂不默认启用阶段六，需补一轮 AACR 或 CRB 的 recall 档结果后再决定。
+
+## 2026-12-26 · AACR recall 档第二轮：两轮均为正向，与 CRB 结论相反
+
+- 运行：recall 档 108，配置与第一轮相同（阶段六显式开启，模板 `aacr-default-recall-dsv41.jsonc`），生成并发 2，judge `deepseek-v4-pro` 单轮；实际配置放宽重试（`maxRetryAfterMs` 120000、`reviewTurnAttempts` 6，仅影响限流时的重试）。review-pi `27c7216`。
+- 官方：P 34.54 / R 38.17 / Balanced 36.26，findings 689，命中 238，GT 258/676，token 83.29M，平均 247.2s；main 33.33 / 39.00 / 35.95（363 条），small69 35.89 / 37.31 / 36.59（326 条）。
+- 对比：
+
+| recall 档 | P | R | Balanced | 意见数 | 命中 | GT | token |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 基线（12-19） | 33.5 | 37.6 | 35.4 | 693 | 232 | 254 | 63.50M |
+| 第一轮 | 34.46 | 39.94 | 37.00 | 708 | 244 | 270 | 76.94M |
+| 第二轮 | 34.54 | 38.17 | 36.26 | 689 | 238 | 258 | 83.29M |
+
+- 两轮相对基线均为正向：Balanced +1.60 / +0.86，精确率 +0.96 / +1.04，召回 +2.34 / +0.57；token +21% / +31%。阶段六驳回 4.4% / 4.8%。
+- 结论：AACR 上 recall 档启用阶段六两轮都提升，但幅度小于 precision 档，且第二轮明显小于第一轮；CRB recall 档（2026-12-23）为回退。两个评测集结论相反，是否默认启用仍未决定；建议在当前代码上复跑一轮 CRB recall 档作为依据。
+- 归档：metrics 并入 `bench/reviewAgent-bench/results/2026-12-26-aacr-tier-default/`，报告与 bench README 已更新。
+
+## 2026-12-27 · CRB recall 档复核轮：12-23 的回退未复现
+
+- 运行：CRB 50 PR / 173 golden，`reviewPriority.mr=recall` + `priorityExperiment=phase6-refute-ranked` + 选择层 enforce（空阈值），review-pi `27c7216`，生成 `tencent/deepseek-v4.1-flash`（并发 4），单判官 `deepseek-v4-pro`。模板 `bench/reviewAgent-bench/configs/crb-default-recall-dsv41.jsonc`；实际配置放宽重试（仅影响限流时的重试）。CRB 数据包在仓内 `work/` 下解包会超出 Windows 路径长度上限（WinError 206），本轮通过 `CRB_DATA_ROOT` 沿用外部评测目录已解包的同一数据包。报告步骤需 `PYTHONUTF8=1`（官方 `score_profiles.py` 读 golden 未指定编码，Windows 默认 GBK 会报错）。
+- 官方：strict 22.5 / 69.8 / F1 34.0 / F2 49.1；core 24.3 / 67.7 / 35.7 / 49.9（TP 107 / FP 334 / FN 51）；all 25.6 / 66.5 / 37.0 / 50.4。findings 514，token 53.15M，平均 267.5s。
+- 对比：
+
+| CRB recall（core） | P | R | F1 | F2 | TP / FP / FN |
+|---|---:|---:|---:|---:|---|
+| 基线（12-19，未启用阶段六） | 22.9 | 68.4 | 34.3 | 49.0 | 108 / 363 / 50 |
+| 启用阶段六（12-23） | 22.6 | 63.3 | 33.3 | 46.5 | 100 / 343 / 58 |
+| 启用阶段六（12-27 复核轮） | 24.3 | 67.7 | 35.7 | 49.9 | 107 / 334 / 51 |
+
+- 阶段六审计：裁决 537，pass 521 / fail 16（3.0%；12-23 为 24 / 4.6%）；fail 原因 impossible_failure_path 6、wrong_claim 5、out_of_hunk 3、evidence_insufficient 2。
+- 结论：CRB recall 档上阶段六的回退没有复现；两次启用阶段六的运行相差 3.4 个 core F2 点、7 条 TP，说明该档在 CRB 上的单轮结果波动较大。recall 档的全部证据：AACR 两轮均高于基线（Balanced +1.6、+0.9），CRB 一轮低于基线（−2.5）、一轮高于基线（+0.9）；token 多 10% 到 31%。
+- 归档：`bench/reviewAgent-bench/results/2026-12-27-crb-r-phase6-refute-r2/`（report + summary + evaluations 副本），bench README 已登记。
+
+## 2026-12-27 · AACR v2.1 全量 · precision 档
+
+- 数据：加入 AACR-Bench v2.1（上游提交 `93c953c`，148 PR / 863 条参考意见，v2 经人工复核去掉 81 条参考意见、3 个 PR）；原始文件、转换后的 `aacr_bench_v2_1.jsonl`、`UPSTREAM.md`、`deps.lock` 已更新。核对上游到 v2.1 提交的改动：`judge.py` / `evaluate.py` / `config.py` / 转换脚本有改动，但不涉及评分逻辑（判官只做了事件循环隔离、完整保存理由；评测新增流式逐样本判分与缓存），因此 judge 代码未更新。
+- 运行：precision 档 + 产品默认筛选参数，review-pi `27c7216`，生成 `tencent/deepseek-v4.1-flash`（并发 4 后改 2），judge `deepseek-v4-pro` 单轮。模板 `bench/reviewAgent-bench/configs/aacr-v21-default-precision-dsv41.jsonc`。运行两次被系统因内存不足停止（并发 4 与 2 各一次），用户确认后续跑；最后 11 个 PR 的仓库补拉取经本地代理完成。
+- 结果：138 ok / 1 skipped / 9 failed（7 个提交上游已不存在，2 个 ClickHouse 下载失败）。官方汇总（未运行按 0 输出计）P 36.10 / R 24.60 / Balanced 29.30；可运行的 139 个 PR 离线重算 36.07 / 26.34 / 30.45；其中与旧 108 重合的 106 个为 38.41 / 28.23 / 32.54，新增的 33 个为 28.10 / 20.00 / 23.37。token 103.72M。
+- 不完整情况：没有 PR 因时间预算被中止（最长 882 秒），47 个 PR 被分片，6 个用完工具调用额度，2 个输出达到长度上限。
+- **运行间波动**：把 12-26 那轮 precision 档的生成结果按 v2.1 参考意见重新判分（只重新判分），同样的 106 个 PR 上为 39.73 / 31.29 / 35.01，本轮为 38.41 / 28.23 / 32.54，两轮配置等效却相差 2.5 个 Balanced 点、17 条命中。此前按 v2 上三次运行估计的「约 1 个点以内」波动偏小；单轮之间 1–2 个点的差异不足以支撑结论。
+- 归档：`bench/reviewAgent-bench/results/2026-12-27-aacr-v21-full-precision/`，bench README 已登记。
+
+## 2026-12-27 · AACR 缺省评测集切换
+
+- 用户决策：后续 AACR 评测默认使用 v2.1 可运行子集（139 PR / 805 条参考意见），文件 `bench/reviewAgent-bench/vendor/aacr-bench/evaluation/data/aacr_bench_v2_1_runnable.jsonl`，脚本缺省值与文档已同步。细节与口径提醒见 RQ-09 2026-12-27 讨论。
+
+## 2026-12-28 · 最近一轮 review-pi 的离线参数分析与两轮合并估算
+
+- 问题：现有参数里有没有能提升成绩的（只做离线计算）。数据：2026-12-27 AACR v2.1 可运行集 precision 档（139 PR / 805 条参考意见，535 条意见，基线 P 36.07 / R 26.34 / Balanced 30.45）。报告 `research/20261228-aacr-v21-param-sweep.md`，脚本与网格同名。
+- 单个参数（不重跑 judge 的离线重算）：
+  - 降低成绩：`severity.min=P2`（−3.22）、`confidence.min=0.5`（−0.34）与 0.6（−3.88）、`minSalience≥0.25`（−0.51 到 −3.33）、任何 `dropReasonCodes` 取值（−0.14 到 −1.02）、任何 `maxPerPr` 上限（N=20 为 −0.08，N=5 为 −3.5 到 −3.9）。
+  - 基本不变：`minSalience=0.20`（+0.07，去掉 3 条非命中）；丢弃单个类别或规则最好 +0.16；按原因码的 salience 阈值在全量上零命中损失的最优为 `{none: 0.4, duplicate_root_cause: 0.2, style_nit: 0.2, generic_advice: 0.3}`，+0.19，去掉 8 条非命中。
+- 稳健性：`minSalience=0.20` 按 PR 重采样后 Balanced 平均 +0.04（95% 区间 0.00 到 +0.07）；按原因码的阈值用一半 PR 选、另一半评估，50 次里测试集平均 +0.00，且每次选出的最优都是「不丢任何意见」，全量上的 +0.19 属于过拟合。理想上限（去掉全部未命中）为 41.69。
+- 结论：现有过滤参数都无法明显提升成绩；当前召回远低于精确率，任何明显提高精确率的过滤都会因丢失命中而降低 Balanced。
+- 两轮合并的离线估算（12-26 与 12-27 两轮 precision 档，同一批 103 个有意见的 PR，612 条参考意见，均按 v2.1 判分）：单独运行为 35.44 与 32.93；按「同一文件同一行」合并后 P 38.95 / R 37.25 / Balanced 38.09（召回 +5.6，精确率基本不变，Balanced 比较好的一轮高 2.7）；只保留两轮都报出的行为 P 48.41 / R 21.90 / Balanced 30.15。两轮覆盖的参考意见分别 194 与 175 条，重合 141 条。
+- 局限：合并结果是离线近似（沿用各轮判分标签，未对合并集合重新判分；按文件加行合并），且只有两轮数据；产品里实现需要把检视跑两遍，token 翻倍。
+
+## 2026-12-28 · 只在一轮命中的参考意见：另一轮为什么没命中
+
+- 范围：12-26（A）与 12-27（B）两轮 precision 档在 106 个共同 PR 上的参考意见覆盖（统一按 v2.1 判分）：两轮都覆盖 141 条，只在 A 轮 53 条，只在 B 轮 34 条，都没覆盖 392 条。报告 `research/20261228-aacr-v21-single-run-gt-analysis.md`，脚本与逐条数据同名。
+- 对 87 条单轮覆盖的参考意见，查看另一轮在同一位置的做法（依据审计文件与判官理由）：
+
+| 另一轮的情况 | A 独有 | B 独有 | 合计 |
+|---|---:|---:|---:|
+| 同一位置的候选被阶段六驳回 | 8 | 4 | 12（14%） |
+| 同一位置附近报了别的意见 | 11 | 10 | 21（24%） |
+| 同一文件有意见但不在该位置 | 18 | 10 | 28（32%） |
+| 该文件没有任何意见，代码块未被检视 | 16 | 10 | 26（30%） |
+
+- 细节：被驳回的原因 impossible_failure_path 9 条、wrong_claim 3 条（如 react ReactFiberHooks.js:3264、kestra TaskRunner.java:139）。「文件无意见」的 26 条中，覆盖账本原因为 no-signal 21 条、budget 5 条，分片截断 0 条；其中 21 条那一轮没有用工具查看过该文件；这些 PR 的变更文件数中位数为 13（对照 5），21 条所在 PR 被分片。单轮覆盖的参考意见里没有位于测试文件的。
+- 判官波动：两轮意见标题没有完全相同的；标题相似度≥0.6、同文件、行号相差≤6 的 86 对里，两轮结论不一致 3 对（3.5%）。两轮覆盖面的差异主要来自检视结果本身不同。
+- 结论：阶段六会驳回一部分真正的命中（14%）；较大的 PR 中有些文件完全没有被查看（30%），这一类最有可能通过改进检视流程解决；其余 56% 是模型发现问题能力的波动。
+
+## 2026-12-28 · 阶段六驳回的候选价值：交给判官标注
+
+- 方法：从核验请求（审计 `requests` 与统一会话文件里的 VerificationPack）取出被阶段六驳回的候选及其描述，单独写成结果文件，用 AACR 官方判分（deepseek-v4-pro 单轮，v2.1 参考意见）标注。脚本 `research/extract_refuted_candidates.py`；结果在 `bench/reviewAgent-bench/work/aacr/results/v2_1/refuted-judge/`（不入库）。
+- 12-27 轮（139 PR）：驳回 85 条（占 635 条裁决的 13.4%），分布在 46 个 PR；判官判定命中 25 条（29%）。同一批 46 个 PR 上保留下来的意见 229 条，命中 66 条（29%）。按原因码：wrong_claim 28 条中 7 条命中、out_of_hunk 20 条中 6 条、impossible_failure_path 19 条中 7 条、not_introduced 12 条中 3 条、evidence_insufficient 6 条中 2 条。驳回的候选覆盖 28 条参考意见，其中 22 条保留意见没有覆盖。
+- 12-26 轮（108 PR）：驳回 43 条（8.6%），分布在 25 个 PR；判官判定命中 15 条（35%）。同一批 PR 上保留意见 148 条，命中 46 条（31%）。按原因码：impossible_failure_path 14 条中 6 条、wrong_claim 12 条中 5 条、not_introduced 12 条中 3 条、out_of_hunk 3 条中 0 条、evidence_insufficient 2 条中 1 条。驳回的候选覆盖 16 条参考意见，其中 12 条保留意见没有覆盖。
+- 结论：在该评测上，阶段六的驳回没有区分度——被驳回的候选与保留意见同样是命中或不是命中；硬性丢弃只损失召回（两轮分别为 22 条和 12 条参考意见），没有提高精确率。需要说明的是，判官按文件做语义匹配，对「位置正确但后果写错」的意见也会判为命中。后续分析见 RQ-11。
+- 本次讨论产生的待办：RQ-10（保证每个代码块被检视）、RQ-11（阶段六驳回的价值与处理方式）、RQ-12（合并多轮检视结果）、RQ-13（评测重复次数）。
+
+## 2026-12-28 · 默认评测集上的最新版 OCR 对照
+
+- 运行：open-code-review v1.14.13（`--max-tools 30`，pipeline 并发 2），模型与网关同 review-pi（`tencent/deepseek-v4.1-flash`；OCR v1.14 默认按 Anthropic 协议调用，需设 `OCR_USE_ANTHROPIC=false`；Windows 下需给 pipeline 传 `--ocr-command` 的完整路径）。139 个 PR 全部成功，平均每个 219 秒，token 189.79M（OCR 自身统计）。
+- 结果（默认评测集 139 PR / 805 条参考意见，判官 deepseek-v4-pro 单轮，离线重算）：OCR P 32.73 / R 33.29 / Balanced 33.01（721 条意见，命中 236，覆盖 268 条参考意见）；review-pi（12-27 轮）36.07 / 26.34 / 30.45（535 条，193，212）。OCR 召回高 6.9 个点、Balanced 高 2.6 个点；review-pi 精确率高 3.3 个点。两者覆盖的参考意见重合 155 条，合并后 325 条。
+- 分范围：与旧 108 重合的 106 个 PR 上，OCR 33.61 对 review-pi 32.54（review-pi 的 12-26 轮在同一批 PR 上为 35.01，高于 OCR）；新增的 33 个较大 PR 上，OCR 31.14 对 review-pi 23.37。差距主要来自较大的 PR，与「较大的 PR 中部分文件未被检视」的分析一致（见 RQ-10）。
+- 归档：`bench/reviewAgent-bench/results/2026-12-28-aacr-v21-ocr/`，bench README 已登记。

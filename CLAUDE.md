@@ -39,7 +39,7 @@ rendering the returned findings. Design and open questions:
 
 ### Evaluation harness (bench)
 
-`bench/reviewAgent-bench/` is the in-repo evaluation harness (CRB / AACR-Bench v2 / ReviewBench): scripts, config templates, vendored official judging, and archived `results/`. It is not product runtime and is not loaded by review-pi.
+`bench/reviewAgent-bench/` is the in-repo evaluation harness (CRB / AACR-Bench v2, v2.1 / ReviewBench): scripts, config templates, vendored official judging, and archived `results/`. It is not product runtime and is not loaded by review-pi.
 
 - Run from `bench/reviewAgent-bench/`; default `REVIEW_PI_ROOT` resolves to the enclosing `ReviewAgent-pi` checkout, or set it to target another branch worktree.
 - `work/`, `.env`, `.venv/`, `node_modules/` are local/gitignored: never commit rendered configs/keys or run artifacts; config templates keep `apiKey: ""`.
