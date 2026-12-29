@@ -23,6 +23,11 @@ export interface RgMatch {
   readonly line: number;
   /** 整行文本（保留缩进，去除行尾空白） */
   readonly text: string;
+  /**
+   * 首个匹配在 text 中的字符起点（仅 rgSearchText 提供；ripgrep JSON
+   * 上报的是 UTF-8 字节偏移，这里已换算成 JS string 下标）。
+   */
+  readonly matchStart?: number;
 }
 
 export interface RgSearchOptions {
@@ -196,7 +201,7 @@ export function rgSearchText(
       if (line.length === 0) {
         continue;
       }
-      const parsed = parseMatchEvent(line);
+      const parsed = parseMatchEvent(line, { withMatchStart: true });
       if (parsed !== undefined) {
         matches.push(parsed);
       }
@@ -221,10 +226,14 @@ interface RgMatchEvent {
     readonly path: { readonly text: string };
     readonly line_number: number;
     readonly lines: { readonly text: string };
+    readonly submatches?: readonly { readonly start?: number; readonly end?: number }[];
   };
 }
 
-function parseMatchEvent(line: string): RgMatch | undefined {
+function parseMatchEvent(
+  line: string,
+  options: { readonly withMatchStart?: boolean } = {},
+): RgMatch | undefined {
   let event: unknown;
   try {
     event = JSON.parse(line);
@@ -252,10 +261,22 @@ function parseMatchEvent(line: string): RgMatch | undefined {
   ) {
     return undefined;
   }
+  const text = lineText.replace(/\r?\n$/, "").trimEnd();
+  if (options.withMatchStart !== true) {
+    return { file: pathText, line: lineNumber, text };
+  }
+  const byteStart = candidate.data.submatches?.[0]?.start;
+  let matchStart: number | undefined;
+  if (typeof byteStart === "number" && Number.isFinite(byteStart) && byteStart >= 0) {
+    const bytes = Buffer.from(lineText, "utf8");
+    const offset = Math.min(Math.floor(byteStart), bytes.length);
+    matchStart = Math.min(bytes.subarray(0, offset).toString("utf8").length, text.length);
+  }
   return {
     file: pathText,
     line: lineNumber,
-    text: lineText.replace(/\r?\n$/, "").trimEnd(),
+    text,
+    ...(matchStart !== undefined ? { matchStart } : {}),
   };
 }
 

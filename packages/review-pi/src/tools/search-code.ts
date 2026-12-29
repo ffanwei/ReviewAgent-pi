@@ -125,7 +125,8 @@ function renderSearchResult(
   const files = new Set(shown.map((match) => match.file)).size;
   const header = `Search "${echo}" (${label}): ${String(shown.length)} match(es) in ${String(files)} file(s)`;
   const lines = shown.map(
-    (match) => `${match.file}:${String(match.line)}: ${truncateLine(match.text)}`,
+    (match) =>
+      `${match.file}:${String(match.line)}: ${truncateLine(match.text, match.matchStart)}`,
   );
   const budget = applyLineBudget([header, ...lines], options.budgetChars, (shownLines, total) =>
     `Tool result truncated: showing ${String(shownLines)} of ${String(total)} result lines (tool result budget ${String(options.budgetChars)} chars exceeded).`,
@@ -163,10 +164,18 @@ function cappedFileCount(matches: readonly RgMatch[], perFile: number): number {
   return capped;
 }
 
-function truncateLine(text: string): string {
-  return text.length <= SEARCH_CODE_LINE_MAX_CHARS
-    ? text
-    : `${text.slice(0, SEARCH_CODE_LINE_MAX_CHARS)}...`;
+function truncateLine(text: string, matchStart?: number): string {
+  const max = SEARCH_CODE_LINE_MAX_CHARS;
+  if (text.length <= max) {
+    return text;
+  }
+  if (matchStart === undefined || matchStart < 0 || matchStart >= text.length) {
+    return `${text.slice(0, max)}...`;
+  }
+  // 围绕首个匹配截取窗口（与 OCR 的长行匹配窗口同思路），保证命中文本可见。
+  const start = Math.min(Math.max(0, matchStart - Math.floor(max / 3)), text.length - max);
+  const end = start + max;
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 }
 
 /**

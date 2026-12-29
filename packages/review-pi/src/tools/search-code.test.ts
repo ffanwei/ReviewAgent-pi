@@ -209,6 +209,21 @@ test("超时：固定文案并提示收窄查询", async () => {
   );
 });
 
+test("长行命中窗口：命中靠后时展示匹配附近片段（含中文行长字节偏移换算）", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "search-code-window-"));
+  tempDirs.push(dir);
+  const prefix = "前".repeat(180); // 180 个 3-byte 中文字符 = 540 bytes
+  const suffix = "x".repeat(600);
+  writeFileSync(path.join(dir, "long.txt"), `${prefix}NEEDLE_TOKEN${suffix}\n`, "utf8");
+  const tk = toolkit({ repoPath: dir });
+  const result = await tk.executeTool("review.search_code", { query: "NEEDLE_TOKEN" });
+  const line = result.split("\n").find((entry) => entry.includes("long.txt:1:")) ?? "";
+  expect(line).toContain("NEEDLE_TOKEN");
+  expect(line).toMatch(/^long\.txt:1: …/);
+  // 不得退化成只显示行首 200 字符而把命中截掉：窗口总长有界
+  expect(line.length).toBeLessThan(260);
+});
+
 test("确定性：同一查询两次调用逐字节相同", async () => {
   const first = await toolkit().executeTool("review.search_code", { query: "return" });
   const second = await toolkit().executeTool("review.search_code", { query: "return" });

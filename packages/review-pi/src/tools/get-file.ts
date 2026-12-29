@@ -24,6 +24,8 @@ import type { ReviewToolHandler, ToolRunContext } from "./toolkit-types.js";
 
 /** 规则 Skill 会话里强制读包的路径前缀（`skill://rules/x.md`） */
 export const SKILL_FILE_PREFIX = "skill://";
+/** 单行展示上限（字符；防止压缩/生成物超长单行把整个结果预算吃掉或整行丢失） */
+export const GET_FILE_LINE_MAX_CHARS = 2_048;
 
 export const getFileTool: ReviewToolHandler = async (args, context): Promise<string> => {
   const rawPath = requireStringArg("review.get_file", args, "path");
@@ -200,7 +202,7 @@ function renderFileSlice(
     `${label}: ${posixPath}`,
     `Lines ${requestedStart}-${clampedEnd} of ${totalLines}${clampedNote}`,
   ];
-  const numbered = numberLines(selected, requestedStart);
+  const numbered = numberLines(selected.map(capFileLine), requestedStart);
   const budget = applyLineBudget(
     [...header, ...numbered],
     budgetChars,
@@ -208,6 +210,20 @@ function renderFileSlice(
       `Tool result truncated: showing ${shown} of ${total} result lines (tool result budget ${budgetChars} chars exceeded); request a narrower range with startLine/endLine.`,
   );
   return budget.lines.join("\n");
+}
+
+/** 单行超长截断（保留开头；不拆 UTF-16 代理对；显式报告省略字符数） */
+function capFileLine(line: string): string {
+  if (line.length <= GET_FILE_LINE_MAX_CHARS) {
+    return line;
+  }
+  let end = GET_FILE_LINE_MAX_CHARS;
+  const last = line.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  const omitted = line.length - end;
+  return `${line.slice(0, end)} …[line truncated, ${String(omitted)} more chars omitted]`;
 }
 
 /** 行号右对齐前缀（宽度按展示区间内最大行号） */

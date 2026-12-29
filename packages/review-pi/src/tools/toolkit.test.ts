@@ -472,6 +472,25 @@ test("预算：默认 8000 字符；超预算行边界截断并留痕", async ()
   expect(lines.slice(0, -1).every((line) => original.includes(line))).toBe(true);
 });
 
+test("get_file：超长单行按 2048 字符截断并留痕，而不是整行丢失", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "review-get-file-longline-"));
+  try {
+    const tail = "TAIL_MARKER_NOT_VISIBLE";
+    writeFileSync(join(dir, "long.txt"), `${"a".repeat(3000)}${tail}\n`, "utf8");
+    const tk = buildReviewToolkit({ repoPath: dir, diff: "" });
+    const result = await tk.executeTool("review.get_file", { path: "long.txt" });
+    const lines = result.split("\n");
+    expect(lines[0]).toBe("File: long.txt");
+    expect(lines[1]).toBe("Lines 1-1 of 1");
+    expect(lines[2]).toMatch(/^1 \| a{100,}/);
+    expect(lines[2]).toContain("…[line truncated,");
+    expect(lines[2]).toContain("more chars omitted]");
+    expect(result).not.toContain(tail);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Ledger 功能态：精确重复命中引用、不同请求不命中、失败不登记", async () => {
   const tk = toolkit({ ledgerMode: "enabled" });
   const args = { path: "src/main/java/com/example/Alpha.java", startLine: 11, endLine: 13 };
