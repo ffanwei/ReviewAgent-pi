@@ -42,3 +42,34 @@
 - 验证：`pnpm typecheck` 通过；`pnpm --filter @baize/review-pi test` 156 文件 / 1785 passed / 1 skipped；`pnpm test:replay` 6/6 PASS。
 - 归档：AACR `bench/reviewAgent-bench/results/2026-12-29-aacr-v21-neutral-language-full/`（report + summary + 3 份 metrics）；CRB `bench/reviewAgent-bench/results/2026-12-29-crb-precision-neutral/`（report + summary + evaluations）；README 历史表与配置表已更新；ADR-0118 / ADR-0157 已追加 2026-12-29 修订。
 - 结论：neutral + 多语言清单在 AACR 全量上相对 12-28 补漏稳定提升（B 34.9–35.1 / 拼接 35.8 vs 32.5），且显著优于 OCR（33.0），repair 仍划算；CRB 上召回升精确率降，strict/core F2 较旧基线回退；RQ-17 验收完成。
+
+## 2026-12-29 · 生产默认降噪：confidence.min=0.55 + 抑制 P3 可读性/可维护
+
+- 背景：用户指出生产环境下 neutral 默认生成大量误报（AACR r2 平均 6.24 条/PR，P3 占 44.7%，P3 可读性/可维护占比较高），难以接受；讨论后选择以“生产降噪默认”替代“AACR B 最优默认”。
+- 用户决策：先把生产默认值改为 `limits.confidence.min=0.55` + `limits.genericReview.suppress.rules=[{severities:["P3"],categories:["可读性","可维护"]}]`（含中文别名「可维护性」按「可维护」匹配）。
+- 实现：
+  - `packages/review-pi/src/shared/config-limits.ts`：`DEFAULT_LIMITS.confidence.min` 0→0.55；`genericReview.suppress.rules` 缺省改为 P3 可读性/可维护规则。
+  - `packages/review-pi/src/shared/config.ts` 与 `PiAgent.example.jsonc`：`config init` 模板与示例同步更新（逐字节同源）。
+  - `packages/review-pi/src/shared/generic-review-policy.ts`：已知中文别名「可维护性」按 canonical「可维护」匹配。
+  - 测试：更新 `config.test.ts`、`config.process.test.ts`、`generic-review-policy.test.ts`、`refute-selection.test.ts`、`review-run.test.ts`；进程烟测 fixture 显式钉 `confidence.min=0` + 空抑制规则以保留既有输出断言（`bin.process.test.ts`）。
+  - 文档：ADR-0140、ADR-0157 追加 2026-12-29 修订；CONTEXT.md 更新默认值与生效面说明。
+- 离线效果（不重跑 judge）：
+  - AACR neutral r2：867→458 条（P 32.2→40.0 / R 38.6→25.7 / B 35.1→31.3）；r1 904→480 条（P 38.5 / R 25.3 / B 30.6）；10 语言拼接 889→479 条（P 40.3 / R 26.7 / B 32.1）。CRB neutral 50 PR：501→303 条，core F2 47.9→51.7、strict 52.7、all 50.3（近似映射离线复算）。
+  - 与旧生产默认（12-27，535 条 / P 36.1 / R 26.3 / B 30.5）相比意见更少、P 更高、B 略高。
+- 生效面：`confidence.min` 由 findingSelection 执行（enforce 下移出 `reviews_all`）；P3 类别抑制为呈现层（中文 tips / MCP），`reviews_all` / stdout 保留全量，规则 Skill 豁免。评测/召回口径可显式设 `confidence.min: 0` 与 `genericReview.suppress.rules: []` 恢复。
+- 验证：`pnpm typecheck` 通过；`pnpm --filter @baize/review-pi test` 156 文件 / 1786 passed / 1 skipped；`pnpm build:dist` + `pnpm test:replay` 6/6 PASS。
+
+## 2026-12-29 · CRB style_nit+confidence 0.55 实测、离线过滤与 OCR token 分析归档
+
+- 用户决策：在 CRB neutral 上实际验证 `findingSelection.dropReasonCodes=["style_nit"]` + `confidence.min=0.55`，并离线分析不同过滤条件；随后分析 AACR/CRB 过滤效果与两次 OCR token 下降机制。
+- 实际 CRB 验证（新建模板 `bench/reviewAgent-bench/configs/crb-precision-neutral-style-nit-conf055-dsv41.jsonc`，在 neutral 基础上仅加上述两项过滤；50 PR 全成功）：
+  - 335 findings，46.27M token，均时 197s。
+  - 官方判分 `deepseek-v4-pro`：strict 30.7/67.6/F1 42.2/F2 54.5（TP94/FP212/FN45）；core 32.3/63.9/F1 42.9/F2 53.4（TP101/FP212/FN57）；all 33.1/60.7/F1 42.9/F2 52.0（TP105/FP212/FN68）。
+  - 相对 CRB neutral 基线（strict/core/all F2 47.9/47.9/49.0）：strict +6.6 / core +5.5 / all +3.0；离线近似复算预测 strict 52.4 / core 52.0 / all 51.1，方向一致且实际更高（TP 更高，FP 基本一致）。
+  - 归档：`bench/reviewAgent-bench/results/2026-12-29-crb-precision-neutral-style-nit-conf055/`（report、summary、evaluations）；README 结果/历史/配置表已更新。
+- 离线过滤分析（不重跑 judge）：`.scratch/exp-review-quality/research/20261229-crb-neutral-filter-analysis.{py,json,md}`。CRB 单参数 `conf>=0.55` core F2 +2.2、丢 `style_nit` +2.1、丢 `style_nit+duplicate_root_cause` +2.8；AACR 拼接 `conf>=0.55` B 35.8→33.8（-2.0）、丢 `style_nit` +0.2；后续用户要求的生产默认 `confidence.min=0.55` + P3 可读性/可维护抑制在 AACR r2 为 867→458 条 / P40.0 / R25.7 / B31.3，CRB 离线 core F2 51.7（见上一节）。
+- `confidence.min=0.6` 对照（AACR neutral 离线）：拼接 554 条 / P37.0 / R28.2 / B32.0；完整 r1 570 条 / 30.9，r2 562 条 / 32.7；比 0.55 进一步减量但 B 更低。
+- OCR token 分析：
+  - `.scratch/exp-review-quality/research/20261229-ocr-token-ratio-analysis.md`：旧 108 口径 review-pi/OCR token 比 31.0%，新 139 口径 56.2%；交集 106 PR 上 review-pi +4.4%、OCR -39.4%，约 90% 来自 OCR 自身变化，新增 33 PR 仅 +2.7pp。
+  - `.scratch/exp-review-quality/research/20261229-ocr-token-mechanism.md`：OCR v1.13.10→manifest v1.15.3（归档目录旧称 v1.14.13，当前 npm v1.15.4）token -39.4%；约 65% 来自工具轮次减少、35% 来自单次上下文变小（evidence checkpoint、planning 默认关、证据分组；file_read/search 字节上限与压缩预算修复）。
+  - 机制评估结论：review-pi 优先考虑 Evidence Checkpoint、长行匹配居中窗口、空搜索熔断；不需要照搬 OCR 的 256KB 结果上限与全局检索上限（ADR-0116 曾证明全局检索预算伤召回）。
