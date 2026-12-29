@@ -1288,7 +1288,17 @@ test("检索预算：同文件读取超限后返回跳过文本，计数进审�
     ...base,
     limits: {
       ...base.limits,
-      retrieval: { maxReadsPerFile: 1, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
+      retrieval: {
+        ...base.limits.retrieval,
+        maxReadsPerFile: 1,
+        maxConsecutiveEmptySearches: 0,
+        maxReadCharsPerRun: 0,
+        softMaxReadsPerFile: 0,
+        softCheckpointSearchCalls: 0,
+        softCheckpointToolCalls: 0,
+        softCheckpointMaxPerPhase: 1,
+        diffOnly: false,
+      },
     },
   };
   const replies = [
@@ -1309,6 +1319,10 @@ test("检索预算：同文件读取超限后返回跳过文本，计数进审�
     maxReadsPerFile: 1,
     maxConsecutiveEmptySearches: 0,
     maxReadCharsPerRun: 0,
+    softMaxReadsPerFile: 0,
+    softCheckpointSearchCalls: 0,
+    softCheckpointToolCalls: 0,
+    softCheckpointMaxPerPhase: 1,
     diffOnly: false,
     reads: 1,
     readSkips: 1,
@@ -1327,7 +1341,17 @@ test("检索预算：连续空搜索达到上限后返回跳过文本", async ()
     ...base,
     limits: {
       ...base.limits,
-      retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 1, maxReadCharsPerRun: 0, diffOnly: false },
+      retrieval: {
+        ...base.limits.retrieval,
+        maxReadsPerFile: 0,
+        maxConsecutiveEmptySearches: 1,
+        maxReadCharsPerRun: 0,
+        softMaxReadsPerFile: 0,
+        softCheckpointSearchCalls: 0,
+        softCheckpointToolCalls: 0,
+        softCheckpointMaxPerPhase: 1,
+        diffOnly: false,
+      },
     },
   };
   const replies = [
@@ -1355,6 +1379,118 @@ test("检索预算：连续空搜索达到上限后返回跳过文本", async ()
   expect(
     outcome.audit.toolCallLog.some((entry) => entry.resultSummary.includes("consecutive searches")),
   ).toBe(true);
+});
+
+test("检索软检查点：search_code 达到阈值后注入一次收敛提示，不拦截工具", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      retrieval: {
+        ...base.limits.retrieval,
+        maxReadsPerFile: 0,
+        maxConsecutiveEmptySearches: 0,
+        maxReadCharsPerRun: 0,
+        softMaxReadsPerFile: 0,
+        softCheckpointSearchCalls: 1,
+        softCheckpointToolCalls: 0,
+        softCheckpointMaxPerPhase: 1,
+        diffOnly: false,
+      },
+    },
+  };
+  const replies = [
+    textReply(phaseText(0), 0),
+    toolReply(
+      [
+        { id: "call-a", name: "review_search_code", args: { query: "class" } },
+        { id: "call-b", name: "review_search_code", args: { query: "main" } },
+      ],
+      1,
+    ),
+    textReply(phaseText(1), 2),
+    textReply(phaseText(2), 3),
+    textReply(phaseText(3), 4),
+    textReply(phaseText(4), 5),
+    textReply(phaseText(5), 6),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, runtime);
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.toolCalls).toBe(2);
+  expect(outcome.audit.retrievalBudget?.checkpoints).toEqual([
+    { kind: "evidence-search", phase: PHASE_ORDER[1], count: 1, toolCalls: 1, searchCalls: 1 },
+  ]);
+  const countCheckpointMessages = (requestIndex: number): number => {
+    const body = JSON.parse(outcome.audit.requests[requestIndex]!.wireBody) as {
+      messages: { role: string; content?: unknown }[];
+    };
+    return body.messages.filter(
+      (message) =>
+        message.role === "user" &&
+        typeof message.content === "string" &&
+        message.content.includes("证据检查点"),
+    ).length;
+  };
+  expect(countCheckpointMessages(1)).toBe(0);
+  expect(countCheckpointMessages(2)).toBe(1);
+  expect(countCheckpointMessages(outcome.audit.requests.length - 1)).toBe(1);
+});
+
+test("检索软提示：同一文件 get_file 达到阈值后注入一次收敛提示，不拦截读取", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      retrieval: {
+        ...base.limits.retrieval,
+        maxReadsPerFile: 0,
+        maxConsecutiveEmptySearches: 0,
+        maxReadCharsPerRun: 0,
+        softMaxReadsPerFile: 2,
+        softCheckpointSearchCalls: 0,
+        softCheckpointToolCalls: 0,
+        softCheckpointMaxPerPhase: 1,
+        diffOnly: false,
+      },
+    },
+  };
+  const replies = [
+    textReply(phaseText(0), 0),
+    toolReply([{ id: "call-a", name: "review_get_file", args: { path: "README.md" } }], 1),
+    toolReply([{ id: "call-b", name: "review_get_file", args: { path: "README.md" } }], 2),
+    toolReply([{ id: "call-c", name: "review_get_file", args: { path: "README.md" } }], 3),
+    textReply(phaseText(1), 4),
+    textReply(phaseText(2), 5),
+    textReply(phaseText(3), 6),
+    textReply(phaseText(4), 7),
+    textReply(phaseText(5), 8),
+  ];
+  const { run } = scriptedLoop(replies, INITIAL, runtime);
+  const outcome = await run();
+
+  expect(outcome.complete).toBe(true);
+  expect(outcome.toolCalls).toBe(3);
+  expect(outcome.audit.retrievalBudget?.checkpoints).toEqual([
+    { kind: "reread", phase: PHASE_ORDER[1], path: "README.md", count: 2 },
+  ]);
+  const countCheckpointMessages = (requestIndex: number): number => {
+    const body = JSON.parse(outcome.audit.requests[requestIndex]!.wireBody) as {
+      messages: { role: string; content?: unknown }[];
+    };
+    return body.messages.filter(
+      (message) =>
+        message.role === "user" &&
+        typeof message.content === "string" &&
+        message.content.includes("证据检查点"),
+    ).length;
+  };
+  expect(countCheckpointMessages(2)).toBe(0);
+  expect(countCheckpointMessages(3)).toBe(1);
+  expect(countCheckpointMessages(outcome.audit.requests.length - 1)).toBe(1);
 });
 
 test("lite：从 Phase 5 起跑，只发 5/6 两阶段，complete=false 也不开第二轮", async () => {
@@ -1594,6 +1730,200 @@ test("R-30 lite：review.get_diff 被禁用，计划外调用只记 unplanned", 
     items: [{ file: "README.md", status: "skipped", reason: "未读" }],
     retried: false,
   });
+});
+
+// ---- 逐文件覆盖契约（limits.exploration.fileCoverage=enforce） ----
+
+function fileCoverageRuntime(): ReviewRuntime {
+  const base = sixPhaseRuntime();
+  return {
+    ...base,
+    limits: {
+      ...base.limits,
+      exploration: { ...base.limits.exploration, fileCoverage: "enforce" },
+    },
+  };
+}
+
+function runWithCoverage(
+  replies: readonly FakeReply[],
+  options: {
+    readonly diff?: string;
+    readonly runtime?: ReviewRuntime;
+    readonly lite?: boolean;
+    readonly litePlan?: readonly {
+      readonly file: string;
+      readonly direction: "file";
+      readonly hop: 1;
+      readonly reason: string;
+      readonly priority: "must";
+    }[];
+  } = {},
+) {
+  const diff = options.diff ?? DIFF;
+  const script = fakeFetch([...replies]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff });
+  return runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    mrDiff: diff,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: options.runtime ?? fileCoverageRuntime(),
+    ...(options.lite === true ? { lite: true } : {}),
+    ...(options.litePlan !== undefined ? { litePlan: options.litePlan } : {}),
+  });
+}
+
+test("逐文件覆盖契约：Phase 5 注入文件清单，缺 fileCoverage 时补问一次并保留候选", async () => {
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply(`{"candidates":[${JSON.stringify(VALID_CANDIDATE)}]}`, 4),
+    textReply('{"fileCoverage":[{"file":"Foo.java","status":"reviewed"}]}', 5),
+    textReply(phaseText(5), 6),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    mrDiff: DIFF,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: fileCoverageRuntime(),
+  });
+
+  expect(script.requests).toHaveLength(7);
+  expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("本遍文件清单");
+  expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("Foo.java — 1 hunk(s)");
+  expect(JSON.stringify(outcome.audit.requests[5]?.messages)).toContain("缺少以下文件的 fileCoverage");
+  expect(outcome.findings).toHaveLength(1);
+  expect(outcome.audit.phaseLog).toHaveLength(6);
+  expect(outcome.audit.fileCoverage).toEqual({
+    source: "model",
+    items: [{ file: "Foo.java", status: "reviewed" }],
+    missingFiles: ["Foo.java"],
+    stillMissing: [],
+    skipped: [],
+    retried: true,
+    unknownFiles: [],
+    duplicateFiles: [],
+    invalidEntries: 0,
+  });
+});
+
+test("逐文件覆盖契约：补问后仍缺失只记录 stillMissing，不再无限追问", async () => {
+  const script = fakeFetch([
+    textReply(phaseText(0), 0),
+    textReply(phaseText(1), 1),
+    textReply(phaseText(2), 2),
+    textReply(phaseText(3), 3),
+    textReply('{"candidates":[]}', 4),
+    textReply('{"fileCoverage":[]}', 5),
+    textReply(phaseText(5), 6),
+  ]);
+  const toolkit = buildReviewToolkit({ repoPath: repoFixturePath("sample"), diff: DIFF });
+  const outcome = await runAgentReviewLoop({
+    systemPrompt: SYSTEM,
+    initialContextMessages: INITIAL,
+    mrDiff: DIFF,
+    toolkit,
+    apiKey: "test-key",
+    fetch: script.fetch,
+    runtime: fileCoverageRuntime(),
+  });
+
+  expect(script.requests).toHaveLength(7);
+  expect(outcome.audit.fileCoverage).toMatchObject({
+    items: [],
+    missingFiles: ["Foo.java"],
+    stillMissing: ["Foo.java"],
+    retried: true,
+  });
+});
+
+test("逐文件覆盖契约：重复/未知/缺 reason 的条目被校验并留痕", async () => {
+  const multiDiff = [
+    "--- a/Foo.java",
+    "+++ b/Foo.java",
+    "@@ -1,1 +1,1 @@",
+    "-old",
+    "+new",
+    "--- a/Bar.java",
+    "+++ b/Bar.java",
+    "@@ -1,1 +1,1 @@",
+    "-old",
+    "+new",
+  ].join("\n");
+  const outcome = await runWithCoverage(
+    [
+      textReply(phaseText(0), 0),
+      textReply(phaseText(1), 1),
+      textReply(phaseText(2), 2),
+      textReply(phaseText(3), 3),
+      textReply(
+        JSON.stringify({
+          candidates: [],
+          fileCoverage: [
+            { file: "Foo.java", status: "reviewed" },
+            { file: "Foo.java", status: "reviewed" },
+            { file: "Ghost.java", status: "reviewed" },
+            { file: "Bar.java", status: "skipped" },
+            { file: "Bar.java", status: "skipped", reason: "纯生成文件，仅版本号变化" },
+          ],
+        }),
+        4,
+      ),
+      textReply(phaseText(5), 5),
+    ],
+    { diff: multiDiff },
+  );
+
+  expect(outcome.audit.fileCoverage).toEqual({
+    source: "model",
+    items: [
+      { file: "Foo.java", status: "reviewed" },
+      { file: "Bar.java", status: "skipped", reason: "纯生成文件，仅版本号变化" },
+    ],
+    missingFiles: [],
+    stillMissing: [],
+    skipped: [{ file: "Bar.java", status: "skipped", reason: "纯生成文件，仅版本号变化" }],
+    retried: false,
+    unknownFiles: ["Ghost.java"],
+    duplicateFiles: ["Foo.java"],
+    invalidEntries: 1,
+  });
+});
+
+test("逐文件覆盖契约：lite 兼容 explorationCoverage/checked 字段", async () => {
+  const litePlan = [
+    {
+      file: "Foo.java",
+      direction: "file" as const,
+      hop: 1 as const,
+      reason: "读取入口",
+      priority: "must" as const,
+    },
+  ];
+  const outcome = await runWithCoverage(
+    [
+      textReply('{"candidates":[],"explorationCoverage":[{"file":"Foo.java","status":"checked"}]}', 0),
+      textReply(phaseText(5), 1),
+    ],
+    { lite: true, litePlan },
+  );
+
+  expect(outcome.audit.fileCoverage).toMatchObject({
+    items: [{ file: "Foo.java", status: "reviewed" }],
+    missingFiles: [],
+    stillMissing: [],
+    retried: false,
+  });
+  expect(outcome.audit.explorationCoverage).toBeUndefined();
 });
 
 // ---- Skill-only（ADR-0153）：跳过通用 Phase 1–5，只跑 Skill + Skill 口径 Phase 6 ----

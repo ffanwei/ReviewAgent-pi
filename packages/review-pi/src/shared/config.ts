@@ -1231,7 +1231,8 @@ ${excludeGlobLines}
     "exploration": {
       "planMode": "phase3",
       "maxPlanItems": 6,
-      "litePlanMode": "deterministic"
+      "litePlanMode": "deterministic",
+      "fileCoverage": "off"
     },
     // 每文件工具预算：total = clamp(base + perFile × files, minCalls, maxCalls)；
     // floor = min(perFileFloor, floor(total × 0.25 / files))；Phase 6 预留 phase6ReserveRatio。
@@ -1277,6 +1278,10 @@ ${excludeGlobLines}
       "maxReadsPerFile": 0,              // 同一文件一次检视内最多 get_file 次数（0 = 不限）。
       "maxConsecutiveEmptySearches": 0,  // 连续空 search_code 达到上限后停止搜索（0 = 不限）。
       "maxReadCharsPerRun": 0,           // 一次检视 get_file 结果字符总量上限（0 = 不限）。
+      "softMaxReadsPerFile": 0,          // 同一文件读取达到次数时注入收敛软提示，不拦截（0 = 关闭）。
+      "softCheckpointSearchCalls": 0,    // 每阶段 search_code 次数达到后注入收敛提示（0 = 关闭）。
+      "softCheckpointToolCalls": 0,      // 每阶段工具调用总数达到后注入收敛提示（0 = 关闭）。
+      "softCheckpointMaxPerPhase": 1,    // 每阶段最多注入几次收敛提示（1-10）。
       "diffOnly": false                  // true = 不向模型暴露任何工具，只看 prompt 里的 diff（消融用）。
     },
     // 思维链控制（ADR-0131）：按调用类别开关。agent 缺省 on（保持主检视思考），

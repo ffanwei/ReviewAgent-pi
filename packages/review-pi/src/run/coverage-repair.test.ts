@@ -204,6 +204,19 @@ describe("extractDiffHunks / planCoverageRepairUnits", () => {
     expect(plan.units[0]?.wholeFile).toBe(true);
   });
 
+  test("PriorityFiles 覆盖源码优先级：缺失/skipped 文件先补", () => {
+    const ledger = buildCoverageLedger(DIFF_CODE_AND_DOC);
+    const plan = planCoverageRepairUnits({
+      diff: DIFF_CODE_AND_DOC,
+      ledger,
+      limits: { ...LIMITS, maxRequests: 1 },
+      priorityFiles: ["docs/readme.md"],
+    });
+    expect(plan.units).toHaveLength(1);
+    expect(plan.units[0]?.file).toBe("docs/readme.md");
+    expect(plan.skipped.map((target) => target.file)).toEqual(["src/a.ts"]);
+  });
+
   test("同类缺口优先给源码，文档/资源后置（v2）", () => {
     const ledger = buildCoverageLedger(DIFF_CODE_AND_DOC);
     const plan = planCoverageRepairUnits({

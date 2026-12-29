@@ -42,3 +42,27 @@
 - audit 归因：最终 findings 638 = 主检视 584 + 补漏 54（补漏用 `findingSelection.unverifiedItems` 识别，54 条 = audit `acceptedFindings` = `keptUnverified`；部分补漏意见最终编号为 `CR###`、部分为 `F###`）。主检视 210 命中 / 584 条（P 36.0%）、覆盖 232 GT；补漏 12 命中 / 54 条（P 22.2%）、覆盖 13 GT。相对 12-27 默认档（193 命中、212 GT）的 +29 命中 / +33 GT 中，主检视这一次运行本身已有 210 命中 / 232 GT（单轮波动），补漏再加 12 命中 / 13 GT。
 - 按语言补漏（54 条）：C++ 17 条（6 命中、6 GT，命中率 35.3%，高于其主检视 29/114=25.4%），C 6 条（3 命中、4 GT），TS 9 条（1/1），Python 7 条（1/1），Go 7 条（1/1），Java 4 条、C# 2 条、Rust 2 条均为 0；PHP/JS 无补漏意见。
 - 备注：补漏输出 token（334k）远低于旧 108（2.16M）；待结合 coverage ledger 看无信号 hunk 减少量、以及主检视覆盖波动的原因。
+
+## 2026-12-29 · 逐文件覆盖契约与工具预算/检查点收敛方案归档
+
+- 用户要求：结合前几轮分析完善新方案，先归档方案，随后开始实现文件覆盖契约。
+- 完整方案：`research/20261229-file-coverage-budget-plan.md`。
+- 方案要点：
+  1. **逐文件覆盖契约（先实施）**：代码从本遍 diff 生成确定性文件清单注入 Phase 5；要求模型返回每个文件恰好一条 `fileCoverage`（`reviewed` / `skipped` + 原因）；代码校验缺失/重复/未知文件；缺失时带清单重试一次，仍缺或 skipped 转定向补漏；审计 `fileCoverage`。`reviewed` 不自动把 hunk 标成 `no-issue`，hunk 账本纪律不变。不强制工具调用顺序。lite 阈值 `minFiles` 20 → 30，使核心 ≤30 文件走完整六阶段。
+  2. **检查点升级**：软检查点默认阈值从 0（关闭）设为 `search=8` / `tools=24` / `reread=4` / 每阶段 1 次；软后给宽限期（约 8 次工具 / 4 次搜索），超过转硬门禁：拒绝新搜索和 `get_diff`，只允许补缺文件的 `get_file`（单文件硬上限约 6 次），拒绝时返回剩余预算与未覆盖文件；Phase 6 禁止新探索。新增 `checkpointMode`、宽限与硬上限配置。
+  3. **工具预算**：`modeFull` shadow → enforce；full 阶段池 Phase 4 25% / P5 45% / P6 30%，P6 30% 不可借用；lite 为 P5 70% / P6 30%；single-pass 改为 `clamp(24+8*files, 32, 64)`；P5 每文件保底不低于 1（核心 ≤30 文件不为 0），早期文件超额只消耗 shared/probe 池；`externalFileCap=2` 全模式强制执行；brief/检查点刷新阶段池、文件剩余和未覆盖清单。
+  4. **审计**：`fileCoverage`、`checkpoints`、`toolBudget.phaseSnapshot` 及未覆盖 hunk / Phase 6 耗尽 / strict gate 拒绝等指标。
+- 依据：r3 138 ok、2100 hunk 中 440（21%）`not-reached`（no-signal 383、budget 57），87/138 任务有未覆盖 hunk；r3 开启补漏后仍剩 440；核心 ≤30 文件 135/138；1–5 文件工具调用 avg 21.3/p90 36，而 single-pass 固定 100 过宽；`valkey@1379171` s01 软检查点后仍跑到 89 次工具调用，token 0.80M→3.07M，说明需硬门禁与预算公平分配。
+- 验证：先 target10（含 `valkey@1379171`），通过后跑完整 AACR 139 + CRB；目标 P/R/B 不低于 r3、token 下降、`not-reached` 压到 <10%、Phase 6 耗尽显著低于 85/138。
+
+## 2026-12-29 · 文件覆盖契约实现完成（默认关闭，待 target10 验证）
+
+- 配置开关：`limits.exploration.fileCoverage: "off" | "enforce"`，缺省 `"off"`（模板/config init 同步，保持既有 wire/回放不变）。
+- 实现内容：
+  - 代码从本遍 diff 生成确定性文件清单（diff 顺序、hunk 数，排除 deleted/binary/无 hunk），full/lite 在 Phase 5 消息追加清单与回执要求；
+  - Phase 5 解析 `fileCoverage`（兼容 lite `explorationCoverage` 与 `status=checked`），校验每个文件恰好一条、`skipped` 必须有 reason，记录重复/未知/无效条目；
+  - 缺失时同一会话补问一次，只列缺失文件并附当前工具预算用量；补问回复只含覆盖结论时保留首轮候选，不新增 PhaseRecord；
+  - 审计新增 `fileCoverage`（`items`、`missingFiles`、`stillMissing`、`skipped`、`retried`、`unknownFiles`、`duplicateFiles`、`invalidEntries`），分片聚合到顶层审计；`review-pass` 把 `stillMissing` + `skipped` 文件作为 `priorityFiles` 传给 coverage repair，优先于普通 `not-reached` 文件；
+  - 不改变工具调用顺序要求；`reviewed` 不回填 hunk 的 `no-issue`。
+- 测试/验证：新增 5 个覆盖契约/优先级单测；`tsc --noEmit` 通过；全量 vitest 156 文件 / 1802 通过 / 1 skipped；build 通过；replay 6/6 通过。
+- 未做：尚未启用 target10/AACR 实测；检查点硬门禁、阶段池、lite 阈值 20→30、`modeFull=enforce` 仍待后续模块。

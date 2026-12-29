@@ -24,9 +24,12 @@ import type {
   ExplorationPlanAudit,
   ExplorationPlanItem,
   ExplorationPlanItemAudit,
+  FileCoverageAudit,
+  FileCoverageItem,
   GenericReviewSuppressionRecord,
   PhaseParseFailure,
   PhaseRecord,
+  RetrievalCheckpointRecord,
   RejectionStage,
   RuleSkillPassRecord,
   RunAudit,
@@ -88,6 +91,7 @@ import type { RuleSkill } from "../knowledge/rule-skill.js";
 import { runSkillPass, type SkillPassTranscript } from "../knowledge/skill-pass.js";
 import { buildSkillCandidatesBrief } from "../knowledge/skill-pass-brief.js";
 import { completeOneShot, extractJsonObject } from "../provider/one-shot-llm.js";
+import { parseUnifiedDiff } from "../diff/parse.js";
 import {
   ToolBudget,
   type ToolBudgetCall,
@@ -486,6 +490,23 @@ export async function runAgentReviewLoop(
   let explorationCoverageItems: readonly ExplorationCoverageItem[] | undefined;
   let explorationCoverageAudit: ExplorationCoverageAudit | undefined;
   let coverageRetryRequested = false;
+  // 逐文件覆盖契约（limits.exploration.fileCoverage=enforce）：本遍 diff 生成
+  // 确定性文件清单；Phase 5 必须为每个文件返回一条 fileCoverage 回执。
+  const fileCoverageEnabled =
+    runtime.limits.exploration.fileCoverage === "enforce" &&
+    inputs.reviewMode !== "repo" &&
+    inputs.skillOnly !== true;
+  const fileCoverageChecklist = fileCoverageEnabled
+    ? buildFileCoverageChecklist(inputs.mrDiff, inputs.litePlan)
+    : [];
+  const fileCoverageExpected = new Set(fileCoverageChecklist.map((item) => item.file));
+  let fileCoverageItemsByFile = new Map<string, FileCoverageItem>();
+  const fileCoverageUnknownFiles = new Set<string>();
+  const fileCoverageDuplicateFiles = new Set<string>();
+  let fileCoverageInvalidEntries = 0;
+  let fileCoverageInitialMissing: readonly string[] | undefined;
+  let fileCoverageRetryRequested = false;
+  let fileCoverageAudit: FileCoverageAudit | undefined;
   let phase1RiskClass: string | undefined;
   // DISP 微限（ADR-0025）：进度行只在开进度时有意义；缺省值与历史行为一致
   const progressLimits = {
@@ -504,10 +525,135 @@ export async function runAgentReviewLoop(
     consecutiveEmptySearches: 0,
     readChars: 0,
   };
+  const softRetrievalEnabled =
+    retrievalLimits.softMaxReadsPerFile > 0 ||
+    retrievalLimits.softCheckpointSearchCalls > 0 ||
+    retrievalLimits.softCheckpointToolCalls > 0;
+  const checkpointState = {
+    phaseToolCalls: 0,
+    phaseSearchCalls: 0,
+    phaseCheckpoints: 0,
+    rereadPaths: new Map<string, number>(),
+    rereadHinted: new Set<string>(),
+    records: [] as RetrievalCheckpointRecord[],
+  };
+  let enqueueSteer: (message: AgentMessage) => void = () => {
+    throw new Error("internal error: steer enqueue invoked before agent construction");
+  };
   const retrievalEnabled =
     retrievalLimits.maxReadsPerFile > 0 ||
     retrievalLimits.maxConsecutiveEmptySearches > 0 ||
-    retrievalLimits.maxReadCharsPerRun > 0;
+    retrievalLimits.maxReadCharsPerRun > 0 ||
+    softRetrievalEnabled;
+
+  function filePathFromToolArguments(argumentsJson: string): string | undefined {
+    try {
+      const parsed = JSON.parse(argumentsJson) as { path?: unknown };
+      return typeof parsed.path === "string" && parsed.path.length > 0 ? parsed.path : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function evidenceCheckpointMessage(
+    kind: "evidence-search" | "evidence-tools",
+    searchCalls: number,
+    toolCalls: number,
+  ): string {
+    const reason =
+      kind === "evidence-search"
+        ? `本阶段已执行 ${String(searchCalls)} 次 search_code`
+        : `本阶段已执行 ${String(toolCalls)} 次工具调用`;
+    return [
+      `证据检查点：${reason}（工具调用共 ${String(toolCalls)} 次，search_code 共 ${String(searchCalls)} 次）。`,
+      "请停止扩大检索范围，优先基于当前上下文中已有证据推进本阶段；如已有足够证据，直接输出本阶段要求的 JSON。",
+      "只有为核实某个具体候选或补齐明确缺口时才继续调用工具，不要重复已经执行过的搜索或读取。",
+    ].join("\n");
+  }
+
+  function rereadCheckpointMessage(path: string, count: number): string {
+    return [
+      `证据检查点：review.get_file 已累计读取 "${path}" ${String(count)} 次。`,
+      "请优先复用上下文中已经返回的内容推进；如仍需更多上下文，只请求尚未读到的具体行区间，",
+      "不要再次整文件读取或重复相同区间。",
+    ].join("\n");
+  }
+
+  function noteRetrievalCheckpointProgress(
+    call: { readonly name: string; readonly argumentsJson: string },
+    succeeded: boolean,
+  ): void {
+    if (!softRetrievalEnabled) {
+      return;
+    }
+    checkpointState.phaseToolCalls += 1;
+    if (call.name === "review.search_code") {
+      checkpointState.phaseSearchCalls += 1;
+    }
+    const hints: string[] = [];
+    if (
+      checkpointState.phaseCheckpoints < retrievalLimits.softCheckpointMaxPerPhase &&
+      ((retrievalLimits.softCheckpointSearchCalls > 0 &&
+        checkpointState.phaseSearchCalls >= retrievalLimits.softCheckpointSearchCalls) ||
+        (retrievalLimits.softCheckpointToolCalls > 0 &&
+          checkpointState.phaseToolCalls >= retrievalLimits.softCheckpointToolCalls))
+    ) {
+      const kind =
+        retrievalLimits.softCheckpointSearchCalls > 0 &&
+        checkpointState.phaseSearchCalls >= retrievalLimits.softCheckpointSearchCalls
+          ? "evidence-search"
+          : "evidence-tools";
+      checkpointState.phaseCheckpoints += 1;
+      checkpointState.records.push({
+        kind,
+        phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+        count:
+          kind === "evidence-search"
+            ? checkpointState.phaseSearchCalls
+            : checkpointState.phaseToolCalls,
+        toolCalls: checkpointState.phaseToolCalls,
+        searchCalls: checkpointState.phaseSearchCalls,
+      });
+      hints.push(
+        evidenceCheckpointMessage(
+          kind,
+          checkpointState.phaseSearchCalls,
+          checkpointState.phaseToolCalls,
+        ),
+      );
+    }
+    if (
+      succeeded &&
+      retrievalLimits.softMaxReadsPerFile > 0 &&
+      call.name === "review.get_file"
+    ) {
+      const path = filePathFromToolArguments(call.argumentsJson);
+      if (path !== undefined) {
+        const count = (checkpointState.rereadPaths.get(path) ?? 0) + 1;
+        checkpointState.rereadPaths.set(path, count);
+        if (
+          count >= retrievalLimits.softMaxReadsPerFile &&
+          !checkpointState.rereadHinted.has(path)
+        ) {
+          checkpointState.rereadHinted.add(path);
+          checkpointState.records.push({
+            kind: "reread",
+            phase: phaseNameOf(phaseIndex, inputs.reviewMode),
+            path,
+            count,
+          });
+          hints.push(rereadCheckpointMessage(path, count));
+        }
+      }
+    }
+    if (hints.length > 0) {
+      enqueueSteer({
+        role: "user",
+        content: hints.join("\n\n"),
+        timestamp: Date.now(),
+      });
+    }
+  }
 
   /** 返回 undefined = 放行；否则为回给模型的跳过文本（并计数）。 */
   function retrievalSkip(call: { readonly name: string; readonly argumentsJson: string }): string | undefined {
@@ -689,6 +835,7 @@ export async function runAgentReviewLoop(
       return { kind: "run" };
     },
     onResult: (call, result) => {
+      noteRetrievalCheckpointProgress(call, true);
       if (refuteEnabled && phaseIndex === 3 && phase4ToolFacts.length < 16_000) {
         const snippet =
           result.length > 4_000 ? `${result.slice(0, 4_000)}\n…[truncated]` : result;
@@ -711,6 +858,7 @@ export async function runAgentReviewLoop(
       });
     },
     onError: (call, text) => {
+      noteRetrievalCheckpointProgress(call, false);
       // t-series 真源字节：失败前缀 "Error: " 由适配器统一产出。
       toolCallLog.push({
         name: call.name,
@@ -856,6 +1004,9 @@ export async function runAgentReviewLoop(
   enqueueFollowUp = (message) => {
     agent.followUp(message);
   };
+  enqueueSteer = (message) => {
+    agent.steer(message);
+  };
 
   // 外部取消（ADR-0148）：repo 组硬时限到点时 abort 在飞回合，避免组结果
   // 已记 failed、底层流却继续占用进程。监听器只活在本次 prompt 期间。
@@ -920,6 +1071,7 @@ export async function runAgentReviewLoop(
     ...(explorationCoverageAudit !== undefined
       ? { explorationCoverage: explorationCoverageAudit }
       : {}),
+    ...(fileCoverageAudit !== undefined ? { fileCoverage: fileCoverageAudit } : {}),
     rejections,
     cacheBreaks: classifyCacheBreaks(requests),
     truncated,
@@ -962,6 +1114,9 @@ export async function runAgentReviewLoop(
             searchSkips: retrievalState.searchSkips,
             emptySearches: retrievalState.emptySearches,
             readChars: retrievalState.readChars,
+            ...(checkpointState.records.length > 0
+              ? { checkpoints: [...checkpointState.records] }
+              : {}),
           },
         }
       : {}),
@@ -1081,9 +1236,8 @@ export async function runAgentReviewLoop(
     const isSweepReply =
       phaseIndex === CANDIDATES_PHASE_INDEX && phase5SweepState === "requested";
     const isCoverageRetryReply =
-      inputs.lite === true &&
       phaseIndex === CANDIDATES_PHASE_INDEX &&
-      coverageRetryRequested;
+      ((inputs.lite === true && coverageRetryRequested) || fileCoverageRetryRequested);
     if (isSweepReply) {
       // 二次扫描不新增 PhaseRecord：请求数与备注并入本轮的 Deep Reasoning 记录。
       const previous = phaseLog.at(-1);
@@ -1108,7 +1262,13 @@ export async function runAgentReviewLoop(
         phaseLog[phaseLog.length - 1] = {
           ...previous,
           requestCount: phaseRequestCount,
-          note: [previous.note, ...notes, "explorationCoverage 缺失，已补全一次"]
+          note: [
+            previous.note,
+            ...notes,
+            fileCoverageEnabled
+              ? "fileCoverage 缺失，已补全一次"
+              : "explorationCoverage 缺失，已补全一次",
+          ]
             .filter((part): part is string => part !== undefined && part.length > 0)
             .join("; "),
         };
@@ -1164,7 +1324,18 @@ export async function runAgentReviewLoop(
     // 执行顺序 = 装载顺序（流程 Skill 在前、规则 Skill 在后，ADR-0144）；
     // 种子 = 主会话此刻的 messages 快照；每个 skill 分叉自己的 history 与 ledger。
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
-      if (inputs.lite === true) {
+      if (fileCoverageEnabled) {
+        const missing = fileCoverageChecklist
+          .map((item) => item.file)
+          .filter((file) => !fileCoverageItemsByFile.has(file));
+        if (!fileCoverageRetryRequested && missing.length > 0) {
+          fileCoverageInitialMissing = missing;
+          fileCoverageRetryRequested = true;
+          followUp(fileCoverageRetryMessage(missing));
+          return false;
+        }
+        finalizeFileCoverage();
+      } else if (inputs.lite === true) {
         if (
           phase3Plan !== null &&
           !coverageRetryRequested &&
@@ -1253,6 +1424,13 @@ export async function runAgentReviewLoop(
     explorationCoverageItems = undefined;
     explorationCoverageAudit = undefined;
     coverageRetryRequested = false;
+    fileCoverageItemsByFile = new Map();
+    fileCoverageUnknownFiles.clear();
+    fileCoverageDuplicateFiles.clear();
+    fileCoverageInvalidEntries = 0;
+    fileCoverageInitialMissing = undefined;
+    fileCoverageRetryRequested = false;
+    fileCoverageAudit = undefined;
     phase1RiskClass = undefined;
     roundCandidates = [];
     phase5SweepState = "idle";
@@ -2361,22 +2539,34 @@ export async function runAgentReviewLoop(
     if (phaseIndex === CANDIDATES_PHASE_INDEX) {
       const parsed = parseCandidatesReply(replyText);
       const coverage = parseExplorationCoverage(replyText);
-      if (coverage !== undefined) {
+      if (coverage !== undefined && !fileCoverageEnabled) {
         explorationCoverageItems = coverage;
+      }
+      let fileCoverageReply: ParsedFileCoverageReply | undefined;
+      if (fileCoverageEnabled) {
+        const parsedCoverage = parseFileCoverageReply(replyText, fileCoverageExpected);
+        if (parsedCoverage.present) {
+          mergeFileCoverageReply(parsedCoverage);
+          fileCoverageReply = parsedCoverage;
+        }
       }
       const normalized = normalizeCandidates({ candidates: parsed.candidates, round });
       candidateNormalizations.push(...normalized.records);
       if (phase5SweepState === "requested") {
         phase5SweepCandidates = normalized.candidates;
-      } else if (!(coverageRetryRequested && parsed.candidates.length === 0)) {
-        // coverage 补全回复可以只带 explorationCoverage；此时保留首轮候选。
+      } else if (
+        !((coverageRetryRequested || fileCoverageRetryRequested) && parsed.candidates.length === 0)
+      ) {
+        // coverage 补全回复可以只带覆盖结论；此时保留首轮候选。
         roundCandidates = normalized.candidates;
       }
+      const coverageFieldPresent =
+        fileCoverageEnabled ? fileCoverageReply !== undefined : coverage !== undefined;
       const coverageOnly =
-        inputs.lite === true &&
-        coverage !== undefined &&
+        coverageFieldPresent &&
         parsed.candidates.length === 0 &&
-        parsed.failure === "missing-key";
+        parsed.failure === "missing-key" &&
+        (fileCoverageEnabled ? fileCoverageRetryRequested : inputs.lite === true);
       return {
         ...(parsed.note !== undefined && !coverageOnly ? { note: parsed.note } : {}),
         ...(parsed.failure !== undefined && !coverageOnly
@@ -2456,10 +2646,60 @@ export async function runAgentReviewLoop(
     };
   }
 
+  function mergeFileCoverageReply(reply: ParsedFileCoverageReply): void {
+    if (!reply.present) {
+      return;
+    }
+    for (const item of reply.items) {
+      if (fileCoverageItemsByFile.has(item.file)) {
+        fileCoverageDuplicateFiles.add(item.file);
+        continue;
+      }
+      fileCoverageItemsByFile.set(item.file, item);
+    }
+    for (const file of reply.unknownFiles) {
+      fileCoverageUnknownFiles.add(file);
+    }
+    for (const file of reply.duplicateFiles) {
+      fileCoverageDuplicateFiles.add(file);
+    }
+    fileCoverageInvalidEntries += reply.invalidEntries;
+  }
+
+  function finalizeFileCoverage(): void {
+    if (!fileCoverageEnabled) {
+      return;
+    }
+    const items: FileCoverageItem[] = [];
+    for (const item of fileCoverageChecklist) {
+      const coverage = fileCoverageItemsByFile.get(item.file);
+      if (coverage !== undefined) {
+        items.push(coverage);
+      }
+    }
+    const stillMissing = fileCoverageChecklist
+      .map((item) => item.file)
+      .filter((file) => !fileCoverageItemsByFile.has(file));
+    fileCoverageAudit = {
+      source: "model",
+      items,
+      missingFiles: fileCoverageInitialMissing ?? stillMissing,
+      stillMissing,
+      skipped: items.filter((item) => item.status === "skipped"),
+      retried: fileCoverageRetryRequested,
+      unknownFiles: [...fileCoverageUnknownFiles],
+      duplicateFiles: [...fileCoverageDuplicateFiles],
+      invalidEntries: fileCoverageInvalidEntries,
+    };
+  }
+
   function resetPhaseCounters(): void {
     phaseRequestCount = 0;
     phaseSkippedToolCalls = 0;
     phaseParseRetries = 0;
+    checkpointState.phaseToolCalls = 0;
+    checkpointState.phaseSearchCalls = 0;
+    checkpointState.phaseCheckpoints = 0;
   }
 
   /** 被压缩跳过的阶段：保留阶段名与顺序，requestCount 记 0，原因写 note。 */
@@ -2598,7 +2838,11 @@ ${raw}`,
               runtime.limits.priorityExperiment,
             );
     const strategyBrief = inputs.phaseBrief?.(index);
-    const content = [instruction, strategyBrief, skillBrief]
+    const fileCoverageBrief =
+      fileCoverageEnabled && index === CANDIDATES_PHASE_INDEX
+        ? formatFileCoverageBrief(fileCoverageChecklist)
+        : undefined;
+    const content = [instruction, strategyBrief, skillBrief, fileCoverageBrief]
       .filter((part): part is string => part !== undefined && part.trim().length > 0)
       .join("\n\n");
     return {
@@ -2618,6 +2862,28 @@ ${raw}`,
         "上一次 Phase 5 回复缺少 explorationCoverage。请只补充覆盖结论，不要重复候选：\n" +
         '{"explorationCoverage":[{"file":"<本片文件>","status":"checked" | "skipped","reason":"<中文原因，skipped 必填>"}]}\n' +
         "本片每个文件恰好一条。",
+      timestamp: Date.now(),
+    };
+  }
+
+  /** 逐文件覆盖契约：缺失 fileCoverage 时同一会话补问一次，只补缺失文件。 */
+  function fileCoverageRetryMessage(missingFiles: readonly string[]): AgentMessage {
+    const budgetLine =
+      inputs.toolBudget !== undefined
+        ? (() => {
+            const snapshot = inputs.toolBudget.snapshot();
+            return `当前工具预算已用 ${String(snapshot.executed)} / ${String(snapshot.total)} 次。`;
+          })()
+        : "";
+    return {
+      role: "user",
+      content: [
+        "上一次 Phase 5 回复缺少以下文件的 fileCoverage 结论：",
+        ...missingFiles.map((file) => `- ${file}`),
+        `请只补充这些文件的覆盖结论，不要重复候选，直接输出 JSON。${budgetLine}`,
+        '{"fileCoverage":[{"file":"<文件>","status":"reviewed" | "skipped","reason":"<中文原因，skipped 必填>"}]}',
+        "每个缺失文件恰好一条。",
+      ].join("\n"),
       timestamp: Date.now(),
     };
   }
@@ -2845,6 +3111,139 @@ function parseExplorationCoverage(
     });
   }
   return items;
+}
+
+/** 本遍 diff 的逐文件清单（diff 顺序；删除/binary/无 hunk 不进分母，与覆盖账本一致）。 */
+interface FileCoverageChecklistItem {
+  readonly file: string;
+  readonly hunks: number;
+}
+
+function buildFileCoverageChecklist(
+  diff: string | undefined,
+  litePlan?: readonly ExplorationPlanItem[],
+): readonly FileCoverageChecklistItem[] {
+  const byFile = new Map<string, number>();
+  if (diff !== undefined && diff.trim() !== "") {
+    for (const change of parseUnifiedDiff(diff).files) {
+      if (
+        change.path === "" ||
+        change.kind === "deleted" ||
+        change.binary ||
+        change.hunks.length === 0
+      ) {
+        continue;
+      }
+      byFile.set(change.path, (byFile.get(change.path) ?? 0) + change.hunks.length);
+    }
+  }
+  if (byFile.size === 0 && litePlan !== undefined) {
+    for (const item of litePlan) {
+      if (item.file !== undefined && item.file !== "" && !byFile.has(item.file)) {
+        byFile.set(item.file, 0);
+      }
+    }
+  }
+  return [...byFile.entries()].map(([file, hunks]) => ({ file, hunks }));
+}
+
+function formatFileCoverageBrief(checklist: readonly FileCoverageChecklistItem[]): string {
+  const lines = checklist.map((item, index) => {
+    const suffix = item.hunks > 0 ? ` — ${String(item.hunks)} hunk(s)` : "";
+    return `${String(index + 1)}. ${item.file}${suffix}`;
+  });
+  return [
+    "## 本遍文件清单（必须逐个给出结论）",
+    ...lines,
+    'Phase 5 回复必须同时包含 fileCoverage：本遍每个文件恰好一条 {"file":"<文件>","status":"reviewed" | "skipped","reason":"<中文原因，skipped 必填>"}。',
+    "reviewed 只表示该文件已检视，不改变 hunk 覆盖账本；没有意见的文件也必须列出。",
+    "不要求按固定顺序调用工具，但每个文件都必须有结论。",
+  ].join("\n");
+}
+
+interface ParsedFileCoverageReply {
+  readonly present: boolean;
+  readonly items: readonly FileCoverageItem[];
+  readonly unknownFiles: readonly string[];
+  readonly duplicateFiles: readonly string[];
+  readonly invalidEntries: number;
+}
+
+/** 解析 Phase 5 的 fileCoverage（兼容 lite 旧字段 explorationCoverage / status=checked）。 */
+function parseFileCoverageReply(
+  replyText: string,
+  expected: ReadonlySet<string>,
+): ParsedFileCoverageReply {
+  const empty: ParsedFileCoverageReply = {
+    present: false,
+    items: [],
+    unknownFiles: [],
+    duplicateFiles: [],
+    invalidEntries: 0,
+  };
+  const parsed = extractJsonObject(replyText);
+  if (!isRecord(parsed)) {
+    return empty;
+  }
+  const raw = Array.isArray(parsed.fileCoverage)
+    ? parsed.fileCoverage
+    : Array.isArray(parsed.explorationCoverage)
+      ? parsed.explorationCoverage
+      : undefined;
+  if (raw === undefined) {
+    return "fileCoverage" in parsed || "explorationCoverage" in parsed
+      ? { ...empty, present: true, invalidEntries: 1 }
+      : empty;
+  }
+  const items: FileCoverageItem[] = [];
+  const unknownFiles: string[] = [];
+  const duplicateFiles: string[] = [];
+  const seen = new Set<string>();
+  let invalidEntries = 0;
+  for (const entry of raw) {
+    if (!isRecord(entry)) {
+      invalidEntries += 1;
+      continue;
+    }
+    const file = typeof entry.file === "string" ? entry.file.trim() : "";
+    const rawStatus = entry.status;
+    const status: FileCoverageItem["status"] | undefined =
+      rawStatus === "reviewed" || rawStatus === "checked"
+        ? "reviewed"
+        : rawStatus === "skipped"
+          ? "skipped"
+          : undefined;
+    if (file === "" || status === undefined) {
+      invalidEntries += 1;
+      continue;
+    }
+    const reason = typeof entry.reason === "string" ? entry.reason.trim() : undefined;
+    if (status === "skipped" && (reason === undefined || reason === "")) {
+      invalidEntries += 1;
+      continue;
+    }
+    if (!expected.has(file)) {
+      unknownFiles.push(file);
+      continue;
+    }
+    if (seen.has(file)) {
+      duplicateFiles.push(file);
+      continue;
+    }
+    seen.add(file);
+    items.push({
+      file,
+      status,
+      ...(reason !== undefined && reason !== "" ? { reason } : {}),
+    });
+  }
+  return {
+    present: true,
+    items,
+    unknownFiles,
+    duplicateFiles,
+    invalidEntries,
+  };
 }
 
 /** 工具调用是否命中某条计划；Phase 4 计划门与执行统计共用。 */

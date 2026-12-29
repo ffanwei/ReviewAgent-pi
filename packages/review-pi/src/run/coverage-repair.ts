@@ -74,6 +74,8 @@ export interface CoverageRepairInput {
   readonly scope?: DiffScope;
   /** 通用检视建议类抑制；缺省 = 不过滤 */
   readonly genericReview?: GenericReviewLimits;
+  /** 逐文件覆盖契约缺失/skipped 的文件：补漏预算优先给这些文件 */
+  readonly priorityFiles?: readonly string[];
 }
 
 export interface CoverageRepairResult {
@@ -196,10 +198,12 @@ export function planCoverageRepairUnits(input: {
   readonly diff: string;
   readonly ledger: CoverageLedger;
   readonly limits: CoverageRepairLimits;
+  readonly priorityFiles?: readonly string[];
 }): CoverageRepairPlan {
   const hunksByFile = extractDiffHunks(input.diff);
   const units: CoverageRepairUnit[] = [];
   const skipped: CoverageHunkRef[] = [];
+  const priorityFiles = new Set((input.priorityFiles ?? []).map(normalizePath));
 
   for (const file of input.ledger.files) {
     const gaps = file.hunks.filter(
@@ -261,6 +265,11 @@ export function planCoverageRepairUnits(input: {
   // 同优先级内先代码文件、再头文件、最后文档/资源（v2：避免预算被 .rst/.xml 吃掉）；
   // 再按 hunk 数从小到大（用更少请求覆盖更多文件），最后按路径保证确定性。
   const ordered = [...units].sort((left, right) => {
+    const leftPriority = priorityFiles.has(normalizePath(left.file));
+    const rightPriority = priorityFiles.has(normalizePath(right.file));
+    if (leftPriority !== rightPriority) {
+      return leftPriority ? -1 : 1;
+    }
     if (left.wholeFile !== right.wholeFile) {
       return left.wholeFile ? -1 : 1;
     }
@@ -429,6 +438,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     diff: input.diff,
     ledger: input.ledger,
     limits: input.limits,
+    ...(input.priorityFiles !== undefined ? { priorityFiles: input.priorityFiles } : {}),
   });
   let ledger = input.ledger;
   let usage: LlmUsage = ZERO_USAGE;

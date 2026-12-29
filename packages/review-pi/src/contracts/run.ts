@@ -458,11 +458,27 @@ export interface RetrievalBudgetAudit {
   readonly maxReadsPerFile: number;
   readonly maxConsecutiveEmptySearches: number;
   readonly maxReadCharsPerRun: number;
+  readonly softMaxReadsPerFile: number;
+  readonly softCheckpointSearchCalls: number;
+  readonly softCheckpointToolCalls: number;
+  readonly softCheckpointMaxPerPhase: number;
   readonly reads: number;
   readonly readSkips: number;
   readonly searchSkips: number;
   readonly emptySearches: number;
   readonly readChars: number;
+  /** 软收敛提示留痕：仅实际触发时在场 */
+  readonly checkpoints?: readonly RetrievalCheckpointRecord[];
+}
+
+/** 软收敛检查点记录（Evidence checkpoint / 文件重读提示） */
+export interface RetrievalCheckpointRecord {
+  readonly kind: "evidence-search" | "evidence-tools" | "reread";
+  readonly phase: string;
+  readonly count: number;
+  readonly path?: string;
+  readonly toolCalls?: number;
+  readonly searchCalls?: number;
 }
 
 /**
@@ -594,6 +610,33 @@ export interface ExplorationCoverageAudit {
   readonly retried: boolean;
 }
 
+/** full / lite 统一 Phase 5 逐文件覆盖回执（`limits.exploration.fileCoverage=enforce`）。 */
+export interface FileCoverageItem {
+  readonly file: string;
+  readonly status: "reviewed" | "skipped";
+  readonly reason?: string;
+}
+
+export interface FileCoverageAudit {
+  readonly source: "model";
+  /** 按本遍 diff 文件清单顺序排列的有效回执 */
+  readonly items: readonly FileCoverageItem[];
+  /** 首次 Phase 5 回复中缺失的文件（按清单顺序；触发追问时保留） */
+  readonly missingFiles: readonly string[];
+  /** 最终仍缺失的文件（按清单顺序） */
+  readonly stillMissing: readonly string[];
+  /** 模型声明跳过的文件 */
+  readonly skipped: readonly FileCoverageItem[];
+  /** 是否因缺失触发过一次补全请求 */
+  readonly retried: boolean;
+  /** 模型返回但不在本遍 diff 的文件 */
+  readonly unknownFiles: readonly string[];
+  /** 重复回执的文件（保留首次出现的有效回执） */
+  readonly duplicateFiles: readonly string[];
+  /** 无效条目数（状态非法 / skipped 缺原因 / 非对象） */
+  readonly invalidEntries: number;
+}
+
 /** 分片时间预算留痕（R-31）。 */
 export interface TimeBudgetAudit {
   /** 停止派发新片的时刻（ISO-8601） */
@@ -625,6 +668,8 @@ export interface RunAudit {
   readonly explorationPlan?: ExplorationPlanAudit;
   /** lite Phase 5 逐文件覆盖：只在 lite 出现 */
   readonly explorationCoverage?: ExplorationCoverageAudit;
+  /** full / lite 统一逐文件覆盖回执审计：仅 fileCoverage=enforce 时出现 */
+  readonly fileCoverage?: FileCoverageAudit;
   /** 分片时间预算：只有发生停派 / 中止时出现 */
   readonly timeBudget?: TimeBudgetAudit;
   readonly rejections: readonly CandidateRejection[];

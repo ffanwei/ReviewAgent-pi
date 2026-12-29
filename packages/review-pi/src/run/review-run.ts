@@ -11,6 +11,7 @@ import {
 } from "../contracts/progress.js";
 import type {
   CandidateNormalizationRecord,
+  FileCoverageAudit,
   ModelFallbackRecord,
   MrFilterPatternSet,
   MrFilterRecord,
@@ -1332,10 +1333,28 @@ async function aggregateShards(
   let evidenceGroundingMode: "warn" | "drop" | undefined;
   let genericReview: RunAudit["genericReview"];
   let verificationAudit: VerificationAudit | undefined;
+  let fileCoverage: FileCoverageAudit | undefined;
 
   for (const { pass } of executed) {
     usage = addUsage(usage, pass.usage);
     genericReview = mergeGenericReviewSuppressions(genericReview, pass.audit.genericReview);
+    if (pass.audit.fileCoverage !== undefined) {
+      const current = pass.audit.fileCoverage;
+      fileCoverage =
+        fileCoverage === undefined
+          ? current
+          : {
+              source: "model",
+              items: [...fileCoverage.items, ...current.items],
+              missingFiles: [...fileCoverage.missingFiles, ...current.missingFiles],
+              stillMissing: [...fileCoverage.stillMissing, ...current.stillMissing],
+              skipped: [...fileCoverage.skipped, ...current.skipped],
+              retried: fileCoverage.retried || current.retried,
+              unknownFiles: [...fileCoverage.unknownFiles, ...current.unknownFiles],
+              duplicateFiles: [...fileCoverage.duplicateFiles, ...current.duplicateFiles],
+              invalidEntries: fileCoverage.invalidEntries + current.invalidEntries,
+            };
+    }
     toolCalls += pass.toolCalls;
     rounds = Math.max(rounds, pass.rounds);
     truncated = truncated || pass.audit.truncated;
@@ -1527,6 +1546,7 @@ async function aggregateShards(
       : {}),
     shards: shardAudits,
     coverage,
+    ...(fileCoverage !== undefined ? { fileCoverage } : {}),
     ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
     ...(coverageRepair.enabled ? { coverageRepair } : {}),
     ...(shardTruncation.length > 0 ? { shardTruncation } : {}),

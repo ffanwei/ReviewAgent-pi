@@ -813,6 +813,15 @@ async function executeReviewPass(
     input.skillOnly === true ? "skill" : "main",
   );
   const repairLimits = input.runtime.limits.coverage.repair;
+  const priorityRepairFiles =
+    outcome.audit.fileCoverage !== undefined
+      ? [
+          ...new Set([
+            ...outcome.audit.fileCoverage.stillMissing,
+            ...outcome.audit.fileCoverage.skipped.map((item) => item.file),
+          ]),
+        ]
+      : [];
   const repair =
     input.skillOnly !== true && repairLimits.enabled
       ? await repairCoverageGaps({
@@ -820,6 +829,7 @@ async function executeReviewPass(
           ledger: mainCoverage,
           findings: outcomeFindings,
           limits: repairLimits,
+          ...(priorityRepairFiles.length > 0 ? { priorityFiles: priorityRepairFiles } : {}),
           thinking: input.runtime.limits.thinking,
           genericReview: input.runtime.limits.genericReview,
           ...(scope !== undefined ? { scope } : {}),

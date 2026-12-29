@@ -233,6 +233,7 @@ export interface LiteLimits {
 
 export type ExplorationPlanMode = "phase3" | "off";
 export type LitePlanMode = "deterministic" | "oneshot" | "off";
+export type FileCoverageMode = "off" | "enforce";
 
 /** 探索计划（方案 §7 / §8.6） */
 export interface ExplorationLimits {
@@ -242,6 +243,11 @@ export interface ExplorationLimits {
   readonly maxPlanItems: number;
   /** lite 模式计划来源：确定性 diff 计划 / 额外一次小请求 / 关闭 */
   readonly litePlanMode: LitePlanMode;
+  /**
+   * 逐文件覆盖契约：off = 保持旧行为；enforce = Phase 5 注入本遍文件清单并要求
+   * `fileCoverage` 回执，缺失时追问一次并留审计。当前默认 off，先实验验证。
+   */
+  readonly fileCoverage: FileCoverageMode;
 }
 
 export type ToolBudgetMode = "off" | "shadow" | "enforce";
@@ -317,14 +323,22 @@ export interface ArchiveLimits {
  *
  * - `maxReadsPerFile`：同一路径一次检视内最多 `get_file` 次数；
  * - `maxConsecutiveEmptySearches`：连续空 `search_code` 达到上限后停止继续搜索；
- * - `maxReadCharsPerRun`：一次检视内 `get_file` 结果字符总量上限。
+ * - `maxReadCharsPerRun`：一次检视内 `get_file` 结果字符总量上限；
+ * - `softMaxReadsPerFile`：同一路径读取达到次数时注入软收敛提示（不拦截读取，0 = 关闭）；
+ * - `softCheckpointSearchCalls`：每阶段 `search_code` 次数达到后注入软检查点（0 = 关闭）；
+ * - `softCheckpointToolCalls`：每阶段工具调用总数达到后注入软检查点（0 = 关闭）；
+ * - `softCheckpointMaxPerPhase`：每阶段最多注入几次 checkpoint（缺省 1）。
  *
- * 只影响工具执行，不改变 findings 语义；跳过与命中都进审计。
+ * 只影响工具执行与提示注入，不改变 findings 语义；跳过与命中都进审计。
  */
 export interface RetrievalLimits {
   readonly maxReadsPerFile: number;
   readonly maxConsecutiveEmptySearches: number;
   readonly maxReadCharsPerRun: number;
+  readonly softMaxReadsPerFile: number;
+  readonly softCheckpointSearchCalls: number;
+  readonly softCheckpointToolCalls: number;
+  readonly softCheckpointMaxPerPhase: number;
   /**
    * 只看 diff（消融开关，缺省 false）：true 时主检视不暴露任何 review.* 工具，
    * 模型只能依据 prompt 里的 diff 判断。不是「工具被预算拒绝」——工具 schema
@@ -780,7 +794,7 @@ export const DEFAULT_LIMITS: Limits = {
     shardEstimateMs: 1_500_000,
   },
   lite: { mode: "auto", minFiles: 20, minChangedLines: 0, maxRounds: 1 },
-  exploration: { planMode: "phase3", maxPlanItems: 6, litePlanMode: "deterministic" },
+  exploration: { planMode: "phase3", maxPlanItems: 6, litePlanMode: "deterministic", fileCoverage: "off" },
   toolBudget: {
     perFileFloor: 2,
     perFileCap: 6,
@@ -805,7 +819,16 @@ export const DEFAULT_LIMITS: Limits = {
     maxTotalUncompressed: 400 * MIB,
     maxCompressionRatio: 100,
   },
-  retrieval: { maxReadsPerFile: 0, maxConsecutiveEmptySearches: 0, maxReadCharsPerRun: 0, diffOnly: false },
+  retrieval: {
+    maxReadsPerFile: 0,
+    maxConsecutiveEmptySearches: 0,
+    maxReadCharsPerRun: 0,
+    softMaxReadsPerFile: 0,
+    softCheckpointSearchCalls: 0,
+    softCheckpointToolCalls: 0,
+    softCheckpointMaxPerPhase: 1,
+    diffOnly: false,
+  },
   micro: {
     skillBashOutputChars: 256_000,
     queryEchoChars: 120,
@@ -999,7 +1022,7 @@ const EVIDENCE_KEYS = ["mode", "minMatchChars"] as const;
 const SPLIT_KEYS = ["enabled", "maxShardChars", "maxFilesPerShard", "maxFilesPerShardLite", "maxShards", "maxShardsWarn", "contextSummaryChars", "concurrency", "shardEstimateMs"] as const;
 const MR_SKIP_KEYS = ["maxFiles", "maxChangedLines"] as const;
 const LITE_KEYS = ["mode", "minFiles", "minChangedLines", "maxRounds"] as const;
-const EXPLORATION_KEYS = ["planMode", "maxPlanItems", "litePlanMode"] as const;
+const EXPLORATION_KEYS = ["planMode", "maxPlanItems", "litePlanMode", "fileCoverage"] as const;
 const TOOL_BUDGET_KEYS = [
   "perFileFloor",
   "perFileCap",
@@ -1020,7 +1043,16 @@ const TOOL_BUDGET_KEYS = [
 const TOOL_BUDGET_PROFILE_KEYS = ["base", "perFile", "minCalls", "maxCalls"] as const;
 const TOOL_BUDGET_SINGLE_PASS_KEYS = ["maxCalls"] as const;
 const ARCHIVE_KEYS = ["maxArchiveBytes", "maxEntries", "maxTotalUncompressed", "maxCompressionRatio"] as const;
-const RETRIEVAL_KEYS = ["maxReadsPerFile", "maxConsecutiveEmptySearches", "maxReadCharsPerRun", "diffOnly"] as const;
+const RETRIEVAL_KEYS = [
+  "maxReadsPerFile",
+  "maxConsecutiveEmptySearches",
+  "maxReadCharsPerRun",
+  "softMaxReadsPerFile",
+  "softCheckpointSearchCalls",
+  "softCheckpointToolCalls",
+  "softCheckpointMaxPerPhase",
+  "diffOnly",
+] as const;
 const MICRO_KEYS = [
   "skillBashOutputChars",
   "queryEchoChars",
@@ -1526,6 +1558,12 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       `${CONFIG_FILE_NAME}: limits.exploration.litePlanMode must be "deterministic", "oneshot" or "off"`,
     );
   }
+  const fileCoverage = explorationObj.fileCoverage;
+  if (fileCoverage !== undefined && fileCoverage !== "off" && fileCoverage !== "enforce") {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.exploration.fileCoverage must be "off" or "enforce"`,
+    );
+  }
   const exploration: ExplorationLimits = {
     planMode: (planMode as ExplorationPlanMode | undefined) ?? DEFAULT_LIMITS.exploration.planMode,
     maxPlanItems: intOr(
@@ -1537,6 +1575,8 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     ),
     litePlanMode:
       (litePlanMode as LitePlanMode | undefined) ?? DEFAULT_LIMITS.exploration.litePlanMode,
+    fileCoverage:
+      (fileCoverage as FileCoverageMode | undefined) ?? DEFAULT_LIMITS.exploration.fileCoverage,
   };
 
   const toolBudgetObj = optionalObject(limits.toolBudget, "limits.toolBudget", warnings);
@@ -1572,6 +1612,10 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     maxReadsPerFile: intOr(retrievalObj.maxReadsPerFile, "limits.retrieval.maxReadsPerFile", 0, 100, DEFAULT_LIMITS.retrieval.maxReadsPerFile),
     maxConsecutiveEmptySearches: intOr(retrievalObj.maxConsecutiveEmptySearches, "limits.retrieval.maxConsecutiveEmptySearches", 0, 100, DEFAULT_LIMITS.retrieval.maxConsecutiveEmptySearches),
     maxReadCharsPerRun: intOr(retrievalObj.maxReadCharsPerRun, "limits.retrieval.maxReadCharsPerRun", 0, 100_000_000, DEFAULT_LIMITS.retrieval.maxReadCharsPerRun),
+    softMaxReadsPerFile: intOr(retrievalObj.softMaxReadsPerFile, "limits.retrieval.softMaxReadsPerFile", 0, 100, DEFAULT_LIMITS.retrieval.softMaxReadsPerFile),
+    softCheckpointSearchCalls: intOr(retrievalObj.softCheckpointSearchCalls, "limits.retrieval.softCheckpointSearchCalls", 0, 1000, DEFAULT_LIMITS.retrieval.softCheckpointSearchCalls),
+    softCheckpointToolCalls: intOr(retrievalObj.softCheckpointToolCalls, "limits.retrieval.softCheckpointToolCalls", 0, 1000, DEFAULT_LIMITS.retrieval.softCheckpointToolCalls),
+    softCheckpointMaxPerPhase: intOr(retrievalObj.softCheckpointMaxPerPhase, "limits.retrieval.softCheckpointMaxPerPhase", 1, 10, DEFAULT_LIMITS.retrieval.softCheckpointMaxPerPhase),
     diffOnly: boolOr(retrievalObj.diffOnly, "limits.retrieval.diffOnly", DEFAULT_LIMITS.retrieval.diffOnly),
   };
 

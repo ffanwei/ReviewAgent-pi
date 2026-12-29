@@ -226,18 +226,26 @@ describe("loadConfig：失败策略", () => {
       maxReadsPerFile: 0,
       maxConsecutiveEmptySearches: 0,
       maxReadCharsPerRun: 0,
+      softMaxReadsPerFile: 0,
+      softCheckpointSearchCalls: 0,
+      softCheckpointToolCalls: 0,
+      softCheckpointMaxPerPhase: 1,
       diffOnly: false,
     });
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000,"diffOnly":true}}`,
+          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000,"softMaxReadsPerFile":4,"softCheckpointSearchCalls":8,"softCheckpointToolCalls":24,"softCheckpointMaxPerPhase":2,"diffOnly":true}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.retrieval.maxReadsPerFile).toBe(3);
     expect(tuned.limits.retrieval.maxConsecutiveEmptySearches).toBe(4);
     expect(tuned.limits.retrieval.maxReadCharsPerRun).toBe(400000);
+    expect(tuned.limits.retrieval.softMaxReadsPerFile).toBe(4);
+    expect(tuned.limits.retrieval.softCheckpointSearchCalls).toBe(8);
+    expect(tuned.limits.retrieval.softCheckpointToolCalls).toBe(24);
+    expect(tuned.limits.retrieval.softCheckpointMaxPerPhase).toBe(2);
     expect(tuned.limits.retrieval.diffOnly).toBe(true);
     expect(() =>
       loadConfig({
@@ -1076,6 +1084,7 @@ describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
       planMode: "phase3",
       maxPlanItems: 6,
       litePlanMode: "deterministic",
+      fileCoverage: "off",
     });
     expect(config.limits.toolBudget).toEqual(DEFAULT_LIMITS.toolBudget);
     expect(config.limits.timeouts.mrHardMs).toBe(7_200_000);
@@ -1089,7 +1098,7 @@ describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
           `,"limits":{` +
             `"mrSkip":{"maxFiles":null,"maxChangedLines":1000},` +
             `"lite":{"mode":"on","minFiles":5,"minChangedLines":100,"maxRounds":1},` +
-            `"exploration":{"planMode":"off","maxPlanItems":3,"litePlanMode":"oneshot"},` +
+            `"exploration":{"planMode":"off","maxPlanItems":3,"litePlanMode":"oneshot","fileCoverage":"enforce"},` +
             `"toolBudget":{"perFileFloor":1,"perFileCap":4,"perFileCapFull":8,"phase6ReserveRatio":0.1,"externalFileCap":1,"maxHopDepth":2,"mode":"shadow","modeFull":"enforce","modeRepo":"off","attemptMultiplier":3,"lite":{"base":1,"perFile":2,"minCalls":3,"maxCalls":9},"repo":{"base":2,"perFile":3,"minCalls":4,"maxCalls":10},"fullShard":{"base":3,"perFile":4,"minCalls":5,"maxCalls":11},"singlePass":{"maxCalls":88},"disabledTools":["review.get_diff"]}}`,
         ),
       ),
@@ -1105,6 +1114,7 @@ describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
       planMode: "off",
       maxPlanItems: 3,
       litePlanMode: "oneshot",
+      fileCoverage: "enforce",
     });
     expect(config.limits.toolBudget).toMatchObject({
       perFileFloor: 1,
@@ -1143,6 +1153,11 @@ describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
         configPath: writeConfig(minimalConfig(`,"limits":{"exploration":{"litePlanMode":"auto"}}`)),
       }),
     ).toThrow(/limits\.exploration\.litePlanMode/);
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(minimalConfig(`,"limits":{"exploration":{"fileCoverage":"shadow"}}`)),
+      }),
+    ).toThrow(/limits\.exploration\.fileCoverage/);
     expect(() =>
       loadConfig({
         configPath: writeConfig(minimalConfig(`,"limits":{"toolBudget":{"maxHopDepth":3}}`)),

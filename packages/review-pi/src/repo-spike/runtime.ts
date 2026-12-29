@@ -104,6 +104,7 @@ export function buildSpikeRuntime(
         },
       },
       retrieval: {
+        ...limits.retrieval,
         maxReadsPerFile: 1,
         maxConsecutiveEmptySearches: 2,
         maxReadCharsPerRun: retrievalMaxReadChars ?? 120_000,
