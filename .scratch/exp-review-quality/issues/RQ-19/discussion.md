@@ -11,3 +11,10 @@
 
 - AACR r3（修复1 后，benchmark 显式 `contextWindow:null`）出现离群任务 `valkey-io__valkey@8b2137d`：max 上下文 229,305、93 请求 / 154 工具调用（r2 同任务 124,275 / 60 请求 / 74 调用）；r3 ≥200k 请求 9 条、≥120k 48 条（r2 0 / 4）。p50/p90 仍改善（13,587/40,127 vs 14,000/43,118）。
 - 含义：工具输出边界修复未解决轮次失控；生产 200k 默认下该任务会触发本地 fail fast/clamp，RQ-19 的软收敛/离群保护优先级上升。
+
+## 2026-12-29 · 软检查点实现与 target10/139 验证
+
+- 实现（`fd43eca`）：新增 `limits.retrieval.softMaxReadsPerFile`（0–100，默认 0）、`softCheckpointSearchCalls`（0–1000，默认 0）、`softCheckpointToolCalls`（0–1000，默认 0）、`softCheckpointMaxPerPhase`（1–10，默认 1）；达到阈值时通过 `agent.steer()` 注入证据检查点提示；`get_file` 重读按精确路径只提示一次并跨阶段保留，搜索/工具调用计数按阶段重置，二者同时达到时搜索提示优先。默认全部关闭（0/0/0/1，阈值 0 不触发），保持既有回放与产品 wire 不变。
+- 实验配置 `softMaxReadsPerFile=4` / `softCheckpointSearchCalls=8` / `softCheckpointToolCalls=24` / `softCheckpointMaxPerPhase=1`：target10 R5 24.5/28.7/26.4（98 条/24 命中/27 GT，20.19M token，工具 959，not-reached 95/420）；叠加 `fileCoverage=enforce` 后 R6 25.0/25.5/25.2（84/21/24，16.51M，848，100/420）、同配置 R6-r2 30.2/30.9/30.5（86/26/29，15.79M，845，98/420）、方向 2 promptfix 25.5/33.0/28.8（106/27/31，18.32M，962，101/420）。同配置两轮 B 差 5.3pp，需注意单轮波动。
+- 完整 139 拼接（promptfix 配置，含软检查点 4/8/24/1 + `fileCoverage=enforce`）：未过滤 31.3/36.0/33.5（855 条/268 命中/290 GT），token 87.96M，工具调用 5257；相对 R4 工具窗口轮 32.1/38.6/35.1（106.86M，6373 工具）token −17.7%、工具 −17.5%、B −1.6；质量没有稳定增益。
+- 结论：软检查点对成本/工具轮次收敛方向有效，但尚未做上下文尾部分布复算、多轮复测与压缩兜底；产品默认仍关闭，状态改 DOING。详细数字、覆盖统计与生产默认离线过滤见 RQ-10 2026-12-29 段及归档 `bench/reviewAgent-bench/results/2026-12-29-aacr-v21-file-coverage-promptfix/`。

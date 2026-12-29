@@ -12,3 +12,4 @@
   - 评估 `retrieval` 软护栏是否应给非 0 缺省或只对离群任务启用；
   - 三区压缩是否作为 200k 上下文的高水位离群保护（注意 append-only 前缀缓存破坏、回放 trace 需重录）。
 - 验收方向：不降 P/R/B 或可解释的小幅波动；工具调用数/上下文尾部分布/token 改善；离群任务不触发本地 fail fast；先实验开关默认关闭，验证后再决定转正。
+- 2026-12-29 进展：软检查点在 `fd43eca` 已实现（`limits.retrieval.softMaxReadsPerFile` / `softCheckpointSearchCalls` / `softCheckpointToolCalls` / `softCheckpointMaxPerPhase`，默认 0/0/0/1，`agent.steer()` 软提示，按阶段计数、路径重读一次、搜索与工具同时达到时搜索优先），状态改 DOING；实验配置 4/8/24/1 随 RQ-10 target10/139 验证，139 拼接 token 87.96M、工具 5257，相对 R4 工具窗口 token −17.7%、工具 −17.5%，但 B −1.6、质量无稳定增益；归档 `bench/reviewAgent-bench/results/2026-12-29-aacr-v21-file-coverage-promptfix/`。剩余：压缩兜底、上下文尾部分布复算、多轮复测后再决定是否转产品默认。

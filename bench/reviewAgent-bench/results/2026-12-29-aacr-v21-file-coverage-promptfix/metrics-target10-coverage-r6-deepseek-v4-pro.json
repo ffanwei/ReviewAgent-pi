@@ -1,0 +1,1684 @@
+{
+  "ex_info": {
+    "start_time": "2026-12-29T16:48:51.936137",
+    "results_dir": "D:\\Project\\ReviewAgent-pi\\.claude\\worktrees\\exp-review-quality\\bench\\reviewAgent-bench\\work\\aacr\\eval-target10-coverage",
+    "reviewer": "claude",
+    "line_k": 1,
+    "limit": null,
+    "score_mode": "file_semantic",
+    "judge_model": "deepseek-v4-pro",
+    "judge_mock": false,
+    "missing_instance_ids": []
+  },
+  "summary": {
+    "total_instances": 10,
+    "candidate_instances": 10,
+    "evaluated_instances": 10,
+    "missing_instances": 0,
+    "expected_notes": 94,
+    "generated_notes": 84,
+    "total_duration_seconds": 3571.1,
+    "avg_duration_seconds": 357.11,
+    "total_input_tokens": 15540345,
+    "total_output_tokens": 969682,
+    "total_tokens": 16510027,
+    "avg_input_tokens": 1554034,
+    "avg_output_tokens": 96968,
+    "matched_generated_notes": 21,
+    "matched_file_semantic_notes": 24,
+    "file_semantic_match_rate": 0.25,
+    "file_semantic_recall_rate": 0.255,
+    "balanced_score": 0.252
+  },
+  "eval_res": [
+    {
+      "instance_id": "ollama__ollama@b6002f6",
+      "repo": "ollama/ollama",
+      "comments": [
+        {
+          "note": "The call to `batch.Positions.Ints()` to convert the tensor back to a slice is necessary here for iteration. However, this creates a performance concern: we're converting from slice to tensor when building the batch, then back to slice for cache operations. Consider whether the cache layer could work directly with tensors to avoid this round-trip conversion, though that may be out of scope for this PR.",
+          "path": "kvcache/causal.go",
+          "side": "right",
+          "from_line": 202,
+          "to_line": 202,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential panic/semantic change: switching to `batch.Positions.Ints()[...]` assumes `Ints()` returns a non-nil slice with at least the required length and that it stays consistent with `batch.Multimodal[*].Index`. If `Ints()` can return nil/empty (or a newly allocated slice with different length), this will panic at runtime. Consider guarding (e.g., check `idx < len(batch.Positions.Ints())`) or caching the slice once and validating its length before indexing to preserve previous behavior.",
+          "path": "kvcache/encoder.go",
+          "side": "right",
+          "from_line": 94,
+          "to_line": 94,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential issue: `batch.Positions.Ints()` is called inside the unwind loop. If `Ints()` materializes/copies tensor data, this can be unnecessarily expensive (and potentially unsafe if it depends on ctx/lifetime). Also you iterate `range curPositions` but index `batch.Sequences[k]`; this assumes `len(batch.Sequences)==len(curPositions)`—consider validating once or using a shared length variable.\n\nSuggestion: hoist `curPositions := batch.Positions.Ints()` outside the `for j := ...` loop and iterate up to `min(len(batch.Sequences), len(curPositions))` (or assert equality).\n\n```suggestion\n\t\t\tcurPositions := batch.Positions.Ints()\n\t\t\tfor j := i - 1; j >= 0; j-- {\n\t\t\t\t// assuming sequences and positions align\n\t\t\t\tfor k := 0; k < len(curPositions) && k < len(batch.Sequences); k++ {\n\t\t\t\t\t_ = c.caches[j].Remove(batch.Sequences[k], curPositions[k], math.MaxInt32)\n\t\t\t\t}\n\t\t\t}\n```",
+          "path": "kvcache/wrapper.go",
+          "side": "right",
+          "from_line": 49,
+          "to_line": 54,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The use of `C.GoBytes` with `C.int` cast for the length creates a risk of data truncation. `C.int` is typically 32-bit, so if the tensor size exceeds ~2GB, the data will be truncated. It is recommended to manually allocate the slice and copy the data to support larger tensors, ensuring consistency with the `t.sync != nil` branch.",
+          "path": "ml/backend/ggml/ggml.go",
+          "side": "right",
+          "from_line": 1007,
+          "to_line": 1010,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The `Bytes()` method now handles CPU tensors by using `C.GoBytes()` which creates a copy of the data. However, there's a potential issue: if the tensor is neither on a backend (sync == nil) nor in CPU memory (bts == nil), the function will return a nil slice without any error or warning. Consider adding an error return or at least logging this edge case to prevent silent failures.",
+          "path": "ml/backend/ggml/ggml.go",
+          "side": "right",
+          "from_line": 1007,
+          "to_line": 1007,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Good addition of the `Ints()` method to complement `Floats()` and `Bytes()`. However, the same concern applies here: when both `sync` is nil and `C.ggml_get_data(t.t)` returns nil, the function silently returns a nil slice. This could lead to nil pointer dereferences in calling code. Consider adding error handling or defensive checks.",
+          "path": "ml/backend/ggml/ggml.go",
+          "side": "right",
+          "from_line": 1029,
+          "to_line": 1029,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The change from `len(batch.Positions)` to `batch.Positions.Dim(0)` is correct for the new tensor-based API. However, there's a potential nil pointer dereference risk if `batch.Positions` is nil. Consider adding a nil check before calling `Dim(0)`, or ensure that batch validation happens earlier in the call chain to guarantee `Positions` is always initialized.",
+          "path": "model/model.go",
+          "side": "right",
+          "from_line": 285,
+          "to_line": 285,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Behavior change: lastLayerOutputs now comes from `batch.Outputs` instead of an explicit `outputs` argument. If `batch.Outputs` can be nil/zero (or not sized for the current forward), the last layer may silently skip writing requested outputs or panic later. Consider validating `batch.Outputs` when `i==len(m.Layers)-1` (or keep the explicit parameter) to preserve previous contract.",
+          "path": "model/models/llama4/model_text.go",
+          "side": "right",
+          "from_line": 238,
+          "to_line": 241,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Good refactoring - moving tensor creation closer to where it's used. The code now creates `batchPositions` and `batchOutputs` as slices first, then converts them to tensors just before the Forward call. This is cleaner and more efficient. However, ensure that the `ctx.Input()` calls for creating tensors don't fail silently if the context is invalid.",
+          "path": "runner/ollamarunner/runner.go",
+          "side": "right",
+          "from_line": 581,
+          "to_line": 581,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential runtime panic: vocabSize := len(outputs) / activeBatch.batch.Outputs.Dim(0) will divide by zero if Outputs is empty (Dim(0)==0). Even if normally non-empty, add a defensive guard (and ideally validate Outputs is 1-D) to avoid panics and hard-to-debug slice bound errors when sampling.\n\n```suggestion\n\t\toutN := activeBatch.batch.Outputs.Dim(0)\n\t\tif outN <= 0 {\n\t\t\ts.hardErrCh <- fmt.Errorf(\"invalid Outputs dimension: %d\", outN)\n\t\t\treturn\n\t\t}\n\t\tvocabSize := len(outputs) / outN\n\t\tlogutil.Trace(\"computeBatch: vocab details\", \"batchID\", activeBatch.id, \"seqIdx\", i, \"len(logits)\", len(outputs), \"len(activeBatch.batch.Outputs)\", outN, \"vocabSize\", vocabSize, \"iBatches\", iBatches)\n```",
+          "path": "runner/ollamarunner/runner.go",
+          "side": "right",
+          "from_line": 711,
+          "to_line": 712,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding `Ints() []int32` to the `Tensor` interface is an API-breaking change: all concrete tensor implementations and any test fakes/mocks must implement it or compilation will fail. Please ensure every backend/wrapper that implements `Tensor` is updated, and define expected behavior when the underlying tensor dtype is not int32 (e.g., return nil, convert, or panic) to keep implementations consistent.",
+          "path": "ml/backend.go",
+          "side": "right",
+          "from_line": 402,
+          "to_line": 404,
+          "file_semantic_match": true
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "CPU 分支按元素数用 unsafe.Slice 切片，未校验 dtype 元素宽度，非 4 字节类型会越界读\nFloats()/Ints() 新增的 CPU 分支用 unsafe.Slice((*float32)(bts), C.ggml_nelements(t.t))（以及 1037 行同样写法的 int32 版本）直接依据元素个数构造切片，却没有校验张量实际的元素宽度。对 F16/Q8_0/Q4_0 这类每元素小于 4 字节的张量，缓冲区只有 nbytes = 每元素字节数 × nelements，但切成 nelements 个 float32 后会读 4×nelements 字节，越界读到相邻的 ggml 缓冲区甚至映射边界，导致数据错误或崩溃；对 F32 张量调用 Ints() 则把浮点位模式当 int32 返回，无提示地给出无意义的值。另外这两个方法返回的是 ggml 缓冲区的别名而不是复制（Bytes() 用的是 C.GoBytes 复制），调用方一旦保留切片，上下文关闭、缓冲区被释放后内容即失效。",
+          "path": "ml/backend/ggml/ggml.go",
+          "from_line": 1023,
+          "to_line": 1023,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses C.int truncation for large tensors, generated discusses unsafe.Slice width mismatch and aliasing.\n2. No match — ref discusses silent nil return for missing data, generated discusses unsafe.Slice width mismatch and aliasing.\n3. No match — ref discusses silent nil return for Ints(), generated discusses unsafe.Slice width mismatch and aliasing.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "Bytes() 对未计算的 CPU 张量也返回数据，使 dump 跳过 Compute 打印未初始化内存\nBytes() 此前只在 t.sync != nil（张量已经过 Compute）时返回数据，其他情况返回 nil；ml/backend.go:566-574 的 dump 正是依靠 `if t.Bytes() == nil { ctx.Forward(t).Compute(t) }` 来判断是否需要先把图算出来。新增的 CPU 分支让任何 CPU 上的图中间张量在 Compute 之前就返回非 nil 数据（newTensor 在构图时就已经分配了缓冲区，内容未写入），因此 dump 不再触发 Compute，会把未初始化或上一轮残留的数据当作张量内容打印出来。",
+          "path": "ml/backend/ggml/ggml.go",
+          "from_line": 1009,
+          "to_line": 1009,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses data truncation risk with C.int cast, generated discusses Bytes() returning uninitialized data before Compute\n2. No match — ref discusses silent nil return for edge case, generated discusses dump skipping Compute due to non-nil return\n3. No match — ref discusses nil slice return in Ints() method, generated discusses Bytes() returning uninitialized CPU tensor data\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "去掉 len(batch.Outputs) > 0 判断后，空 Outputs 也会触发 Rows 剪枝，模型输出会变成空张量\ngptoss 的 Forward 现在无条件把 batch.Outputs 当作 outputs 传给最后一层，而 `batch.Outputs` 为空时它是一个非 nil 的零长度张量（`newTensor` 对 shape[0]==0 返回非 nil 张量），因此 `TransformerBlock.Forward` 里 `if outputs != nil` 判断成立，会对零长度索引执行 `Rows`，把 hiddenStates 剪成 0 列。改动前这里有 `len(batch.Outputs) > 0` 保护，空 Outputs 时 outputs 保持 nil、不做剪枝、返回所有 token 的 logits；改动后同一个输入会得到空的输出张量。runner 在长 prompt 分块的非末尾批次里不会向 batchOutputs 追加任何元素（只有序列最后一个 token 才追加），这条路径是可达的。",
+          "path": "model/models/gptoss/model.go",
+          "from_line": 44,
+          "to_line": 44,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "进入 Forward 时未检查 Positions 是否为 nil，零值 Batch 由返回错误变成空指针 panic\nbatch.Positions 这次从 []int32 改成了 ml.Tensor，ml.Tensor 的零值是 nil 接口。改动前这里用 len(batch.Positions)（nil slice 长度为 0），会走下面的 fmt.Errorf 返回可读错误；改动后直接调用 batch.Positions.Dim(0)，Positions 未设置时会空指针解引用 panic，绕过错误返回。ggml 的 Tensor.Dim 直接读 t.t.ne[0]，对 nil 接口调用会在类型断言处就崩溃。",
+          "path": "model/model.go",
+          "from_line": 285,
+          "to_line": 285,
+          "matched_gt_indices": [
+            6
+          ],
+          "judge_reason": "1. Match — both flag the nil pointer dereference risk when `batch.Positions` is nil and suggest adding a nil check.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "reserve 路径把 Positions 改成张量后，未分配内存时位置数据不会被写入，kvcache 会读到空位置列表\nreserveWorstCaseGraph 把 batch.Positions 从 Go 切片改成用 ctx.Input().FromIntSlice(...) 创建的张量。FromIntSlice 只在 Backend 的 allocMemory 为真时才会把 batchPositions 的值拷进张量（ml/backend/ggml/ggml.go:931），而 runner 在 fit / 内存估算路径下用 AllocMemory: req.Operation != llm.LoadOperationFit 创建后端（runner.go:1204），此时为 false。本次变更同时把 kvcache 读取位置的方式改成 batch.Positions.Ints()（kvcache/causal.go:203），而 Ints() 在 sync==nil 且 ggml_get_data(t) 为 nil 时直接返回 nil（ml/backend/ggml/ggml.go:1035-1038），于是 StartForward 拿到长度为 0 的位置列表。",
+          "path": "runner/ollamarunner/runner.go",
+          "from_line": 1069,
+          "to_line": 1069,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses tensor creation refactoring and context validity, generated discusses uninitialized memory in reserve path causing empty position list.\n2. No match — ref discusses division by zero panic in sampling, generated discusses kvcache reading empty position list due to unallocated tensor memory.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "gemma2 最后一层剪枝改为依赖可空的 batch.Outputs，缺省时会对全部 token 计算 logits\nLayer.Forward 用 outputs != nil（第 163 行）决定最后一层是否把 hiddenState 剪枝到 PI 需要的 token。改动前 outputs 由 ctx.Input().FromIntSlice(batch.Outputs, len(batch.Outputs)) 现场构造，永远是有效张量，剪枝必然执行；改动后 lastLayerOutputs 直接取调用方传入的 batch.Outputs，若调用方没设置（零值 nil），剪枝被静默跳过，最后一层会对整个 batch 的每个 token 计算并返回 logits，输出行数和显存开销都随 batch 长度放大。",
+          "path": "model/models/gemma2/model.go",
+          "from_line": 193,
+          "to_line": 193,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "gemma3n 直接把可空 nil 的 batch.Outputs 传给 Rows，缺省时构建计算图会崩\n改动前这里每次都用 ctx.Input().FromIntSlice(batch.Outputs, len(batch.Outputs)) 现场构造张量，即使 Outputs 为空也能得到一个合法的空张量；改动后直接把调用方提供的 batch.Outputs 传给 hiddenStates.Rows(ctx, batch.Outputs)。这个字段的零值是 nil，一旦调用方没设置 Outputs，nil 会被当作张量送进 Rows/ggml_get_rows，在接口断言或 ggml 调用处 panic，而不是像以前那样至少得到空结果或可返回的 error。",
+          "path": "model/models/gemma3n/model_text.go",
+          "from_line": 85,
+          "to_line": 85,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "gemma3 最后一层剪枝依赖可空的 batch.Outputs，nil 时静默退化为全量输出\nTextLayer.Forward 通过 outputs != nil（第 148 行）决定是否把最后一层输出剪枝到需要的位置。改动前 outputs 由 ctx.Input().FromIntSlice(batch.Outputs, len(batch.Outputs)) 现场构造，永远非 nil；改动后 lastLayerOutputs = batch.Outputs，而这是个零值为 nil 的 ml.Tensor。调用方未设置 Outputs 时剪枝被静默跳过，所有 token 都会产出输出，与改动前行为不一致，且行数与调用方按 Outputs 取的索引不再对齐。",
+          "path": "model/models/gemma3/model_text.go",
+          "from_line": 194,
+          "to_line": 194,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "把 Ints() 调用放进回滚的内层循环，每个 cache 都重复取一遍整个 positions 切片\ncurPositions := batch.Positions.Ints() 写在了 `for j` 循环体内，每次回滚一个 cache 都会重新调用一次 Ints() 并重新遍历一次。Ints() 在需要同步的张量上会每次分配新切片并执行一次完整的设备到主机拷贝（ggml.go:1030-1034），叠加外层的 cache 数量后被放大了 N 倍；而这份数据在整段回滚里是完全不变的，只需在循环外取一次。",
+          "path": "kvcache/wrapper.go",
+          "from_line": 50,
+          "to_line": 50,
+          "matched_gt_indices": [
+            2
+          ],
+          "judge_reason": "1. Match — both identify the repeated `Ints()` call inside the loop as unnecessarily expensive and suggest hoisting it outside the loop.  \n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "attention scales 用 Dim(0) 定长却用 Ints() 迭代，读回不到数据时会静默算出全 0 的 scale\n这里把位置张量从后端读回主机内存来算 temperature tuning 的 scales：`scales` 长度取 `batch.Positions.Dim(0)`，循环却遍历 `batch.Positions.Ints()`。`Tensor.Ints()` 返回的是张量底层数据视图，只有张量落在主机内存且数据已写入时才有内容（`ggml_get_data` 为 nil 时直接返回 nil 切片），而 `FromIntSlice` 只在 `allocMemory` 为真时才写数据。改动前循环直接遍历 Go 切片 `batch.Positions`，不存在“读不到就空转”的可能；现在若 `Ints()` 返回 nil 或长度短于 `Dim(0)`，循环不会执行（或只填一部分），`scales` 剩下全 0，attentionScales 变成 0 而不报错。",
+          "path": "model/models/llama4/model_text.go",
+          "from_line": 222,
+          "to_line": 222,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses `batch.Outputs` validation for last layer outputs, generated discusses `batch.Positions` tensor readback for attention scales.",
+          "hit_new_gt": false
+        },
+        {
+          "note": "mllama 仍按位置传裸张量调用 TextModel.Forward，与其他模型的统一新约定不一致\n本次变更把 mistral3、qwen25vl 等模型的 TextModel.Forward 统一成 (ctx, batch, cache)，但 mllama 这里只是删掉了本地 FromIntSlice 转换，仍按位置传入 batch.Inputs、batch.Positions、batch.Outputs。这三个参数都是 ml.Tensor 类型，顺序写反也能通过编译，运行时才会出错；后续 input.Batch 字段再调整时，这里要单独同步修改，容易漏改。",
+          "path": "model/models/mllama/model.go",
+          "from_line": 110,
+          "to_line": 110,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "Tensor 接口新增 Ints() 未说明可能返回 nil、也不说明是否复制\n在导出的 Tensor 接口上新增 Ints() []int32，但没有任何注释说明它的返回约定：ggml 实现在张量数据不可从主机访问时返回 nil，在 CPU 内存上返回的是 ggml 缓冲区的别名而不是副本。缺少这项说明，调用方（causal.go:203、encoder.go:94、wrapper.go:50）都按“一定有值、可以长期持有”来用，遇到 nil 或上下文释放后就出错。",
+          "path": "ml/backend.go",
+          "from_line": 404,
+          "to_line": 404,
+          "matched_gt_indices": [
+            10
+          ],
+          "judge_reason": "1. Match — both discuss the need to define expected behavior for the new `Ints()` method, including the nil return case and consistency across implementations.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "Positions/Outputs 改为 ml.Tensor 后注释没写清张量的归属与生命周期约束\nPositions 和 Outputs 现在是 ml.Tensor，字段注释仍只描述语义（“Equal in length to Inputs” / “indicies into Inputs”），没有说明这两个张量必须由与本次 Forward 相同的 ml.Context 的 Input() 创建、必须在宿主可见的输入 buffer 上（kvcache 会用 Tensor.Ints() 读回值）、不能是 nil，且 Batch 是按值传递的，张量在原 ctx.Close() 之后即失效。这些约束目前只存在于 runner 的实现细节里，后续调用方（或复用 Batch 的代码）很容易传错，得到的却是难以定位的图形构建失败。",
+          "path": "model/input/input.go",
+          "from_line": 59,
+          "to_line": 59,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "facebook__react@b045f18",
+      "repo": "facebook/react",
+      "comments": [
+        {
+          "note": "ActivityComponent must be visible in React DevTools as it represents user-rendered content, not an internal implementation detail; adding it to the hidden components list is incorrect.",
+          "path": "packages/react-devtools-shared/src/backend/fiber/renderer.js",
+          "side": "right",
+          "from_line": 1491,
+          "to_line": 1491,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Setting `fiber.elementType` to `REACT_ACTIVITY_TYPE` in `createFiberFromActivity` overrides the element's actual type (e.g., when wrapped in `React.lazy`), breaking reconciliation. Remove this assignment to preserve the original element type, as fixed for portals in PR #32640.",
+          "path": "packages/react-reconciler/src/ReactFiber.js",
+          "side": "right",
+          "from_line": 879,
+          "to_line": 879,
+          "file_semantic_match": false
+        },
+        {
+          "note": "`createFiberFromActivity` currently types `pendingProps` as `OffscreenProps`. If Activity has different props (or a dedicated `ActivityProps` type), this will silently allow incorrect shapes and reduce type safety. Consider introducing/using a specific props type for Activity (and importing it) or, if it truly reuses Offscreen props, add a brief rationale and ensure the name reflects that reuse.",
+          "path": "packages/react-reconciler/src/ReactFiber.js",
+          "side": "right",
+          "from_line": 881,
+          "to_line": 886,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The `createFiberFromActivity` function doesn't initialize the `stateNode` property like `createFiberFromOffscreen` does (see line 878). \n\nShould this function also include:\n```javascript\nconst primaryChildInstance: OffscreenInstance = {\n  _visibility: OffscreenVisible,\n  _pendingVisibility: OffscreenVisible,\n  _pendingMarkers: null,\n  _retryCache: null,\n  _transitions: null,\n  _current: null,\n  detach: () => detachOffscreenInstance(primaryChildInstance),\n  attach: () => attachOffscreenInstance(primaryChildInstance),\n};\nfiber.stateNode = primaryChildInstance;\n```\n\nOr does Activity intentionally not need state management? If intentional, a comment explaining why would be helpful.",
+          "path": "packages/react-reconciler/src/ReactFiber.js",
+          "side": "right",
+          "from_line": 881,
+          "to_line": 881,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The `updateActivityComponent` function creates an Offscreen child fiber internally. A few questions:\n\n1. Should there be a feature flag check for Activity support, similar to how other experimental features are gated?\n2. The function always creates an Offscreen fiber as a child - is this the intended behavior? This seems to indicate Activity is a wrapper around Offscreen rather than a replacement.\n3. Consider adding a JSDoc comment explaining the relationship between Activity and Offscreen components, especially since this is a new abstraction separating hydration semantics.",
+          "path": "packages/react-reconciler/src/ReactFiberBeginWork.js",
+          "side": "right",
+          "from_line": 871,
+          "to_line": 871,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding a new well-known symbol is fine, but please double-check API surface consistency: this symbol string ('react.activity') must remain stable and unique (it becomes part of the public/DevTools contract). Also, since ReactClient switched unstable_Activity from REACT_OFFSCREEN_TYPE to REACT_ACTIVITY_TYPE, verify any other codepaths still expecting Offscreen for Activity semantics won’t break (e.g., reconciler/server/DevTools symbol/type checks). Consider adding/adjusting tests that validate unstable_Activity maps to the intended tag/type and is accepted by isValidElementType.",
+          "path": "packages/shared/ReactSymbols.js",
+          "side": "right",
+          "from_line": 37,
+          "to_line": 37,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The REACT_ACTIVITY_TYPE check should be wrapped with the enableActivity feature flag for consistency with other experimental element types. Similar to how REACT_LEGACY_HIDDEN_TYPE uses enableLegacyHidden, REACT_SCOPE_TYPE uses enableScopeAPI, etc., this check should be: (enableActivity && type === REACT_ACTIVITY_TYPE). You'll also need to import enableActivity from './ReactFeatureFlags'.",
+          "path": "packages/shared/isValidElementType.js",
+          "side": "right",
+          "from_line": 54,
+          "to_line": 54,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The added import of `ActivityComponent` from `react-reconciler/src/ReactWorkTags` violates React's public API boundary by accessing internal implementation details, risking instability and future breakage.",
+          "path": "packages/react-devtools-shared/src/backend/fiber/renderer.js",
+          "side": "right",
+          "from_line": 149,
+          "to_line": 149,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The Offscreen case in the `createFiberFromTypeAndProps` type switch appears redundant with the new `REACT_ACTIVITY_TYPE` addition and should be removed.",
+          "path": "packages/react-reconciler/src/ReactFiber.js",
+          "side": "right",
+          "from_line": 593,
+          "to_line": 593,
+          "file_semantic_match": false
+        },
+        {
+          "note": "This function largely duplicates the Offscreen/LegacyHidden mounting+updating pattern (creating/updating an Offscreen fiber, wiring `ref`, `child`, and `return`). Consider extracting a shared helper (or reusing `updateOffscreenComponent`/`updateLegacyHiddenComponent` if semantics match) to reduce divergence risk when Offscreen behavior changes (e.g. flags, lanes, ref handling). If semantics intentionally differ, add a short comment explaining why Activity needs its own fork.",
+          "path": "packages/react-reconciler/src/ReactFiberBeginWork.js",
+          "side": "right",
+          "from_line": 871,
+          "to_line": 883,
+          "file_semantic_match": false
+        },
+        {
+          "note": "REACT_OFFSCREEN_TYPE symbol is unnecessary and should be removed; Offscreen is handled internally by tag without requiring reconciliation via elementType.",
+          "path": "packages/shared/ReactSymbols.js",
+          "side": "right",
+          "from_line": 36,
+          "to_line": 36,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "Activity 的 ref 被复制到内部 Offscreen 子 fiber，用户 ref 会收到内部 OffscreenInstance 对象\n新增的 updateActivityComponent 在 mount（891 行）和 update（904 行）两条路径里都把 workInProgress.ref 赋给新建或复用的 Offscreen 子 fiber，而 Activity fiber 自己从不调用 markRef。Offscreen 子 fiber 的 stateNode 是内部 OffscreenInstance（createFiberFromOffscreen 构造，ReactFiber.js:868-878），commit 阶段 commitAttachRef 对非宿主 tag 直接把 stateNode 当实例交给 ref（ReactFiberCommitEffects.js:892-893），因此 <Activity ref={r}> 的 r 拿到的是含 _visibility/_pendingVisibility/attach/detach 的内部对象，不是 DOM 节点也不是组件实例。用户按 DOM 节点使用（如 ref.current.focus()）会在运行时抛错；ref 的挂载与卸载时机也完全依赖子 fiber 内部的 markRef（updateOffscreenComponent 656 行），Activity 自身的 ref 变更检测缺失。",
+          "path": "packages/react-reconciler/src/ReactFiberBeginWork.js",
+          "from_line": 891,
+          "to_line": 891,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses feature flag gating, JSDoc, and Activity/Offscreen relationship, not the ref receiving an internal OffscreenInstance.\n2. No match — ref discusses code duplication and extracting a shared helper, not the ref semantics issue.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "renderLanes 在 Activity 分支实际没生效：mount 传给忽略该参数的 helper，update 分支完全不传\nupdateActivityComponent 把 renderLanes 传给了 mountWorkInProgressOffscreenFiber，但该 helper（2422-2430 行）内部用 NoLanes 调 createFiberFromOffscreen，第三个参数被忽略，所以 889 行的 renderLanes 是无效实参，读代码时容易误以为 lanes 已设置。更新分支（899 行）则完全不用 renderLanes：updateWorkInProgressOffscreenFiber 只接受 current 和 props（2432-2439 行），新子 fiber 的 lanes 只能继承 current（createWorkInProgress 393 行 workInProgress.lanes = current.lanes）。同用途的 updateSuspensePrimaryChildren（2451-2460 行）在 legacy 模式下会显式补 primaryChildFragment.lanes = renderLanes，Activity 分支漏了这一步，legacy 模式下 Activity 更新时子 fiber 可能不带本轮 lanes。",
+          "path": "packages/react-reconciler/src/ReactFiberBeginWork.js",
+          "from_line": 889,
+          "to_line": 889,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses feature flag gating and JSDoc documentation, generated discusses renderLanes not being applied to child fibers.\n2. No match — ref suggests extracting shared helper to reduce duplication, generated discusses a specific bug where renderLanes is ignored in the Activity branch.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "同一个 tag 既被过滤出组件树又新增了 'Activity' 显示名，两处处理互相冲突\n本次在 getDisplayNameForFiber 的 switch 里新增 case ActivityComponent: return 'Activity'（631-632 行），又在 shouldFilterFiber 里把 ActivityComponent 与 HostPortal、HostText、LegacyHidden、Offscreen、Throw 一起返回 true（1491 行）。shouldFilterFiber 返回 true 表示该 fiber 不进入组件树，因此新增的 'Activity' 显示名在树视图里永远看不到。被一起过滤的 tag 都是用户写不出来的内部包装（Offscreen、LegacyHidden 等），而 Activity 是通过 ReactClient 公开给用户的组件，过滤掉会让用户看不到自己写的 <Activity> 边界，也让 631 行新增的分支只剩日志场景会用到。",
+          "path": "packages/react-devtools-shared/src/backend/fiber/renderer.js",
+          "from_line": 1491,
+          "to_line": 1491,
+          "matched_gt_indices": [
+            0
+          ],
+          "judge_reason": "1. Match — both state that ActivityComponent should not be filtered out because it represents user-rendered content, not an internal implementation detail.\n2. No match — ref discusses import boundary violation, generated discusses the conflict between filtering and display name.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "按 fiber 已能命名 Activity，但 shared/getComponentNameFromType 未登记新符号\n本次新增了元素符号 REACT_ACTIVITY_TYPE（packages/shared/ReactSymbols.js:37），并在 getComponentNameFromFiber 里给 ActivityComponent 加了 'Activity' 分支，但同样负责“按元素类型取名字”的 shared/getComponentNameFromType 的元素类型 switch 没有加入 REACT_ACTIVITY_TYPE，对 <unstable_Activity> 的 type 调用仍返回 null。两侧命名结果因此不一致，所有走 getComponentNameFromType(type) 的 DEV 提示里 Activity 显示为 null。",
+          "path": "packages/react-reconciler/src/getComponentNameFromFiber.js",
+          "from_line": 89,
+          "to_line": 89,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "valkey-io__valkey@8b2137d",
+      "repo": "valkey-io/valkey",
+      "comments": [
+        {
+          "note": "Potential null pointer dereference: `listLast(server.repl_buffer_blocks)` can return NULL, but the code immediately dereferences it with `listNodeValue()` without checking. According to replication.c line 426, the proper pattern is to check for NULL before dereferencing: `replBufBlock *tail = ln ? listNodeValue(ln) : NULL;`. This could cause a crash if the replication buffer blocks list is empty when a replica is in ONLINE state.\n\n```suggestion\n    int is_replica = getClientType(c) == CLIENT_TYPE_REPLICA;\n    if (is_replica) {\n        c->io_last_reply_block = listLast(server.repl_buffer_blocks);\n        replBufBlock *o = c->io_last_reply_block ? listNodeValue(c->io_last_reply_block) : NULL;\n        c->io_last_bufpos = o ? o->used : 0;\n```",
+          "path": "src/io_threads.c",
+          "side": "right",
+          "from_line": 395,
+          "to_line": 399,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`postWriteToReplica()` assumes `c->ref_repl_buf_node` is non-NULL. If a replica client can exist before being attached to backlog blocks (or after a reset), `listNodeValue(curr)` will crash. Consider guarding early when `c->ref_repl_buf_node == NULL` or asserting with a clearer invariant.\n\nAlso, `c->nwritten` is used as byte count and added to `c->ref_block_pos`; ensure it is always non-negative and represents bytes actually written (esp. on error paths where it may be negative).",
+          "path": "src/networking.c",
+          "side": "right",
+          "from_line": 2010,
+          "to_line": 2022,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential buffer overflow: If bufpos < c->ref_block_pos, the subtraction will underflow (since size_t is unsigned), resulting in a very large value being passed to connWrite. Consider adding a check: if (bufpos <= c->ref_block_pos) return; before the connWrite call.",
+          "path": "src/networking.c",
+          "side": "right",
+          "from_line": 2062,
+          "to_line": 2064,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`iov` pointer is advanced when consuming fully-written iov elements. That’s fine locally, but be careful to not lose the original base pointer if future code expects it (currently it doesn’t). More importantly:\n- `int nwritten = connWritev(...)` should be `ssize_t` to match typical writev semantics and avoid truncation for large writes.\n- `total_bytes` and `totwritten` are `ssize_t`; ensure no overflow when summing many blocks. Consider using `size_t` for totals and only cast when assigning to `c->nwritten`.\n- `iovmax = min(IOV_MAX, c->conn->iovcnt)` relies on `c->conn->iovcnt` being >0 and sane in all thread contexts; add an assert or clamp to at least 1.\n\nThese are correctness/robustness improvements rather than style.",
+          "path": "src/networking.c",
+          "side": "right",
+          "from_line": 2072,
+          "to_line": 2089,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Good hardening: switching `strchr` to `memchr` avoids scanning beyond `sdslen` if the buffer is not NUL-terminated. One more safety detail: `sdslen(c->querybuf) - c->qb_pos` is unsigned; if `c->qb_pos > sdslen(...)` due to a bug/corruption it will underflow and pass a huge length to `memchr`. Consider adding an assert/guard `if (c->qb_pos > sdslen(c->querybuf)) { /* set error */ }` before calling `memchr`.",
+          "path": "src/networking.c",
+          "side": "right",
+          "from_line": 2879,
+          "to_line": 2880,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The addition of `READ_FLAGS_PRIMARY` to `read_flags` is conceptually incorrect, as persistent client state (primary/replica) should not be混入 transient per-read operation flags in the same bitmask. This conflates state that should be set once with operation-specific flags that change per request.",
+          "path": "src/io_threads.c",
+          "side": "right",
+          "from_line": 348,
+          "to_line": 348,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The reviewer questions the necessity of the NULL check for `last_node` in `writeToReplica`, noting the function should only be called when replication data exists (`listLast(server.repl_buffer_blocks)` should never be NULL in valid execution paths).",
+          "path": "src/networking.c",
+          "side": "right",
+          "from_line": 1981,
+          "to_line": 1981,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "replica 写卸载条件放宽后未排除 primary 客户端，可能改变原同步语义\n新条件仅在非 ONLINE 的 replica 时拒绝卸载写操作，删除了原来的 `c->flag.primary` 判断。这使得处于 primary 状态的客户端（例如主从链路中的 master 客户端）在 ONLINE/其他状态下也可以被交给 IO 线程执行写操作，而原注释明确指出 replica/master writes 此前不同步卸载，可能与其写完成回调或连接状态更新假设不一致。",
+          "path": "src/io_threads.c",
+          "from_line": 369,
+          "to_line": 369,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a potential null pointer dereference, generated discusses removal of primary client exclusion from write offloading.\n2. No match — ref discusses mixing persistent state with transient flags, generated discusses changed synchronization semantics for primary clients.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "replica 写卸载直接解引用 listLast(server.repl_buffer_blocks)，无判空与断言\ntrySendWriteToIOThreads 的 replica 分支用 `c->io_last_reply_block = listLast(server.repl_buffer_blocks);` 之后立刻 `listNodeValue(...)->used`，没有判空；而下游 writeToReplica 的主线程分支对同一个 listLast 做了 `if (!last_node) return;`（networking.c:2050-2051）。现在能跑通只是因为前面的 `clientHasPendingReplies(c)`（networking.c:1360）在 replica 分支里恰好保证列表非空，这个隐含前提既没有断言也没有在卸载点复述，一旦前后校验顺序调整或 PSYNC 期间引用被清空，就会解引用 NULL 崩溃；同时 `c->ref_repl_buf_node` 是否为空也没有在该处校验。",
+          "path": "src/io_threads.c",
+          "from_line": 397,
+          "to_line": 397,
+          "matched_gt_indices": [
+            0
+          ],
+          "judge_reason": "1. Match — both flag the potential NULL dereference of `listLast(server.repl_buffer_blocks)` without a check.\n2. No match — ref discusses conceptual mixing of flags, generated discusses NULL dereference.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "replica 单块写路径没有长度校验，0 长度写会被误判为写错误\nwriteToReplica 的单块分支直接用 `bufpos - c->ref_block_pos` 作为 connWrite 的长度，既没有像多块分支那样在 `total_bytes == 0` 时提前返回，也没有校验 `bufpos >= c->ref_block_pos`。当没有待发数据时（例如残留的写事件处理器触发 sendReplyToClient → writeToClient → writeToReplica），长度为 0 的 connWrite 会返回 0，被 `c->nwritten <= 0` 判成写失败并置 WRITE_FLAGS_WRITE_ERROR；若两个位置的快照不一致导致 bufpos < ref_block_pos，size_t 相减会下溢成接近 SIZE_MAX 的长度传给 write(2)，把块缓冲区之后的内存写给从节点。旧实现用 `while (clientHasPendingReplies(c))` 循环，这两种情况都不会出现。",
+          "path": "src/networking.c",
+          "from_line": 2064,
+          "to_line": 2064,
+          "matched_gt_indices": [
+            2
+          ],
+          "judge_reason": "1. No match — ref discusses NULL pointer crash in `postWriteToReplica`, generated discusses missing length validation in `writeToReplica`.\n2. Match — both flag the underflow when `bufpos < c->ref_block_pos` leading to huge length passed to `connWrite`.\n3. No match — ref discusses iov pointer advancement, type mismatches, and iovmax clamping, generated discusses zero-length write and underflow.\n4. No match — ref discusses `memchr` underflow in query buffer, generated discusses write path length v",
+          "hit_new_gt": true
+        },
+        {
+          "note": "resetClientIOState 的清理范围不完整，名称与实际职责不符\n新增的 resetClientIOState 把 io_read_state/io_write_state 置为 CLIENT_IDLE，并清掉 io_parsed_cmd、pending_command、io_last_bufpos、io_last_reply_block，但没有复位 read_flags/write_flags——WRITE_FLAGS_IS_REPLICA、WRITE_FLAGS_WRITE_ERROR、READ_FLAGS_PRIMARY 本身就是 IO 状态标志——也没有清 flag.pending_read/flag.pending_write 或从 server.clients_pending_io_read/clients_pending_io_write 摘链。唯一调用方 replicationCachePrimary 只能依赖更早的 unlinkClient（networking.c:1594-1609）完成摘链；若后续新的调用方直接用它，客户端会在状态已是 CLIENT_IDLE 的情况下仍留在 pending IO 列表里，被 processIOThreadsReadDone 重复处理。",
+          "path": "src/networking.c",
+          "from_line": 2677,
+          "to_line": 2677,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a potential NULL dereference in `postWriteToReplica()`, generated discusses incomplete cleanup in `resetClientIOState`.\n2. No match — ref discusses potential buffer overflow in `connWrite`, generated discusses incomplete cleanup in `resetClientIOState`.\n3. No match — ref discusses type safety and overflow in `writev` handling, generated discusses incomplete cleanup in `resetClientIOState`.\n4. No match — ref discusses potential underflow in `memchr` length calculation,",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "FreeCAD__FreeCAD@a050e42",
+      "repo": "FreeCAD/FreeCAD",
+      "comments": [
+        {
+          "note": "Optimization suggestion: `getDirsFromFront(t)` is currently called for every view in the loop. If multiple views share the same `ProjDirection` `t`, this results in redundant calculations. \n\nConsider checking if `t` is already in `saveVals` before calling `getDirsFromFront`.",
+          "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+          "side": "right",
+          "from_line": 1123,
+          "to_line": 1126,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Using separate if statements instead of else-if may evaluate both conditions unnecessarily. Consider using else if to ensure mutual exclusivity.",
+          "path": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+          "side": "right",
+          "from_line": 1300,
+          "to_line": 1303,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Directly casting an integer preference value to ArrowType without bounds/validation risks creating invalid enum states. Consider validating input against known ArrowType limits.",
+          "path": "src/Mod/TechDraw/App/Preferences.cpp",
+          "side": "right",
+          "from_line": 180,
+          "to_line": 181,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Potential typo: Should return DimensionGeometry::isVertical instead of isHorizontal",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "side": "right",
+          "from_line": 391,
+          "to_line": 392,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "side": "right",
+          "from_line": 435,
+          "to_line": 437,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "side": "right",
+          "from_line": 675,
+          "to_line": 677,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`prefBalloonArrow()` now returns `TechDraw::ArrowType` and is cast to an int for `setCurrentIndex()`. Consider validating the resulting index against the combobox range to handle corrupted/unknown stored preference values (or enum changes across versions). Without a guard, Qt may end up with an invalid index (-1) and the UI may not reflect the actual preference/default as intended.\n\n```suggestion\n    const int idx = static_cast<int>(prefBalloonArrow());\n    ui->pcbBalloonArrow->setCurrentIndex((idx >= 0 && idx < ui->pcbBalloonArrow->count()) ? idx : 0);\n```",
+          "path": "src/Mod/TechDraw/Gui/DlgPrefsTechDrawAnnotationImp.cpp",
+          "side": "right",
+          "from_line": 169,
+          "to_line": 169,
+          "file_semantic_match": false
+        },
+        {
+          "note": "`prefArrowStyle()` returning `TechDraw::ArrowType` improves type safety, but `setCurrentIndex(static_cast<int>(prefArrowStyle()))` assumes the enum values match the combobox ordering and are within range. If the stored preference is out-of-range/unknown (e.g., older config or manual edits), this can set an invalid index. Prefer validating against `count()` or mapping enum->index explicitly (e.g., store enum as itemData and use `findData`).\n\n```suggestion\n    const int idx = static_cast<int>(prefArrowStyle());\n    ui->pcbArrow->setCurrentIndex((idx >= 0 && idx < ui->pcbArrow->count()) ? idx : 0);\n```",
+          "path": "src/Mod/TechDraw/Gui/DlgPrefsTechDrawDimensionsImp.cpp",
+          "side": "right",
+          "from_line": 150,
+          "to_line": 150,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Consider initializing m_style explicitly (e.g., to a sensible default like TechDraw::ArrowType::FILLED_TRIANGLE or preference value) to avoid uninitialized enum usage. Changing from int to enum makes it easier to assume validity, but it still needs initialization in the constructor/initializer list.",
+          "path": "src/Mod/TechDraw/Gui/QGIArrow.h",
+          "side": "right",
+          "from_line": 86,
+          "to_line": 86,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The commented-out code block should be removed entirely rather than left as a TODO comment. Dead code in comments can cause confusion and should be cleaned up.",
+          "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+          "side": "right",
+          "from_line": 1127,
+          "to_line": 1132,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Enums should typically be passed by value (they are small integral types). Passing by `const&` adds indirection and can complicate usage; also keep naming consistent (`rotationdirection` vs type `RotationMotion`).",
+          "path": "src/Mod/TechDraw/App/DrawProjGroup.h",
+          "side": "right",
+          "from_line": 133,
+          "to_line": 134,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Commented-out type alias `ProjDirection` should be removed as it creates unnecessary code clutter and provides no functional value.",
+          "path": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+          "side": "right",
+          "from_line": 96,
+          "to_line": 96,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Commenting out the error handling branch removes fallback behavior for unknown projection types. Verify this is intentional.",
+          "path": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+          "side": "right",
+          "from_line": 1385,
+          "to_line": 1393,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "竖直线段被判为水平，距离方向的判断结果与实际情况相反\nisValidSingleEdge 中本应判断“竖直线段”的分支把返回值从旧代码的 isVertical 改成了 DimensionGeometry::isHorizontal（旧代码为此行 TechDraw::isVertical）。line = points.at(1) - points.at(0)，当 fabs(line.x) < FLT_EPSILON 时表示线段是竖直的，却被判成水平。结果：选中一条竖直边执行“垂直距离/VerticalDistance”（execDistanceY，accept 列表为 {isVertical,isDiagonal,isHybrid}）时会因返回 isHorizontal 不在列表内而报“Can not make 2D dimension from selection”并中止；反之“水平距离/HorizontalDistance”（execDistanceX）会接受竖直边，生成数值为 0 的水平距离标注。",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "from_line": 392,
+          "to_line": 392,
+          "matched_gt_indices": [
+            3,
+            4,
+            5
+          ],
+          "judge_reason": "1. Match — both identify the same typo/bug where `isHorizontal` should be `isVertical` at the same location.  \n2. Match — same core issue: the condition `fabs(line.x) < FLT_EPSILON` indicates a vertical line, but the code returns `isHorizontal`.  \n3. Match — identical concern about returning `isVertical` instead of `isHorizontal` for a near-zero x-component.\n\n[1, 2, 3]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "3D 单边校验同样把竖直线段判成水平\nisValidSingleEdge3d 在 fabs(line.x) < FLT_EPSILON（竖直线段）分支上返回 DimensionGeometry::isHorizontal，而旧代码返回的是 TechDraw::isVertical。3D 参考边会因此被判成水平：垂直方向标注（execDistanceY 走 validateDimSelection3d）被拒绝，水平方向标注却接受竖直线段。",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "from_line": 437,
+          "to_line": 437,
+          "matched_gt_indices": [
+            3,
+            4
+          ],
+          "judge_reason": "1. Match — both identify the same typo/bug of returning isHorizontal instead of isVertical for a vertical line.\n2. Match — same concern about the vertical line being incorrectly classified as horizontal due to the FLT_EPSILON check.\n3. No match — same underlying issue but at a different location (L675-677), not the L437 code referenced in the generated comment.\n\n[1, 2]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "两竖直对齐顶点的距离校验被误判为水平\nisValidVertexes 中，当两点连线满足 fabs(line.x) < FLT_EPSILON（两点竖直对齐）时返回 DimensionGeometry::isHorizontal，而旧代码返回 isVertical。两个竖直对齐的顶点会被当作水平距离，导致垂直距离命令拒绝该选择，水平距离命令误接受。",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "from_line": 639,
+          "to_line": 639,
+          "matched_gt_indices": [
+            3,
+            4,
+            5
+          ],
+          "judge_reason": "1. Match — both identify the same typo/bug where `isHorizontal` should be `isVertical` for the `fabs(line.x) < FLT_EPSILON` condition.\n2. Match — same concern about returning `isVertical` instead of `isHorizontal` when the line is vertical.\n3. Match — same bug flagged, with identical reasoning and suggested fix.\n\n[1, 2, 3]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "3D 顶点校验的竖直线段分支也返回水平\nisValidVertexes3d 在 fabs(line.x) < FLT_EPSILON 分支返回 DimensionGeometry::isHorizontal，旧代码为 isVertical。3D 中竖直对齐的两点会被判成水平距离，垂直方向命令拒绝、水平方向命令误接受。",
+          "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+          "from_line": 677,
+          "to_line": 677,
+          "matched_gt_indices": [
+            3,
+            4,
+            5
+          ],
+          "judge_reason": "1. Match — both identify the same typo/bug of returning `isHorizontal` instead of `isVertical` for the vertical branch.\n2. Match — same concern about the vertical line branch returning the wrong orientation, with identical fix suggestion.\n3. Match — same bug at the same location (L675-677) with identical reasoning and fix.\n\n[1, 2, 3]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "rotate 直接解引用可能为空的 anchor，缺失锚点时是空指针崩溃而非报错\nDrawProjGroup::rotate 现在直接调用 getAnchor()->rotate(...)，而 getAnchor() 在 Anchor 属性为空时返回 nullptr（DrawProjGroup.cpp:1074-1081）。改造前的实现会先调用 getDirsFromFront(...)，该函数在 579-582 行对空锚点做了检查并抛出 Base::RuntimeError；现在这层保护被绕过，投影组里没有 Front 视图（Anchor 未设置）时执行旋转会解引用空指针直接崩溃。",
+          "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+          "from_line": 1149,
+          "to_line": 1149,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant calculations, generated discusses null pointer dereference.\n2. No match — ref discusses dead code cleanup, generated discusses missing null check.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "updateSecondaryDirs 留下被注释掉的 default 分支死代码\n用 if/else 重写后，原 switch 的 default 分支没有删除，而是以注释形式留在循环体里并写着 \"// Delete this:\"（1127-1132 行）。同时这条唯一的错误诊断被彻底去掉：遇到未覆盖的投影类型时不再输出任何日志，只把 getDirsFromFront 返回的零向量写进该视图的 Direction/XDirection。",
+          "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+          "from_line": 1127,
+          "to_line": 1127,
+          "matched_gt_indices": [
+            9
+          ],
+          "judge_reason": "1. No match — ref discusses redundant calculations, generated discusses dead code and lost error logging.\n2. Match — both flag the commented-out dead code block that should be removed.\n\n[2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "气球箭头偏好值未经校验直接强转为枚举\nballoonArrow() 原先返回 int，现已改为 ArrowType 枚举，并将 GetInt(\"BalloonArrow\", 0) 的结果用 static_cast 直接转换。GetInt 会读取用户配置文件中持久化的整数，如果该值来自旧版本配置、手工编辑或损坏的 user.cfg，可能落在 ArrowType 合法取值之外，形成无效枚举值并向下游逻辑传播；static_cast 不会做范围检查，也不会收敛到默认值。",
+          "path": "src/Mod/TechDraw/App/Preferences.cpp",
+          "from_line": 182,
+          "to_line": 182,
+          "matched_gt_indices": [
+            2
+          ],
+          "judge_reason": "1. Match — both flag the risk of casting an unvalidated integer preference to ArrowType, creating invalid enum states.  \n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "旧实现以 // Delete this: 注释保留，留下 9 行死代码\ngetDirsFromFront 的旧 else 分支没有删除，而是加了「// Delete this:」注释后整段注释掉。这类死代码会被后续读者误当成仍在生效的逻辑，也让函数体多出 9 行噪声；注释里的 viewType.c_str() 在枚举类型下已经无法编译，保留它没有任何参考价值。",
+          "path": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+          "from_line": 1393,
+          "to_line": 1393,
+          "matched_gt_indices": [
+            11
+          ],
+          "judge_reason": "1. No match — ref discusses if/else-if evaluation, generated discusses dead commented-out code.\n2. Match — both flag commented-out code that should be removed as clutter.\n3. No match — ref discusses removed fallback behavior, generated discusses dead code noise and uncompilable code.\n\n[2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "新增的 //using ProjDirection = ProjDirection 是无意义的自赋值注释\n在 using namespace 区块里新增了一行注释代码 `//using ProjDirection = ProjDirection`，这是自己给自己起别名的无效语句，看起来是调试过程中的遗留物，与本次枚举替换无关。",
+          "path": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+          "from_line": 96,
+          "to_line": 96,
+          "matched_gt_indices": [
+            11
+          ],
+          "judge_reason": "1. No match — ref discusses if/else-if logic, generated discusses a commented-out self-alias.\n2. Match — both flag the commented-out `ProjDirection` alias as unnecessary clutter.\n3. No match — ref discusses commented-out error handling, generated discusses a commented-out self-alias.\n\n[2]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "新增的 ArrowType 前向声明与本头文件已包含的 Preferences.h 重复，调用方仍拿不到完整类型\nPreferencesGui.h 第 41 行已经 `#include <Mod/TechDraw/App/Preferences.h>`，而 Preferences.h:43 已经有相同的 `enum class ArrowType : int;` 前向声明，这里第 43-45 行再写一遍是冗余的。更关键的是第 75 行 `static TechDraw::ArrowType dimArrowStyle();` 现在按值返回一个不完整类型，任何包含 PreferencesGui.h 的调用方（如 TaskLeaderLine.cpp:236）都必须再自行包含 ArrowPropEnum.h 才能使用返回值；直接包含 ArrowPropEnum.h 可以省掉重复声明并消除这个隐式依赖。",
+          "path": "src/Mod/TechDraw/Gui/PreferencesGui.h",
+          "from_line": 44,
+          "to_line": 44,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "同一套「属性值转枚举再判 NONE」逻辑在四处重复\nQGILeaderLine 里把属性值 `StartSymbol/EndSymbol.getValue()` 转成 ArrowType、再判断是否为 NONE 的写法在 4 个位置重复：makeLeaderPath 的 429/434 行和 setArrows 的 520/543 行，且都用局部变量 `choice` 连续赋值两次。这类代码本来就应该由 App 侧统一提供（例如给 DrawLeaderLine 加 `ArrowType startSymbol() const` / `endSymbol() const`，内部做 static_cast 和范围校验）。现在每处都要手写 static_cast，将来枚举项调整或需要校验越界值时，要同时改 4 处，容易漏改让箭头偏移量和实际画出的箭头不一致。",
+          "path": "src/Mod/TechDraw/Gui/QGILeaderLine.cpp",
+          "from_line": 520,
+          "to_line": 520,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "注释仍以数字说明箭头样式，与改为 ArrowType 枚举后的代码不一致\n本次改动将箭头样式的数字字面量替换为 ArrowType::DOT，但紧邻的注释仍写「The point style is 3」，读者无法从注释直接对应到代码里的枚举名，后续若枚举顺序调整，注释描述的「3」也不再成立。",
+          "path": "src/Mod/TechDraw/Gui/QGIViewDimension.cpp",
+          "from_line": 1461,
+          "to_line": 1461,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "公共头文件用不透明枚举声明替代 include，把 ArrowType 的定义依赖转嫁给每个调用方\nPreferences.h 只前置声明 `enum class ArrowType : int;` 就把 `balloonArrow()` 的返回类型定为它，而 ArrowType 的唯一定义在 ArrowPropEnum.h。结果是每个拿到返回值的编译单元都必须自己再 include ArrowPropEnum.h，且同一份前置声明被迫在多个头文件中重复（QGIViewBalloon.h、DlgPrefsTechDrawAnnotationImp.h、DlgPrefsTechDrawDimensionsImp.h、PreferencesGui.h），后续枚举底层类型或命名空间调整时要逐处同步。",
+          "path": "src/Mod/TechDraw/App/Preferences.h",
+          "from_line": 43,
+          "to_line": 43,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "mpv-player__mpv@0729afe",
+      "repo": "mpv-player/mpv",
+      "comments": [
+        {
+          "note": "Critical bug: The array coalescing loop has incorrect logic when performing in-place shifts. When `drop` is true and `i < num - 1`, the element at `i+1` is moved to `i`, but then the loop increments `i`, causing the newly moved element at `i` to be skipped without processing. This means some callbacks may not be properly checked for redundancy.\n\nExample: If callbacks[0] should be dropped, callbacks[1] is moved to callbacks[0]. Then `i` becomes 1, so callbacks[0] (which was originally callbacks[1]) is never checked.\n\nSuggestion: Use a separate index for writing or iterate backwards when removing elements.\n\n```suggestion\n    // Coalesce redundant updates and only keep the newest one.\n    bool drop = false;\n    int write_idx = 0;\n    for (int i = 0; i < mpctx->num_option_callbacks; i++) {\n        if (flags && flags == mpctx->option_callbacks[i].flags)\n            drop = true;\n        if (mpctx->option_callbacks[i].co && opt_ptr == mpctx->option_callbacks[i].co->data)\n            drop = true;\n        if (!drop) {\n            if (write_idx != i)\n                mpctx->option_callbacks[write_idx] = mpctx->option_callbacks[i];\n            write_idx++;\n        }\n    }\n    mpctx->num_option_callbacks = write_idx;\n```",
+          "path": "player/command.c",
+          "side": "right",
+          "from_line": 7706,
+          "to_line": 7719,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Consider checking the return value of mp_init_ipc for NULL to handle potential initialization failures gracefully.",
+          "path": "player/main.c",
+          "side": "right",
+          "from_line": 415,
+          "to_line": 415,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The added call to `mp_option_run_callbacks` delays option callback execution until the next playloop iteration, introducing up to hundreds of milliseconds of latency that may cause timing-sensitive issues.",
+          "path": "player/playloop.c",
+          "side": "right",
+          "from_line": 1292,
+          "to_line": 1292,
+          "file_semantic_match": false
+        },
+        {
+          "note": "mp_option_run_callbacks(mpctx) is now executed every loop iteration. Please confirm it is (1) non-reentrant (callbacks can’t directly/indirectly re-enter input processing or the playloop), and (2) bounded (won’t keep generating new option changes and effectively create a busy loop). If callbacks can touch playback/window/VO state, consider documenting why this exact placement (after mp_process_input, before chapter/window handlers) is safe, or add a simple guard to prevent nested/continuous runs.",
+          "path": "player/playloop.c",
+          "side": "right",
+          "from_line": 1292,
+          "to_line": 1292,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The large indentation change from wrapping callback logic in a loop reduces code readability. Extract the loop handling into a separate function (e.g., `handle_option_callbacks`) to maintain cleaner structure while preserving the callback queuing functionality.",
+          "path": "player/command.c",
+          "side": "right",
+          "from_line": 7729,
+          "to_line": 7729,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "启动期 UPDATE_* 处理整体后移，本次只把 IPC 补回同步路径\nplayer/main.c:387 的启动调用 `mp_option_change_callback(mpctx, NULL, UPDATE_OPTS_MASK, false)` 现在只把 (co=NULL, flags=UPDATE_OPTS_MASK) 入队，真正的执行要等首次 `mp_option_run_callbacks`。本次只为 IPC 在 mp_initialize 补了同步的 `mp_init_ipc`，其余启动期副作用（内置脚本加载、优先级、屏保、日志、音频/视频重开等）都被推迟到首次 playloop/mp_idle。最小失败路径：运行 `mpv file.mkv`，mp_initialize 结束时队列里仍挂着 UPDATE_OPTS_MASK 条目，`mp_load_scripts`（main.c:425）已先把用户脚本加载完，之后进入文件打开流程（player/loadfile.c:1244 open_demux_reentrant 或 1055 process_hooks 里的 `mp_idle`）才第一次 flush，于是内置脚本比用户脚本后加载，且加载点落在“文件打开中途”，首个文件涉及内置脚本的钩子（如 ytdl_hook 的 on_load）可能来不及注册。",
+          "path": "player/main.c",
+          "from_line": 415,
+          "to_line": 415,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses checking the return value of mp_init_ipc for NULL, generated discusses deferred startup UPDATE_* processing and script load ordering.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "内置脚本加载被挪到首次 flush 之后，首个文件的 on_load 钩子可能拿不到\n`mp_load_builtin_scripts(mpctx)` 只有 UPDATE_BUILTIN_SCRIPTS 这一个调用点（player/command.c:7759），原先由 mp_initialize 的启动调用同步执行（player/main.c:387，早于 mp_load_scripts 的 425 行和任何文件打开）。本次搬进 `mp_option_run_callbacks` 后，它要等队列被消费时才执行。最小失败路径：`mpv https://...` 启动时，队列里是 (co=NULL, flags=UPDATE_OPTS_MASK) 条目，进入 `play_current_file` → 打开文件（open_demux_reentrant/process_hooks 里的 `mp_idle`）才第一次 flush，也就是说 ytdl_hook.lua、auto_profiles.lua 等内置脚本是在第一个文件已经开始打开之后才注册的，首个文件不会被这类脚本拦截/处理；同时用户脚本（main.c:425）反而先于内置脚本加载。",
+          "path": "player/command.c",
+          "from_line": 7759,
+          "to_line": 7759,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a bug in array coalescing loop logic, generated discusses builtin script loading timing.\n2. No match — ref discusses code readability/indentation from wrapping in a loop, generated discusses script load order affecting on_load hooks.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "合并去重循环写法隐蔽：drop 不复位、靠前移+末尾覆盖删除单个匹配项\nplayer/command.c:7706-7724 用 `drop` 标志加“逐个前移 + 末尾覆盖”实现“删除匹配项并追加新项”，但 `drop` 一旦置位就不再复位，`num_option_callbacks` 也不自减，循环后段的所有分支都在无条件前移；它实际只能删掉第一个匹配项，且新条目被挪到数组末尾，改变了同批更新的执行顺序。这段代码隐含“相同 flags 或相同 opt_ptr 的条目最多只有一份”的不变量，但代码里没有任何断言或注释，后续任何人往队列加条目或改去重条件都可能直接丢掉选项更新（漏执行）或重复执行。",
+          "path": "player/command.c",
+          "from_line": 7708,
+          "to_line": 7708,
+          "matched_gt_indices": [
+            0
+          ],
+          "judge_reason": "1. Match — both identify the same flawed in-place shift logic in the coalescing loop, where elements are skipped and the removal/compaction is incorrect.\n2. No match — ref discusses code readability and extracting a function, generated discusses the hidden invariant and potential for dropped or duplicate callbacks.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "队列只在 playloop/idle 消费，早退与退出路径上待执行的选项更新会丢失\n选项更新改为入队后，唯一的消费点是 run_playloop:1292（在 `if (mpctx->stop_play) return;` 于 1278 行早退之后）和 mp_idle:1305。若某轮迭代在 1278 因 `stop_play` 已置位而早退（播放结束、错误、quit 等），本轮不会 flush；随后在非 idle 模式下播放器直接走到 mp_destroy 退出，队列里累积的更新（脚本/IPC 刚设置的 pause、volume、ab-loop 等指令副作用）就永远不会执行，且不会有任何提示。另外两个消费点分布在不同循环里，同一个选项更新在哪一轮生效取决于当时进的是 run_playloop 还是 mp_idle。",
+          "path": "player/playloop.c",
+          "from_line": 1292,
+          "to_line": 1292,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses latency of delayed callbacks, generated discusses lost updates on early exit paths.\n2. No match — ref discusses reentrancy/boundedness of callbacks, generated discusses queue consumption points and lost updates.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "新增的延迟执行接口缺少契约说明，调用方易按旧同步语义理解\n头文件只声明了 `struct mp_option_callback` 和 `mp_option_run_callbacks(mpctx)`，没有任何注释说明：`mp_option_change_callback` 现在只入队、真正的处理要等 playloop 消费、队列按 flags/opt_ptr 合并去重。原来“改完选项立刻生效”的隐含契约被打破，而从 command.h 完全看不出来，新调用方很容易在设置选项后立即读取副作用（例如刚改 `pause`/`ipc-path` 就依赖状态已经更新）。",
+          "path": "player/command.h",
+          "from_line": 91,
+          "to_line": 91,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "microsoft__typescript-go@b970689",
+      "repo": "microsoft/typescript-go",
+      "comments": [
+        {
+          "note": "Removing KindJSDocImportTag from this switch statement may cause runtime panics when calling ModuleSpecifier() on JSDocImportTag nodes. Since JSDocImportTag has a ModuleSpecifier property (as evidenced by other methods including it and the NewJSDocImportTag function setting it), it should likely be handled here similar to other import declaration types.",
+          "path": "internal/ast/ast.go",
+          "side": "right",
+          "from_line": 754,
+          "to_line": 757,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`IsDefaultImport` now accepts `KindJSImportDeclaration` but still calls `node.AsImportDeclaration()`. This is safe only if `JSImportDeclaration` is represented by the same struct/accessor as `ImportDeclaration`. If `KindJSImportDeclaration` has its own node type (e.g., `AsJSImportDeclaration()`), this will panic or misread fields at runtime. Please confirm the accessor mapping for `KindJSImportDeclaration`, and if needed switch to the correct `As*` method (or add a shared helper that extracts `ImportClause` for both kinds).",
+          "path": "internal/ast/utilities.go",
+          "side": "right",
+          "from_line": 2367,
+          "to_line": 2369,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Calling `AsImportDeclaration()` on a node of kind `KindExportDeclaration` will cause a panic because `ExportDeclaration` uses a different struct than `ImportDeclaration`. Consider using `getModuleSpecifierFromNode(parent)` which handles both kinds correctly, or split the check.",
+          "path": "internal/checker/checker.go",
+          "side": "right",
+          "from_line": 29386,
+          "to_line": 29386,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential panic: `importTag.ImportClause` might be nil (e.g., for side-effect imports like `/** @import \"mod\" */`). If so, `Clone` might return nil (or panic if not nil-safe), and subsequent access to `importClause.Flags` or `AsImportClause()` will cause a panic. \n\nSuggestion: Add a nil check for `importTag.ImportClause`.",
+          "path": "internal/parser/reparser.go",
+          "side": "right",
+          "from_line": 120,
+          "to_line": 122,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The `JSImportDeclaration` node should not be set to nil in this transformer; it must be processed during an earlier transformation phase instead.",
+          "path": "internal/transformers/esmodule.go",
+          "side": "right",
+          "from_line": 43,
+          "to_line": 43,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The addition of `KindJSImportDeclaration` to the `transformUsingDeclarations` switch case is misplaced; this node type should be processed in an earlier transformation stage before reaching this function.",
+          "path": "internal/transformers/esnext.go",
+          "side": "right",
+          "from_line": 371,
+          "to_line": 371,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The change to include `ast.KindJSImportDeclaration` in the import handling switch case is invalid because type-only imports are elided during compilation and should not affect runtime module dependency collection.",
+          "path": "internal/transformers/externalmoduleinfo.go",
+          "side": "right",
+          "from_line": 50,
+          "to_line": 50,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Grouping ast.KindImportDeclaration and ast.KindJSImportDeclaration assumes interchangeable use of .AsImportDeclaration(). Please verify that both node kinds structurally support this conversion uniformly.",
+          "path": "internal/transformers/externalmoduleinfo.go",
+          "side": "right",
+          "from_line": 50,
+          "to_line": 50,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The addition of `ast.KindJSImportDeclaration` to the import case statement is incorrect because `JSImportDeclaration` nodes should have been processed by `typeeraser.go` and thus never reach the `ImportElisionTransformer`.",
+          "path": "internal/transformers/importelision.go",
+          "side": "right",
+          "from_line": 31,
+          "to_line": 31,
+          "file_semantic_match": true
+        },
+        {
+          "note": "ast.KindJSImportDeclaration should be handled in a separate case to elide the node, not grouped with ast.KindImportDeclaration which requires different processing.",
+          "path": "internal/transformers/typeeraser.go",
+          "side": "right",
+          "from_line": 258,
+          "to_line": 258,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Directly mutating IsTypeOnly after cloning may violate immutability assumptions present in other parts of the codebase. Consider using a factory method or reconstruction pattern consistent with how similar mutations are performed elsewhere.",
+          "path": "internal/parser/reparser.go",
+          "side": "right",
+          "from_line": 122,
+          "to_line": 122,
+          "file_semantic_match": false
+        },
+        {
+          "note": "CommonJSModuleTransformer should not handle `JSImportDeclaration` directly; this node kind should be normalized by earlier passes (e.g., type eraser or import ellision) to maintain transformer separation of concerns and ensure module transformers only process edition-appropriate syntax.",
+          "path": "internal/transformers/commonjsmodule.go",
+          "side": "right",
+          "from_line": 66,
+          "to_line": 66,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Adding ast.KindJSImportDeclaration to the switch case is redundant because typeeraser.go is designed to handle JSImportDeclaration nodes.",
+          "path": "internal/transformers/importelision.go",
+          "side": "right",
+          "from_line": 169,
+          "to_line": 169,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The type display has regressed from 'Foo' to 'default'. This reduces clarity as 'Foo' is the local name of the imported interface. This change likely results from the new handling of JSDoc `@import` tags (via `JSImportDeclaration`) where the default import symbol is not being correctly aliased or printed with its local name.",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag3.types",
+          "side": "right",
+          "from_line": 18,
+          "to_line": 19,
+          "file_semantic_match": true
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "@import 标签的 ImportClause 为 nil 时，reparseTags 会发生 nil 指针解引用，导致崩溃\nreparser.go:120 直接对 importTag.ImportClause 调用 Clone，没有判空。但 parseImportTag 允许解析出 ImportClause == nil 的 JSDocImportTag：jsdoc.go:863 把 tryParseImportClause 的返回值原样传入，而 tryParseImportClause 在 @import 后既不是标识符、也不是 * 或 { 时返回 nil（parser.go:2204）。因此，普通 JS 文件里出现 `/** @import \"./mod\" */` 就会在 reparseTags 阶段触发 nil 指针解引用 panic，导致解析/检查崩溃；改动前 checker.go 的 JSDocImportTag 分支里显式做了 `importClause != nil` 判空，改造后失去了这层保护。",
+          "path": "internal/parser/reparser.go",
+          "from_line": 120,
+          "to_line": 120,
+          "matched_gt_indices": [
+            3
+          ],
+          "judge_reason": "1. Match — both identify the nil `ImportClause` panic risk for side-effect imports like `/** @import \"mod\" */` and suggest adding a nil check.\n2. No match — ref discusses immutability of `IsTypeOnly` mutation, generated discusses nil pointer dereference.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "resolution-mode 为 import 的 JSDoc @import 误报 TS2305，说明 import 条件未生效\n对于 `@import { Import } from 'foo' with { 'resolution-mode': 'import' }` 这行导入，`resolution-mode: 'import'` 对应的模块是包 package.json exports 中的 import 条件，也就是 index.d.mts；该文件第 18 行声明了 `export declare const Import: \"module\"`，所以 `Import` 应该存在。现在的新基线却报 `Module '\"/node_modules/@types/foo/index\"' has no exported member 'Import'`，说明该导入仍然按 require 条件解析到了只导出 `Require` 的 index.d.cts。作为对照，TS 侧期望基线没有这条 TS2305（submoduleAccepted/conformance/importTag17.errors.txt.diff 第 4-6 行），反而在 f1 上给出 `Type '1' is not assignable to type '\"module\"'`。本条误报由此 MR 新增的 JSDoc @import 支持引入：旧基线是 TS2304 `Cannot find name 'Import'`。",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag17.errors.txt",
+          "from_line": 1,
+          "to_line": 1,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "JSDoc 类型位置引用值符号报 TS2749，TS 侧按该值的类型处理\n`@returns { Require }` 中 `Require` 来自 `@import { Require } from 'foo' with { 'resolution-mode': 'require' }`，声明是 `export declare const Require: \"script\"`。port 现在报 `TS2749: 'Require' refers to a value, but is being used as a type here. Did you mean 'typeof Require'?`；TS 侧期望基线（submoduleAccepted/conformance/importTag17.errors.txt.diff:5）在该位置不报错，而是把 `Require` 当成类型 `\"script\"`，只在 f2 的函数体报 `Type '1' is not assignable to type '\"script\"'`。旧基线是把 `Require` 当作找不到的名字（TS2552），本条错误形态是本次 @import 支持引入的遗漏：JSDoc 类型位置引用值符号时没有取其类型。",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag17.errors.txt",
+          "from_line": 39,
+          "to_line": 39,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "默认导入的类型名被打印成 default，应为声明名 Foo\n`export default interface Foo {}` 被 `/** @import Foo, { I } from \"./a\" */` 默认导入后，类型输出从原来的 `>foo : (a: Foo, b: I) => void` 变成了 `>foo : (a: default, b: I) => void`，参数 `a` 的类型也成了 `default`。`default` 是模块导出表里的键名，不是类型名；原基线是 `Foo`（见 diff 第 16-17 行两条 -/+），TS 侧期望基线（submoduleAccepted/conformance/importTag16.types.diff:7-10）同样是 `Foo`。说明本次改动把默认导入的绑定名取成了导出键名 `default`。",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag16.types",
+          "from_line": 16,
+          "to_line": 16,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "JS Import 声明被无条件删除，导致依赖丢失\n新增的 `case ast.KindJSImportDeclaration:` 直接把节点置为 nil，所有 `import x from \"./m.js\"` 这类显式带 .js 扩展名的声明都会被静默丢弃，转换后既没有生成 import，也没有记录任何依赖，模块间引用关系丢失。",
+          "path": "internal/transformers/esmodule.go",
+          "from_line": 42,
+          "to_line": 42,
+          "matched_gt_indices": [
+            4
+          ],
+          "judge_reason": "1. Match — both flag that setting `JSImportDeclaration` to nil is incorrect and causes import loss.  \n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "JSDocImportTag 不再返回父节点，可能丢失 JSDoc import 的模块说明符解析\n原 switch 分支包含 ast.KindJSDocImportTag，现改为 ast.KindJSImportDeclaration，不在同一分支中处理 KindJSDocImportTag，且本 hunk 内未新增对该类型的任何处理，因此当 node 为 JSDoc import tag 内的字符串字面量时会走 default 返回 nil，调用方可能无法解析模块说明符，导致 go-to-definition、rename 或 import 补全等功能对 JSDoc import 失效。",
+          "path": "internal/ls/utilities.go",
+          "from_line": 23,
+          "to_line": 23,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "JSDoc @import 同时写默认和命名绑定时报 TS1363，TS 侧并不报错\n`/** @import Foo, { I } from \"./a\" */` 现在报 `error TS1363: A type-only import can specify a default import or named bindings, but not both.`，但 TS 侧期望基线没有这条错误：submoduleAccepted/conformance/importTag16.errors.txt.diff 显示 old 侧是 `<no content>`（0 个错误），本 MR 的 new 侧新增了这条 TS1363。TS 中 JSDoc `@import` 生成的导入声明不在文件语句列表里，不走这条语法检查，因此不报 TS1363；本次改动让 port 多出这条误报（旧基线是 TS2304 `Cannot find name` 系列）。",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag16.errors.txt",
+          "from_line": 1,
+          "to_line": 1,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "新增 KindJSImportDeclaration 后 IsImportDeclaration 未同步，多处 import 判断会漏掉 JSDoc @import\n本次为 JSDoc `@import` 新增了 KindJSImportDeclaration 节点（ast.go:4050 新增 NewJSImportDeclaration），但 ast.go:4080 的 IsImportDeclaration 仍只返回 node.Kind == KindImportDeclaration。所有用该谓词判断“这是不是 import 声明”的地方对 JSImportDeclaration 都返回 false：emitresolver 中“跳过 import 声明”的遍历（internal/checker/emitresolver.go:148）、checker 的 namespace import 判断（internal/checker/checker.go:14330）、语言服务里补全 import attributes 的判断（internal/ls/completions.go:2279）。同文件中同类 JS 变体都折进了谓词（IsTypeAliasDeclaration 见 ast.go:3712、IsExportAssignment 见 ast.go:4385），这里遗漏，导致新节点在按谓词分流的代码路径上被当作非 import 节点处理。",
+          "path": "internal/ast/ast.go",
+          "from_line": 4050,
+          "to_line": 4050,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a missing switch case for JSDocImportTag in ModuleSpecifier, generated discusses IsImportDeclaration not covering KindJSImportDeclaration.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "ModuleSpecifier 去掉 KindJSDocImportTag 分支后，对仍在 AST 里的 JSDocImportTag 直接 panic\nJS 文件解析时 JSDocImportTag 节点仍会被创建并留在 AST 中（ast.go:9548 NewJSDocImportTag，internal/parser/reparser.go:118 读取它，internal/api/encoder/encoder.go:675 仍会把该节点序列化给 API），且 ast.IsJSDocImportTag（ast.go:9577）仍对外导出。但 Node.ModuleSpecifier() 现在只接受 KindImportDeclaration、KindJSImportDeclaration、KindExportDeclaration，收到 JSDocImportTag 会走到 panic(\"Unhandled case in Node.ModuleSpecifier: KindJSDocImportTag\")，而不是返回 nil。仓库内当前唯一调用点 ls/completions.go:2281 有 IsImportDeclaration/IsExportDeclaration 守卫，因此暂时不会触发，但契约已从“支持”变成“panic”，后续任何遍历 JSDoc 标签取模块名的代码都会直接崩溃。",
+          "path": "internal/ast/ast.go",
+          "from_line": 754,
+          "to_line": 754,
+          "matched_gt_indices": [
+            0
+          ],
+          "judge_reason": "1. Match — both flag the panic risk when calling ModuleSpecifier() on JSDocImportTag nodes after removing that case from the switch.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "JSImportDeclaration 被直接丢弃，未转成 CommonJS require\nvisitTopLevel 遇到 ast.KindJSImportDeclaration 时直接返回 nil，节点被整体删除，既没有像 ImportDeclaration 那样转成 require 调用，也没有做任何校验。JSImportDeclaration 表示 JS 文件中的 import 声明，如果原样丢弃，该模块的依赖不会被加载，被导入的绑定也会变成未定义，生成代码在运行时引用这些绑定时会直接报错。",
+          "path": "internal/transformers/commonjsmodule.go",
+          "from_line": 66,
+          "to_line": 66,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref suggests deferring JSImportDeclaration to earlier passes for separation of concerns, while generated flags that the node is silently dropped without conversion to require.  \n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "类型基线中 @param { Foo } 解析结果退化为未解析的 default，而非接口 Foo\n该 hunk 将预期的类型输出从 `f : (foo: Foo) => void` / `foo : Foo` 改为 `(foo: default) => void` / `default`。在 `export default interface Foo` 的语境下，JSDoc 里写 `@param { Foo }` 应指向接口 `Foo`；现在基线的期望值变成了名为 `default` 的符号，说明类型解析（default export 的名字绑定）出现回归或被错误地接受为预期行为。该文件是 conformance 测试的参考基线，若此项是有意变更，则意味着编译器把 `Foo` 错误解析为默认导出的匿名名 `default`，导致用户代码中 JSDoc 类型引用失去原有语义，类型检查结果与文档/IDE 提示不一致。",
+          "path": "testdata/baselines/reference/submodule/conformance/importTag3.types",
+          "from_line": 18,
+          "to_line": 18,
+          "matched_gt_indices": [
+            13
+          ],
+          "judge_reason": "1. Match — both identify the regression from 'Foo' to 'default' in the type display and attribute it to incorrect handling of the default import symbol's local name.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "删掉 JSDocImportTag 分支后，ForEachDynamicImportOrRequireCall 无法再回报 JS 文件里 `@import` 的模块名\n本次删除了 `includeTypeSpaceImports && node.Kind == KindJSDocImportTag` 分支，函数体内剩下三个分支只识别 require() 调用、import() 调用和 import type 节点，没有任何分支处理 import 声明节点。唯一调用方 `collectExternalModuleReferences`（internal/parser/references.go:16-22）对 JS 文件传 includeTypeSpaceImports=true，并依赖回调把 moduleSpecifier 追加到 file.Imports。删除后只能指望 reparse 产出的 JSImportDeclaration（internal/parser/reparser.go:118-126）被 collectModuleReferences 扫到；如果该语句不在 file.Statements 顶层（例如 `@import` 写在非顶层语句的 JSDoc 上）或 reparse 没产出语句，这个模块名就不会进入 file.Imports，模块解析/类型解析会漏掉它。",
+          "path": "internal/ast/utilities.go",
+          "from_line": 2552,
+          "to_line": 2552,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses accessor safety for `KindJSImportDeclaration`, generated discusses missing handling of `@import` module names in `ForEachDynamicImportOrRequireCall`.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "GetExternalModuleName 不再处理 KindJSDocImportTag，传入该节点会 panic\n本次从 GetExternalModuleName 中删掉了 `case KindJSDocImportTag: return node.AsJSDocImportTag().ModuleSpecifier`，现在收到 JSDocImportTag 会落到函数末尾的 panic。而 JSDocImportTag 节点仍然存在（ast.go:9548 创建、parser/reparser.go:118 读取、encoder.go:675 序列化），作为 ast 包导出的工具函数，其可接受输入实际被收窄了。现有调用点（parser/references.go:27 有 IsAnyImportOrReExport 守卫，checker.go:4961/13814、transformers/utilities.go:280、printer/namegenerator.go:205）目前都只传 import/export 声明，属于潜在风险而非当前必现故障，但契约变化缺少注释说明。",
+          "path": "internal/ast/utilities.go",
+          "from_line": 1680,
+          "to_line": 1680,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a potential accessor mismatch for `KindJSImportDeclaration` in `IsDefaultImport`, while generated discusses removal of `KindJSDocImportTag` handling in `GetExternalModuleName` causing a panic and narrowed contract.",
+          "hit_new_gt": false
+        },
+        {
+          "note": "新增的 KindJSImportDeclaration 分支在 import elision 中永远不可达\nImportElisionTransformer 只在非 JS 文件上运行（transformer.go:59 的 importElisionEnabled 含有 !ast.IsInJSFile(sourceFile) 条件），而 KindJSImportDeclaration 只在 JS/JSX 文件的 JSDoc @import 解析时生成（parser/jsdoc.go:59 限定 scriptKind 为 JS/JSX 才调用 reparseTags，再经 reparser.go:123 的 NewJSImportDeclaration 创建）。因此把 JSImportDeclaration 加进这个 switch 不会在任何实际输入上命中，属于无效改动，还会让读者误以为 JSDoc import 的消除由这里负责。",
+          "path": "internal/transformers/importelision.go",
+          "from_line": 31,
+          "to_line": 31,
+          "matched_gt_indices": [
+            8,
+            12
+          ],
+          "judge_reason": "1. Match — both state that `KindJSImportDeclaration` should not reach `ImportElisionTransformer` because it is handled earlier (by `typeeraser.go`).\n2. Match — both identify the addition as redundant/unreachable due to prior processing by `typeeraser.go`.\n\n[1, 2]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "isElisionBlocked 里新增的 JSImportDeclaration 分支同样不可达\nisElisionBlocked 的调用点都在 importelision.go 的 visit 内（第 27、32、75 行等），而 visit 所在的 ImportElisionTransformer 只在非 JS 文件上运行（transformer.go:59 的 !ast.IsInJSFile 条件）；KindJSImportDeclaration 又只在 JS/JSX 文件里生成（parser/jsdoc.go:59、reparser.go:123）。因此第 169 行新增的 case 不会命中。另外如果将来误让 JSImportDeclaration 走到这里，第 172 行比较 ImportClause 指针的分支会正常返回，但前提仍是该变换器能拿到这类节点，目前做不到。",
+          "path": "internal/transformers/importelision.go",
+          "from_line": 169,
+          "to_line": 169,
+          "matched_gt_indices": [
+            8,
+            12
+          ],
+          "judge_reason": "1. Match — both state that `JSImportDeclaration` nodes are handled elsewhere (typeeraser.go) and should not reach `ImportElisionTransformer`.\n2. Match — both identify the `JSImportDeclaration` case as unreachable/redundant due to prior processing by typeeraser.go.\n\n[1, 2]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "printer 会把 JSDoc @import 节点当真实 import 语句打印，与模块转换里的删除策略相反\nemitStatement 新增的 KindJSImportDeclaration 分支会用 emitImportDeclaration 打印成一个真实的 `import type {X} from \"mod\";` 语句。但这个节点是 parser/reparser.go 从 JSDoc `@import` 标签合成出来的，文本范围落在注释内部，而 commonjsmodule.go:66 和 esmodule.go:42 又把它当作“不产生代码”直接删掉。两处策略相反：只要这类节点进入打印流程（例如对未经 TypeEraserTransformer 处理的语法树打印），输出里就会多出源文件中并不存在的 import 语句，和注释里的 `@import` 重复，产物失真。",
+          "path": "internal/printer/printer.go",
+          "from_line": 3956,
+          "to_line": 3956,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "JSImportDeclaration 走 UpdateImportDeclaration 重建会把节点 Kind 改成普通导入\n新增的 KindJSImportDeclaration 分支在第 269 行用 tx.factory.UpdateImportDeclaration 重建节点，而 UpdateImportDeclaration 内部固定创建 KindImportDeclaration（ast.go:4056 调用 NewImportDeclaration），一旦发生重建，JSDoc 生成的 JSImportDeclaration 就变成了普通 ImportDeclaration。目前这条路径被挡住：reparser.go:122 强制把 @import 的 ImportClause 置为 IsTypeOnly = true，第 273-275 行会把 ImportClause 直接消成 nil，第 266-267 行提前返回 nil。但这属于隐式依赖：若以后 @import 支持值导入或不再强制 type-only，位于 JSDoc 注释区间（reparser.go:124 的 Loc）的节点就会被重建成普通 import 声明，打印器对两种 Kind 都按 import 声明输出（printer.go:3956-3957），重复导入语句会被写进 JS 产物。",
+          "path": "internal/transformers/typeeraser.go",
+          "from_line": 258,
+          "to_line": 258,
+          "matched_gt_indices": [
+            9
+          ],
+          "judge_reason": "1. Match — both identify that KindJSImportDeclaration is incorrectly grouped with KindImportDeclaration and requires separate handling to avoid improper node reconstruction.\n\n[1]",
+          "hit_new_gt": true
+        }
+      ]
+    },
+    {
+      "instance_id": "elastic__elasticsearch@5e604e4",
+      "repo": "elastic/elasticsearch",
+      "comments": [
+        {
+          "note": "`LongToScaledFloat` performs `v / scalingFactor`. If `scalingFactor` can ever be 0 or non-finite, this will yield +/-Inf/NaN and silently propagate into blocks. Previously this risk existed too, but now that conversion is centralized it’s a good place to enforce invariants. Consider validating `scalingFactor` (finite and > 0) when building the mapper / block loader, or at least asserting here to fail fast.\n\n```suggestion\n                // consider validating scalingFactor is finite and > 0 earlier\n                return new BlockDocValuesReader.DoublesBlockLoader(name(), new BlockDocValuesReader.LongToScaledFloat(scalingFactor));\n```",
+          "path": "modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java",
+          "side": "right",
+          "from_line": 380,
+          "to_line": 380,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Edge case: `docs.count()` might be 0 (or `offset` might not be valid), which would make `docs.get(offset)` / `docs.get(docs.count() - 1)` throw. If the contract guarantees non-empty docs, please add an assertion (e.g., `assert docs.count() > 0`) and/or validate `offset < docs.count()` to prevent future misuse. Otherwise handle empty early (return an empty block or `null`).",
+          "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+          "side": "right",
+          "from_line": 1507,
+          "to_line": 1511,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Thread safety issue: lazy initialization of jumpDISI field is not synchronized. If multiple threads call tryReadDoubles concurrently, this could lead to race conditions or multiple initializations.",
+          "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+          "side": "right",
+          "from_line": 1512,
+          "to_line": 1521,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Correctness assumption: this optimization relies on `docs` being sorted ascending and unique. Using `lastDoc = docs.get(docs.count() - 1)` and comparing `valueCount == docs.count()` can produce wrong results if docs are unsorted or contain duplicates (the comment mentions duplicates can happen with enrich/lookup). Consider explicitly gating this fast-path behind a `docs` capability (sorted/unique) or performing a cheap check (at least when docs.count() is small) before trusting first/last arithmetic.",
+          "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+          "side": "right",
+          "from_line": 1522,
+          "to_line": 1534,
+          "file_semantic_match": true
+        },
+        {
+          "note": "In the direct path, `nullsFiltered` is forwarded to `tryReadDoubles`, but in the fallback path (`toDouble.readThenConvert`) null-filtering is not enforced (it appends nulls). Ensure this is consistent with the semantics of `nullsFiltered`: if `true` means docs are guaranteed to have values, then fallback should assert/throw similarly to other loaders, or at least assert when `advanceExact` is false. Otherwise behavior differences between direct and fallback implementations may slip through tests.",
+          "path": "server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java",
+          "side": "right",
+          "from_line": 542,
+          "to_line": 548,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Use '!' operator instead of '== false' for boolean comparison to follow standard Java conventions and improve readability.\n\n```suggestion\n                    if (!nullsFiltered) {\n```",
+          "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+          "side": "right",
+          "from_line": 1504,
+          "to_line": 1504,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Duplicate conversion logic in SortableShortToHalfFloat.convert: the array conversion method directly invokes HalfFloatPoint.sortableShortToHalfFloat instead of reusing the single-element convert method.",
+          "path": "server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java",
+          "side": "right",
+          "from_line": 377,
+          "to_line": 377,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "批量读取忽略 bitsPerOrd，ordinal 编码会被当成普通数值解码\n新加的 tryReadDoubles 在按块解码时直接调用 decoder.decode(valuesData, currentBlock)，没有像同文件的 longValue() 那样先判断 bitsPerOrd。当 maxOrd >= 0、bitsPerOrd != -1 时，块是用 decodeOrdinals 编码的；这里按普通数值解码会读错块，返回错误的 double 值或抛出解码异常。",
+          "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+          "from_line": 1547,
+          "to_line": 1547,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses empty docs/offset validation, generated discusses ordinal decoding with bitsPerOrd.\n2. No match — ref discusses thread safety of lazy initialization, generated discusses incorrect decoding of ordinal-encoded blocks.\n3. No match — ref discusses sorted/unique docs assumption, generated discusses missing bitsPerOrd check before decoding.\n4. No match — ref discusses boolean comparison style, generated discusses ordinal decoding logic.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "批量读取条件未扣除 offset，分页读取无法命中优化且可能返回错误位置数\n批量路径用 valueCount == docs.count() 判断，并把 docs.count() 传给 factory.doubles，但这一步读取的是从 docs[offset] 开始的剩余文档，正确数量应为 docs.count() - offset。offset > 0 时，唯一 doc 场景下 valueCount 最多是 docs.count() - offset，条件永远不成立，批量优化失效并额外推进 disi/jumpDISI；如果 Docs 含重复 docID，还可能满足条件并返回 docs.count() 个位置，超过调用方期望的 docs.count() - offset，触发位置数校验失败或数据错位。",
+          "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+          "from_line": 1534,
+          "to_line": 1534,
+          "matched_gt_indices": [
+            3
+          ],
+          "judge_reason": "1. No match — ref discusses empty docs/offset validation, generated discusses offset not being subtracted in batch read count.\n2. No match — ref discusses thread safety of lazy initialization, generated discusses incorrect count calculation with offset.\n3. Match — both address the correctness issue when docs contain duplicates, which can cause the fast-path condition to be wrongly satisfied and return incorrect results.\n4. No match — ref discusses boolean comparison style, generated discusses of",
+          "hit_new_gt": true
+        },
+        {
+          "note": "新方法把 expectedCount 直接当位置数，未校验 values 数组长度，越界要等到下游读取才暴露\n新增的 `doubles(double[] values, int expectedCount)` 直接把 `expectedCount` 传给 `newDoubleArrayVector` 作为块的位置数，但不校验 `values.length == expectedCount`。`DoubleArrayVector` 的构造器只保存这两个值，`getDouble(position)` 直接读 `values[position]`，因此一旦调用方传的数组比 expectedCount 短，块会对外声称有 expectedCount 个位置，直到后续算子按位置取值时才抛 ArrayIndexOutOfBoundsException，报错点离真正的问题源很远；传长数组则多出的元素永远读不到，却仍被 `ramBytesUsed()`（按 `values` 实际长度算）计入内存。而且 `expectedCount` 在本类其他方法（如 `doubles(int expectedCount)`）里只是 builder 的容量预估，并不能保证就是精确位置数，很容易被调用方误用。",
+          "path": "x-pack/plugin/esql/compute/src/main/java/org/elasticsearch/compute/lucene/read/DelegatingBlockLoaderFactory.java",
+          "from_line": 83,
+          "to_line": 83,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "断言消息把 nullsFiltered 拼成了 nullFiltered\n新增断言消息里的参数名少了一个 s，断言失败时会输出与实际参数名不一致的字段名，排查时按 nullsFiltered 搜索不到。",
+          "path": "server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java",
+          "from_line": 149,
+          "to_line": 149,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses null-filtering semantics in fallback path, generated discusses typo in assertion message parameter name.\n2. No match — ref discusses duplicate conversion logic, generated discusses typo in assertion message.\n\n[]",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "valkey-io__valkey@1379171",
+      "repo": "valkey-io/valkey",
+      "comments": [
+        {
+          "note": "If the `--rdma` flag is provided multiple times in the command line, `valkeyInitiateRdma()` will be called multiple times. Consider checking `if (!config.rdma)` before calling it to ensure initialization happens only once, or confirm that `valkeyInitiateRdma()` handles repeated calls gracefully.",
+          "path": "src/valkey-cli.c",
+          "side": "right",
+          "from_line": 2831,
+          "to_line": 2836,
+          "file_semantic_match": false
+        },
+        {
+          "note": "`valkeyInitiateRdma()` is called during option parsing and `exit(1)` on failure. This makes `--help`/usage behavior and unit/integration tooling more rigid, and can be surprising if parsing happens in contexts where a hard exit isn't desired. Prefer returning an error from `parseOptions` and letting caller handle exit/cleanup consistently. Also consider whether initialization should be idempotent (user passes `--rdma` multiple times) or delayed until connect.",
+          "path": "src/valkey-cli.c",
+          "side": "right",
+          "from_line": 2831,
+          "to_line": 2836,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The macro `valkey_build_and_install_module` is unused in the codebase and should be removed, as confirmed by `git grep` showing no references beyond its definition. The added RDMA dependency logic within it is unnecessary since the macro is never invoked.",
+          "path": "cmake/Modules/ValkeySetup.cmake",
+          "side": "right",
+          "from_line": 127,
+          "to_line": 127,
+          "file_semantic_match": false
+        },
+        {
+          "note": "$(RDMA_LIBS) is being added to FINAL_LIBS twice - once on the previous line and again here as part of the expanded value. This duplication could cause linking issues or warnings.",
+          "path": "src/Makefile",
+          "side": "right",
+          "from_line": 344,
+          "to_line": 344,
+          "file_semantic_match": true
+        },
+        {
+          "note": "`rdma` parameter is part of the public wrapper signature, but in the implementation it is effectively ignored when `USE_RDMA` is not enabled (the code falls back to TCP without warning). Consider either (1) validating `rdma` here and surfacing an error when RDMA is requested but not compiled in, or (2) gating the parameter behind `#ifdef USE_RDMA` to avoid a silent behavior change for callers.\n\nThis helps prevent confusing situations where `--rdma` (or caller code) sets `rdma=1` but the connection is actually TCP.",
+          "path": "src/cli_common.h",
+          "side": "right",
+          "from_line": 56,
+          "to_line": 56,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The `rdma` parameter added to `getValkeyContext` is redundant since RDMA configuration should be sourced globally from `config.rdma` (consistent with TLS handling), not passed as a function argument. Replace the parameter usage with `config.rdma` in the `valkeyConnectWrapper` call.",
+          "path": "src/valkey-benchmark.c",
+          "side": "right",
+          "from_line": 253,
+          "to_line": 253,
+          "file_semantic_match": false
+        },
+        {
+          "note": "`config.rdma` is newly added but not explicitly initialized here. If `config` isn't zero-initialized (depends on its definition/initialization elsewhere), this could lead to nondeterministic behavior (attempting RDMA when user didn't request it). Ensure it defaults to 0 (e.g., set in config init/reset path or define the static struct with explicit initializer).",
+          "path": "src/valkey-cli.c",
+          "side": "right",
+          "from_line": 221,
+          "to_line": 223,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "RDMA 分支中 writeHandler 释放客户端后，resetClient 仍写已释放内存\nresetClient 在 RDMA 模式下同步调用 writeHandler，而 writeHandler 在写失败时会 freeClient(c)；返回后 resetClient 继续执行 c->written = 0 与 c->pending = config.pipeline，对已释放的 client 结构体写入，属于释放后使用。触发路径：valkey-benchmark --rdma 跑默认 keepalive 模式（-k 1），某客户端在 resetClient 中写请求时 cliWriteConn 返回 -1 且 errno 不是 EAGAIN（如 ECONNRESET、EPIPE），writeHandler 走 freeClient(c) 分支后 resetClient 仍写 c。",
+          "path": "src/valkey-benchmark.c",
+          "from_line": 396,
+          "to_line": 396,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant `rdma` parameter, generated discusses use-after-free in RDMA write failure path.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "createClient 在把客户端加入 config.clients 之前调用 writeHandler，写失败会断言失败或释放后使用\ncreateClient 的 RDMA 分支在建连后立刻调用 writeHandler，但此时客户端还没加入 config.clients 链表（第 842 行才 listAddNodeTail）。若首次写请求失败（ECONNRESET/EPIPE 等），writeHandler 会调用 freeClient(c)，而 freeClient 里 listSearchKey(config.clients, c) 必然返回 NULL，assert(ln != NULL) 触发断言失败、listDelNode(NULL) 直接崩溃；即使不崩溃，createClient 后续 842-845 行还会继续使用已被释放的 c。",
+          "path": "src/valkey-benchmark.c",
+          "from_line": 834,
+          "to_line": 834,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant `rdma` parameter, generated discusses use-after-free/assertion failure in `createClient` RDMA branch.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "benchmark 集群模式忽略 --rdma：集群客户端走 TCP，但事件处理仍按 RDMA 分支执行\ncreateClient 只在 !is_cluster_client 时才把 config.rdma 赋给局部 rdma，集群分支保持 rdma = 0，因此 --cluster --rdma 时集群客户端实际用 TCP 建连；而 resetClient（第 395 行）和 createClient（第 833 行）判断的是全局 config.rdma，会把这些 TCP 连接当 RDMA 处理，跳过 AE_WRITABLE 注册改为同步调用 writeHandler，行为与普通 TCP 模式不一致。同时 fetchClusterConfiguration、fetchClusterSlotsConfiguration、集群节点 getServerConfig 与 fcall 初始化也都传 0，集群模式下的 RDMA 实际未生效。",
+          "path": "src/valkey-benchmark.c",
+          "from_line": 661,
+          "to_line": 661,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant `rdma` parameter in `getValkeyContext`, generated discusses cluster mode ignoring `--rdma` and inconsistent RDMA handling in `createClient`/`resetClient`.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "RDMA 分支先调用 writeHandler，再重置 c->written/c->pending，导致新一轮请求初始化与写位置错乱\nwriteHandler 靠 c->written == 0 判断是否是一轮新请求（此时才累加 requests_issued、重置 start 时间、重新生成随机 key），并用 c->written 计算待写偏移。RDMA 分支在重置这两个字段之前就调用了 writeHandler：若上一轮发生过部分写，c->written 残留非 0，新一轮请求会跳过 requests_issued 计数与 start 时间重置（延迟统计把上一轮起点算进来，-n 请求数少计可能跑不停），并且从残留偏移开始写、把命令缓冲区尾部重复发给服务端。",
+          "path": "src/valkey-benchmark.c",
+          "from_line": 400,
+          "to_line": 400,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant `rdma` parameter in `getValkeyContext`, generated discusses RDMA write ordering and state reset in `writeHandler`.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "未定义 USE_RDMA 时传入 rdma=1 会让 options 保持全零直接进入连接\nvalkeyConnectWrapper 新增 rdma 分支后，当调用方传入 rdma 非零而本文件未启用 USE_RDMA 时，分支内的 VALKEY_OPTIONS_SET_RDMA 被预处理掉，options 维持 {0} 初始化且不再执行 VALKEY_OPTIONS_SET_TCP，函数随后不会为 options 设置任何地址和端口，直接进入 valkeyConnect 调用，连接会以无效参数失败或连向未初始化地址，而不是明确报错不支持 RDMA。",
+          "path": "src/cli_common.c",
+          "from_line": 437,
+          "to_line": 437,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "libvalkey_rdma.a 排在 libvalkey.a 之后，静态库链接顺序与依赖方向相反\ncli/benchmark 的链接命令（527、531 行）是「libvalkey.a 在前，$(FINAL_LIBS)/$(RDMA_CLIENT_LIBS) 在后」，因此 352 行定义的 libvalkey_rdma.a 排在 libvalkey.a 之后。rdma.c 依赖 libvalkey.a 中的 valkey 核心符号（如 valkeyContextUpdateConnectTimeout、valkeyConnectTimeoutMsec、valkeyContextRegisterFuncs、valkeySetError 等）；静态库按从左到右解析，正确顺序应与 deps/libvalkey/Makefile:234 的 $(RDMA_STLIB) $(STLIBNAME) 及 ValkeySetup.cmake:94 的 valkey::valkey_rdma valkey::valkey 一致。",
+          "path": "src/Makefile",
+          "from_line": 352,
+          "to_line": 352,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses duplicate addition of $(RDMA_LIBS) to FINAL_LIBS, generated discusses static library link order dependency direction.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "valkey-tls.so 被额外链接 RDMA 客户端库，带来无关的运行时依赖\n519 行把 $(RDMA_CLIENT_LIBS) 追加到 valkey-tls.so 的链接命令，但该模块源码是 tls.c（服务端 TLS 传输模块），不引用 libvalkey_rdma 的任何符号；客户端 RDMA API 只在 cli_common.c/valkey-cli/valkey-benchmark 使用。RDMA_CLIENT_LIBS 里的 $(RDMA_LIBS) 是普通的 -lrdmacm -libverbs 参数，未使用 --as-needed 时会真实写进 valkey-tls.so 的 DT_NEEDED。",
+          "path": "src/Makefile",
+          "from_line": 519,
+          "to_line": 519,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses duplicate linking of RDMA_LIBS in FINAL_LIBS, generated discusses unnecessary runtime dependency of valkey-tls.so on RDMA client libraries.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "RDMA_LIBS 在同一分支被重复追加，客户端静态库也被塞进全局 FINAL_LIBS\n333-338 行定义的 RDMA_LIBS 在 343 行已加入 FINAL_LIBS，新增 344 行又追加了一次 $(RDMA_LIBS)，同一链接参数出现两遍。同时 FINAL_LIBS 还被 valkey-server（495 行）和单元测试（503 行）复用，而 libvalkey_rdma.a 是客户端库，只有 valkey-cli/valkey-benchmark 需要它。",
+          "path": "src/Makefile",
+          "from_line": 344,
+          "to_line": 344,
+          "matched_gt_indices": [
+            3
+          ],
+          "judge_reason": "1. Match — both flag the duplicate addition of $(RDMA_LIBS) to FINAL_LIBS on line 344.\n\n[1]",
+          "hit_new_gt": true
+        },
+        {
+          "note": "USE_RDMA 时把客户端 RDMA 库链接到 valkey-server 等所有可执行文件\n92-95 行在 valkey_build_and_install_bin 宏里无条件给每个可执行文件加 valkey::valkey_rdma 和 valkey::valkey。该宏同时用于 valkey-server（src/CMakeLists.txt:14），而服务端 RDMA 代码是 src/rdma.c，模块模式下更是独立的 valkey-rdma 目标（src/CMakeLists.txt:62-71），并不调用 libvalkey 的客户端 RDMA API；需要它的是 valkey-cli 和 valkey-benchmark。valkey_rdma 以 LINK_PRIVATE 携带 RDMACM/IBVERBS 依赖（deps/libvalkey/CMakeLists.txt:251），因此 valkey-server 会无谓地链接 librdmacm/libibverbs。",
+          "path": "cmake/Modules/ValkeySetup.cmake",
+          "from_line": 94,
+          "to_line": 94,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses removing an unused macro, generated discusses unnecessary linking of RDMA libraries to valkey-server.\n\n[]",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "ClickHouse__ClickHouse@40a4654",
+      "repo": "ClickHouse/ClickHouse",
+      "comments": [
+        {
+          "note": "The log statement unnecessarily reloads the file state via `file_status->state.load()` when the already-loaded `state` variable is available, causing redundant atomic operations. Use the existing `state` variable in the log call instead.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+          "side": "right",
+          "from_line": 233,
+          "to_line": 234,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The error handling for ZooKeeper multi requests lacks a condition to address cases where the overall request fails despite all individual operations succeeding (ZOK status), causing an unreachable assertion. Implement a specific check for this scenario and set a descriptive failure reason.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+          "side": "right",
+          "from_line": 327,
+          "to_line": 327,
+          "file_semantic_match": false
+        },
+        {
+          "note": "After dynamic_cast, the code should check if get_response is nullptr before dereferencing it. Although the cast should succeed when error is ZOK, it's safer to add a nullptr check to prevent undefined behavior in edge cases.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.cpp",
+          "side": "right",
+          "from_line": 268,
+          "to_line": 271,
+          "file_semantic_match": false
+        },
+        {
+          "note": "The assertion that processed_rows > 0 may not always hold true. If cancellation occurs immediately after a file begins processing but before any rows are read, processed_rows could be 0. This would cause a crash in debug builds due to chassert, creating inconsistent behavior between debug and release builds. Consider handling the case where processed_rows == 0 explicitly rather than asserting.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+          "side": "right",
+          "from_line": 488,
+          "to_line": 488,
+          "file_semantic_match": false
+        },
+        {
+          "note": "In the `reader` branch you assume `processed_files.back()` exists and is Processing. If `reader` can ever be non-null while `processed_files` is empty (e.g., due to future refactors or error paths), this will be UB. Consider guarding with `chassert(!processed_files.empty())` before accessing `.back()` to make the invariant explicit.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+          "side": "right",
+          "from_line": 527,
+          "to_line": 533,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Logic issue in commit method: Files in Processing state should not reach commit phase. Also, cancelled files should use a different error message than insertion failures.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+          "side": "right",
+          "from_line": 677,
+          "to_line": 689,
+          "file_semantic_match": false
+        },
+        {
+          "note": "In `commit()`, `FileState::Processing` is treated as an error only when `insert_succeeded` is true; otherwise it is marked failed. This means a partially processed/in-flight file during failed insert will be set Failed with `reduce_retry_count=false`, potentially making it retry without reducing attempts. Verify this matches desired semantics; often partially-read files should reduce retry count (or be returned for retry) to avoid infinite loops on persistent read errors.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+          "side": "right",
+          "from_line": 677,
+          "to_line": 689,
+          "file_semantic_match": true
+        },
+        {
+          "note": "The reviewer suggests replacing the MULTI_READ feature flag implementation with `zk_client->tryGet()` using a vector of paths to eliminate response casting and improve code clarity. This approach would simplify the metadata retrieval logic while maintaining the same functionality.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.cpp",
+          "side": "right",
+          "from_line": 252,
+          "to_line": 252,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Consider catching specific exception types instead of using catch-all (...). While the current implementation properly logs and handles the error, catching specific exceptions (e.g., std::exception, DB::Exception) would be more aligned with best practices and could allow for more targeted error handling if needed in the future.",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+          "side": "right",
+          "from_line": 599,
+          "to_line": 609,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "删掉 check 请求后 request_index 没跟着收缩，错误分支全部对错了请求\nsetProcessedImpl 里删除了 makeCheckRequest，multi 事务现在只有 3 个请求，但 request_index 仍然按 4 个请求编号，导致后面判断失败原因时读到了错误的响应。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueUnorderedFileMetadata.cpp",
+          "from_line": 133,
+          "to_line": 133,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "SET_PROCESSED_PATH 映射到下标 3，超出 responses 大小导致断言失败或越界读\nprocessing_id_version 存在时 multi 只有 3 个请求，request_index[SET_PROCESSED_PATH]=3 会让 is_request_failed 去读 responses[3]。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueUnorderedFileMetadata.cpp",
+          "from_line": 190,
+          "to_line": 190,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "resetProcessing 的请求下标比实际请求数多 1，会话过期这一正常场景会抛 LOGICAL_ERROR 并越界访问\nresetProcessing() 里 requests 只 push 了两个 remove 请求（下标 0、1），但下标常量仍按旧的「先 check 再 remove」布局写成 0/1/2。结果：分支 2（remove_processing_id_path_idx = 1）实际指向删除 ephemeral 的 processing 节点，会话过期后该节点已被 Keeper 删除、remove 返回 ZNONODE，本应属于「正常」却被打成 unexpected_error 并抛 LOGICAL_ERROR；分支 3（remove_processing_path_idx = 2）访问 responses[2]，而 responses 只有 2 个元素，debug 下 chassert 失败、release 下越界读取。commit() 因此中断，processed_files 中剩余文件不会被提交。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+          "from_line": 281,
+          "to_line": 281,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant atomic load in logging, generated discusses incorrect request indices causing out-of-bounds access and LOGICAL_ERROR.\n2. No match — ref discusses missing error handling for ZOK multi request failure, generated discusses index mismatch in resetProcessing causing ZNONODE misclassification and out-of-bounds access.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "给 max_loading_retries 为 0 时永远不可重试的条件加了 retries 非零判断，导致达到重试上限的失败文件被重新处理\n新条件在 `file_status->retries >= max_loading_retries` 之前加了 `file_status->retries` 非零判断。当 max_loading_retries 配置为 0（表示有错就不重试，且失败后 retries 为 0）时，该条件不成立，Failed 状态的文件会被 setProcessing 接受，从而无限重试永远失败的文件，或破坏“不重试”的语义。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+          "from_line": 229,
+          "to_line": 229,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant atomic load in logging, generated discusses retry logic for max_loading_retries=0.\n2. No match — ref discusses ZooKeeper multi request error handling, generated discusses retry condition semantics.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "setFailed 里 resetProcessing 的 SCOPE_EXIT 会清零 processed_rows/processing_start_time，queue_log 丢失失败文件的关键信息\nresetProcessing() 新加的 SCOPE_EXIT 无条件调用 file_status->reset()，把 state、processing_start_time、window、processed_rows、retries 全部清零；而 setFailed() 在 resetProcessing() 之后才调用 file_status->onFailed()，commit() 再紧接着拿这个 FileStatus 写 system.s3queue_log。于是失败文件（读取出错、取消、插入失败）在队列日志里 rows_processed 恒为 0、processing_start_time 为 0，排查时看不到处理了多少行、从什么时候开始。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.cpp",
+          "from_line": 268,
+          "to_line": 268,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses redundant atomic load in logging, generated discusses resetProcessing clearing failure metadata before queue_log write.\n2. No match — ref discusses ZooKeeper multi request error handling, generated discusses loss of failure info in queue_log due to SCOPE_EXIT reset.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "删掉 check 请求后 setProcessedImpl 的下标全部错位：会话过期会抛 LOGICAL_ERROR，越界读 responses[3]\nsetProcessedRequests 删掉了 processing_node_id_path 的 makeCheckRequest，现在请求列表是 [0]=set/create processed 节点、[1]=删除 processing_id（带版本）、[2]=删除 processing 节点，但 setProcessedImpl 里的 RequestType 枚举仍是 CHECK_PROCESSING_ID_PATH=0 / REMOVE_PROCESSING_ID_PATH=1 / REMOVE_PROCESSING_PATH=2 / SET_MAX_PROCESSED_PATH=3，逐条错位。带版本的 remove（index 1）失败（会话过期或其它副本接管，response 为 ZBADVERSION，其后的 index 2 得到 ZRUNTIMEINCONSISTENCY）时，会被 `is_request_failed(REMOVE_PROCESSING_PATH)`（=responses[2]）捕获并置 unexpected_error，抛 LOGICAL_ERROR 而不是按「版本变化属正常」处理；`is_request_failed(SET_MAX_PROCESSED_PATH)`（=responses[3]）在只有 3 个响应时是越界访问，「Will retry」分支实际失效。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.cpp",
+          "from_line": 434,
+          "to_line": 434,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses nullptr check after dynamic_cast, generated discusses request index misalignment after removing check request.\n2. No match — ref suggests using tryGet() for code clarity, generated discusses incorrect RequestType enum mapping and out-of-bounds access.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "processed 节点存在但数据为空时，MULTI_READ 分支会让 setProcessingImpl 陷入无限重试循环\nMULTI_READ 分支里，processed 节点存在但 data 为空时不设置 processed_node（has_value() 为 false），后续就会走 addCheckNotExistsRequest(processed_node_path)，而节点其实存在，事务必然失败并命中 check_max_processed_path 的 continue 分支，while(true) 无限循环、持续向 Keeper 发写请求，这个文件永远处理不了。旧的非 MULTI_READ 路径 getMaxProcessedFile 对空节点返回 true 并用它的 stat.version 做 check，不会死循环。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.cpp",
+          "from_line": 271,
+          "to_line": 271,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses nullptr check after dynamic_cast, generated discusses infinite retry loop on empty processed node.\n2. No match — ref suggests refactoring to tryGet() for clarity, generated discusses a logic bug causing infinite loop.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "非 MULTI_READ 分支把 failed 节点检查嵌在 processed 节点存在之后，与 MULTI_READ 分支语义不一致\nMULTI_READ 分支里 failed_node_path 的存在性检查独立于 processed 节点（responses[1]）。else 分支却把 zk_client->exists(failed_node_path) 放在 if (getMaxProcessedFile(...)) 内部：队列里还没有 processed 节点时（例如第一个文件就永久失败）不会做这个检查，只能等后面的写事务里 addCheckNotExistsRequest(failed_node_path) 失败后才发现。两条分支行为不一致，且旧版 Keeper 上每次尝试都多一轮写事务往返。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.cpp",
+          "from_line": 291,
+          "to_line": 291,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses a potential nullptr dereference after dynamic_cast, generated discusses inconsistent failed node checking between MULTI_READ and non-MULTI_READ branches.\n2. No match — ref suggests refactoring to use tryGet() for code clarity, generated discusses semantic inconsistency in failed node existence checks.\n\n[]",
+          "hit_new_gt": false
+        },
+        {
+          "note": "读取出错时不再区分已读行数，一律 return {}：部分行已写入，文件又被重试，产生重复或残缺数据\npull 抛异常后新代码无条件 return {}（旧代码在 file_status->processed_rows != 0 时会重新抛出，让整个 INSERT 失败回滚）。现在已读取并返回给 pipeline 的行会照常写入目标表，同时该文件被 commit 记为 ErrorOnRead 并 setFailed(..., reduce_retry_count=true)：loading_retries>0 时文件随后重试，已写入的那部分行会重复；loading_retries=0 时文件被永久标记失败，但前半部分数据已经留在目标表里、后半部分永久丢失，而且整个查询以成功结束、不抛任何异常。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueSource.cpp",
+          "from_line": 608,
+          "to_line": 608,
+          "matched_gt_indices": [
+            6
+          ],
+          "judge_reason": "1. No match — ref discusses a debug assertion crash when processed_rows == 0, generated discusses data duplication/loss when read errors occur after partial processing.\n2. No match — ref discusses potential UB from accessing processed_files.back() without checking emptiness, generated discusses retry/commit semantics after read failure.\n3. No match — ref discusses Processing state reaching commit and error message differentiation, generated discusses partial data being committed and file retried",
+          "hit_new_gt": true
+        },
+        {
+          "note": "头文件残留已无定义的 setProcessedImpl(bool) 声明\n这个带 bool 参数的重载在 .cpp 里已经删除，头文件却还声明着，形成只有声明没有定义的死声明。",
+          "path": "src/Storages/ObjectStorageQueue/ObjectStorageQueueUnorderedFileMetadata.h",
+          "from_line": 31,
+          "to_line": 31,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    },
+    {
+      "instance_id": "timescale__timescaledb@f84194c",
+      "repo": "timescale/timescaledb",
+      "comments": [
+        {
+          "note": "Error-path resource leak risk: bulk_writer_build allocates bistate/indexstate/estate; current functions (compress_chunk/decompress_chunk) do not wrap work in PG_TRY/PG_CATCH to ensure bulk_writer_close (and row_compressor_close/row_decompressor_close) runs on ERROR. Consider PG_TRY/PG_CATCH or ResourceOwner-based cleanup to avoid leaking executor state / bulk insert state on failures.",
+          "path": "tsl/src/compression/compression.c",
+          "side": "right",
+          "from_line": 300,
+          "to_line": 300,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential memory leak: `row_compressor->per_row_ctx` is allocated in `row_compressor_init` but is not deleted here. \n\nAlthough `MemoryContextReset` is called on it during execution, the context itself should be deleted when the compressor is closed to avoid leaking the context structure itself (and any remaining allocated memory blocks).",
+          "path": "tsl/src/compression/compression.c",
+          "side": "right",
+          "from_line": 1268,
+          "to_line": 1270,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Consider initializing `row_compressor->out_desc` to NULL in `row_compressor_close` after freeing to prevent accidental reuse, aligning with defensive coding practices.",
+          "path": "tsl/src/compression/compression.c",
+          "side": "right",
+          "from_line": 1269,
+          "to_line": 1269,
+          "file_semantic_match": false
+        },
+        {
+          "note": "AttrMap initialization: build_decompress_attrmap doesn't explicitly initialize attrMap->attnums[] for unmatched columns; depending on make_attrmap implementation, entries could be 0 and later treated as a real attnum. Recommend setting all entries to InvalidAttrNumber before populating, and ensure downstream checks AttributeNumberIsValid().",
+          "path": "tsl/src/compression/compression.c",
+          "side": "right",
+          "from_line": 1359,
+          "to_line": 1361,
+          "file_semantic_match": true
+        },
+        {
+          "note": "Non-count metadata columns are unnecessarily processed by searching non-compressed attributes despite guaranteed absence. Implement metadata prefix checks to skip these columns immediately and avoid wasted iterations.",
+          "path": "tsl/src/compression/compression.c",
+          "side": "right",
+          "from_line": 1378,
+          "to_line": 1378,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Missing assertion to verify compressed chunk relation ID matches settings before row compressor initialization. The code should validate `compressed_chunk_rel->rd_id` equals `settings->fd.compress_relid` to prevent potential mismatch errors during compression.",
+          "path": "tsl/src/compression/recompress.c",
+          "side": "right",
+          "from_line": 259,
+          "to_line": 263,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential resource leak: If row_decompressor_decompress_row_to_table() throws an error, the BulkWriter resource allocated by bulk_writer_build() will not be cleaned up since bulk_writer_close() is only called in the normal path. Consider using PG_TRY/PG_FINALLY or ensuring cleanup happens on all error paths.",
+          "path": "tsl/src/hypercore/hypercore_handler.c",
+          "side": "right",
+          "from_line": 1946,
+          "to_line": 1948,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Add assertion to verify new_compressed_rel->rd_id equals settings->fd.compress_relid before row compressor initialization to ensure correct relation is being operated on.",
+          "path": "tsl/src/hypercore/hypercore_handler.c",
+          "side": "right",
+          "from_line": 2194,
+          "to_line": 2194,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Potential resource leak: If row_compressor_append_sorted_rows() throws an error, the BulkWriter resource allocated by bulk_writer_build() will not be cleaned up since bulk_writer_close() is only called in the normal path. Consider using PG_TRY/PG_FINALLY or ensuring cleanup happens on all error paths.",
+          "path": "tsl/src/hypercore/hypercore_handler.c",
+          "side": "right",
+          "from_line": 2198,
+          "to_line": 2204,
+          "file_semantic_match": false
+        },
+        {
+          "note": "Add assertion to validate compressed relation ID matches settings before row compressor initialization: `Assert(compressed_rel->rd_id == settings->fd.compress_relid);`",
+          "path": "tsl/src/hypercore/hypercore_handler.c",
+          "side": "right",
+          "from_line": 3799,
+          "to_line": 3799,
+          "file_semantic_match": false
+        }
+      ],
+      "generated_comments": [
+        {
+          "note": "row_compressor_append_row 前向声明仍是 static，与新的非 static 定义冲突，编译不过\n本次把 1084 行的定义从 `static void` 改成了 `void`，又在 compression.h 加了 extern 声明，但同文件 129 行的前向声明没有一起改，仍是 `static void row_compressor_append_row(...)`。同一个编译单元里，同一函数先出现 internal linkage 声明、后出现 external linkage 定义，GCC 会直接报 “non-static declaration of 'row_compressor_append_row' follows static declaration”，compression.c 无法编译。另外全仓库只有 compression.c:1024 一处调用，导出本身也没有必要。",
+          "path": "tsl/src/compression/compression.c",
+          "from_line": 1084,
+          "to_line": 1084,
+          "matched_gt_indices": [],
+          "judge_reason": "1. No match — ref discusses error-path resource leaks in bulk_writer/compressor cleanup, generated discusses static vs. non-static linkage conflict.\n2. No match — ref discusses memory leak of per_row_ctx, generated discusses forward declaration linkage mismatch.\n3. No match — ref discusses defensive NULL initialization after free, generated discusses static declaration conflict.\n4. No match — ref discusses AttrMap initialization for unmatched columns, generated discusses linkage error from incon",
+          "hit_new_gt": false
+        },
+        {
+          "note": "decompress 侧 AttrMap 的映射方向与标准相反，内层环绕扫描难以理解\n标准 AttrMap 的约定是「结果（output）元组第 i 个属性 → 输入（input）元组的 attnum」，元素下标是结果列偏移。这里把它反过来用：数组下标和长度都按压缩表（此处形参名为 out 侧）计，元素值是压缩表列在非压缩表里的 attnum，命名上又把压缩表叫 compressed_desc、非压缩表叫 noncompressed_desc，与唯一调用点 build_decompressor(out_desc, in_desc) 的 in/out 语义正好相反。再加上 1354/1383-1385 行的 `nextindesc` 在非压缩表上做环绕式扫描（每个压缩列都要把对方整张描述符扫一遍，复杂度和可读性都差），阅读者很难确认下标基准和有效值含义。",
+          "path": "tsl/src/compression/compression.c",
+          "from_line": 1347,
+          "to_line": 1347,
+          "matched_gt_indices": [
+            3
+          ],
+          "judge_reason": "1. No match — ref discusses error-path resource leak cleanup, generated discusses AttrMap mapping direction and scan complexity.\n2. No match — ref discusses memory leak in row_compressor_close, generated discusses AttrMap semantics and readability.\n3. No match — ref suggests defensive NULL initialization, generated discusses reversed mapping and naming confusion.\n4. Match — both concern AttrMap initialization and validity of attnums[] entries.\n5. No match — ref suggests skipping metadata columns",
+          "hit_new_gt": true
+        },
+        {
+          "note": "writer 未初始化，提前返回路径可能关闭未初始化的 BulkWriter\n在 decompress_batches_scan 中，`BulkWriter writer;` 声明后未初始化，而 `writer = bulk_writer_build(out_rel, 0);` 只在 `!decompressor_initialized` 分支内于新侧 521–529 处赋值（在扫描开始后的循环里）。若循环因 `skip_current_tuple` 提前在首次初始化之前命中（或函数在首次初始化前退出），`bulk_writer_close(&writer)` 会作用于未初始化的栈变量，关闭/释放未定义指针，属于空值/未初始化内存错误。",
+          "path": "tsl/src/compression/compression_dml.c",
+          "from_line": 429,
+          "to_line": 429,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "结果失败分支未走 write_logical_replication_msg_decompression_end 且关闭 writer\n当 `result == TM_Ok` 判断失败进入 581–586 的错误分支时，调用了 `row_decompressor_close` 与 `bulk_writer_close`，但此前 568 已经开启 `write_logical_replication_msg_decompression_start()`，该分支未调用 `..._end()` 就 report_error，可能留下一段未闭合的逻辑复制消息。",
+          "path": "tsl/src/compression/compression_dml.c",
+          "from_line": 590,
+          "to_line": 590,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        },
+        {
+          "note": "结构体里新增了 AttrMap 字段，但头文件没有包含 <access/attmap.h>\nRowDecompressor 新增 `AttrMap *attrmap;`，而 compression.h 的 include 列表只补了 `<access/attnum.h>`，没有 `<access/attmap.h>`。AttrMap 定义目前在 compression.h 里只是被别的头文件间接带进来的（compression.c 自己在 diff 中显式补了 attmap.h），其它包含 compression.h 的文件（compression_dml.c、recompress.c、hypercore_handler.c）会被动依赖这种传递包含，一旦头文件顺序调整或 Postgres 版本变化就会报未知类型。",
+          "path": "tsl/src/compression/compression.h",
+          "from_line": 154,
+          "to_line": 154,
+          "matched_gt_indices": [],
+          "judge_reason": "",
+          "hit_new_gt": false
+        }
+      ]
+    }
+  ]
+}
