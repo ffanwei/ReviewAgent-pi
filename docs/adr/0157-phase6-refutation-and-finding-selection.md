@@ -144,3 +144,20 @@
 - **离线过滤参数复核（不重跑 judge）**：当前 889 条拼接结果上，除 `findingSelection.dropReasonCodes=["style_nit"]` 微弱 +0.2 B（噪声内）外，`minSalience`、`minSalienceByReasonCode`、`maxPerPr`、`confidence.min`、按 severity/category 或建议关键词过滤都会降低 B；保持缺省不过滤。
 - **CRB offline 50 PR（neutral 配置 + CRB 口径放宽 boundary/mrSkip=null、maxShards=40、repair 开启；`deepseek-v4-pro` 单判官）**：501 findings、44.90M token、均时 200s；strict 21.8/68.3/F2 47.9、core 23.3/65.2/F2 47.9、all 24.8/64.7/F2 49.0。相对 12-19 precision 基线（strict F2 50.9 / core 50.2 / all 48.9）strict −3.0、core −2.3、all +0.1；同样是召回上升、精确率下降，且基线为旧代码口径，非单变量对照。
 - 归档：`bench/reviewAgent-bench/results/2026-12-29-aacr-v21-neutral-language-full/`、`bench/reviewAgent-bench/results/2026-12-29-crb-precision-neutral/`。
+
+## 修订（2026-12-29，生产默认 `confidence.min=0.55` + P3 可读性/可维护抑制）
+
+- **决策**（用户决策）：`limits.confidence.min` 缺省由 0 改为 **0.55**，并配合 ADR-0140 修订后的
+  `genericReview.suppress.rules` 缺省（P3 可读性/可维护）作为生产降噪默认；`config init` 模板与
+  `PiAgent.example.jsonc` 同步。置信度门在选择层生效的 MR diff 主路径上由 findingSelection 执行
+  （`enforce` 下移出 `reviews_all`），其余路径仍只在呈现层过滤。
+- **依据**（同集合 AACR v2.1 neutral 离线复算，不重跑 judge）：完整 r2 从 867 条 → 458 条
+  （P 32.2→40.0、R 38.6→25.7、B 35.1→31.3）；r1 从 904→480 条（P 38.5、R 25.3、B 30.6）；
+  10 语言拼接从 889→479 条（P 40.3、R 26.7、B 32.1）。CRB neutral 50 PR 离线复算（近似映射）：
+  501→303 条，core F2 47.9→51.7、strict 52.7、all 50.3（单独 0.55 为 core 50.1，单独 P3 过滤为
+  core 50.2）。相比当前 neutral 默认意见量约减半、精确率升至约 40%，代价是 AACR 召回与 B 明显下降；
+  与 12-27 旧生产默认（535 条 / P 36.1 / R 26.3 / B 30.5）相比，意见更少、P 更高、B 略高。
+- **口径说明**：上一段 2026-12-29 全量验证中的“保持缺省不过滤”是 **AACR B 最优**结论；本修订按
+  生产用户误报接受度优先调整默认，不改变该评测事实。进行 benchmark/召回评测时应显式配置
+  `limits.confidence.min: 0` 并将 `genericReview.suppress.rules: []`，以恢复 unfiltered 口径。
+- **回滚**：`limits.confidence.min: 0`（并清空 genericReview 缺省规则）即恢复 2026-12-26/12-28 口径。

@@ -113,8 +113,8 @@ const DOTTED_TOOL_NAMES = [
 
 /**
  * 无规则包、缺省配置下的审计顶层键序（ledger 恒投影、ruleSkill/skillPassLog 恒为数组）。
- * `genericReview` 键只在配置了抑制规则时出现：缺省规则为空（ADR-0140 修订 2026-12-26），
- * 位置见下一个用例。
+ * 2026-12-29 起缺省 genericReview 有 P3 可读性/可维护抑制规则（ADR-0140 修订），
+ * 因此 `genericReview` 键恒位于 toolBudget 与 coverage 之间。
  */
 const AUDIT_KEYS = [
   "runId",
@@ -139,6 +139,7 @@ const AUDIT_KEYS = [
   "ruleSkill",
   "skillPassLog",
   "toolBudget",
+  "genericReview",
   "coverage",
   "usageLedger",
 ];
@@ -220,8 +221,11 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局
   // 审计文件：顶层键序 + 请求面 + 恒投影的 ledger
   const audit = readAudit(auditPath);
   expect(Object.keys(audit)).toEqual(AUDIT_KEYS);
-  // 缺省不抑制：审计里没有 genericReview 键（与显式 rules: [] 相同）。
-  expect("genericReview" in audit).toBe(false);
+  // 缺省抑制 P3 可读性/可维护：即使零命中，genericReview 留痕仍在（dropped = 0）。
+  expect(audit.genericReview).toMatchObject({
+    policy: { rules: DEFAULT_REVIEW_RUNTIME.limits.genericReview.suppress.rules },
+    dropped: 0,
+  });
   expect(audit.ledger).toEqual([]);
   expect(audit.ruleSkill).toEqual([]);
   expect(audit.skillPassLog).toEqual([]);

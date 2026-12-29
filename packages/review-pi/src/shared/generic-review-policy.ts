@@ -27,6 +27,15 @@ interface CandidateShape {
   readonly category?: unknown;
 }
 
+/** 模型偶发的非 canonical 中文类别别名：匹配配置规则时按 canonical 类别处理。 */
+const CATEGORY_ALIASES: Readonly<Record<string, string>> = {
+  可维护性: "可维护",
+};
+
+function canonicalCategory(category: string): string {
+  return CATEGORY_ALIASES[category] ?? category;
+}
+
 function readShape(item: unknown): CandidateShape {
   return typeof item === "object" && item !== null ? (item as CandidateShape) : {};
 }
@@ -60,10 +69,11 @@ export function filterGenericSuggestions<T>(
     const shape = readShape(item);
     const severity = typeof shape.severity === "string" ? shape.severity : "";
     const category = typeof shape.category === "string" ? shape.category : "";
+    const canonical = canonicalCategory(category);
     const hit = compiled.some(
       (rule) =>
         rule.severities.has(severity) &&
-        (rule.categories.size === 0 || rule.categories.has(category)),
+        (rule.categories.size === 0 || rule.categories.has(canonical)),
     );
     if (!hit) {
       kept.push(item);

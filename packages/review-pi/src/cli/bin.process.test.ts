@@ -383,6 +383,10 @@ function minimalConfigText(options: RunBinOptions): string {
       limits: {
         priorityExperiment: "none",
         findingScope: { enabled: false },
+        // 进程烟测的哨兵候选 confidence=0.5 / P2；显式关闭 2026-12-29 的生产降噪
+        // 过滤默认（confidence.min=0.55 与 P3 可读性/可维护抑制），保留既有输出断言。
+        confidence: { min: 0 },
+        genericReview: { suppress: { rules: [] } },
         sessionArtifacts: {
           opencodeCompat: true,
           opencodeTrace: true,
@@ -2548,6 +2552,8 @@ test(
           limits: {
             split: { maxShardChars: 10_000, concurrency: 1 },
             findingScope: { enabled: false },
+            confidence: { min: 0 },
+            genericReview: { suppress: { rules: [] } },
             sessionArtifacts: {
               opencodeCompat: true,
               opencodeTrace: true,
@@ -3739,7 +3745,12 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { split: { maxShardChars: 10_000, concurrency: 1 }, findingScope: { enabled: false } },
+          limits: {
+            split: { maxShardChars: 10_000, concurrency: 1 },
+            findingScope: { enabled: false },
+            confidence: { min: 0 },
+            genericReview: { suppress: { rules: [] } },
+          },
           mcp: {
             servers: { stub: { transport: "http", url: mcp.url, headers: {}, timeoutMs: 10_000 } },
             report: { server: "stub", tool: "report_events" },

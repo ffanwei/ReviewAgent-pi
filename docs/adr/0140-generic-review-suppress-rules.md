@@ -70,3 +70,18 @@ ADR-0128 的 `suppress` 只有两个全局数组：
 - **取舍**：Context 中「可测试性意见在任何严重级都缺少对提交者的行动价值，应整体隐藏」是产品策略判断。本次按评测中的命中数据改为默认展示；仍希望隐藏时，显式配置原来的两条规则即可。
 - **影响范围**：MR 与全仓扫描两条路径都受影响。依据只来自 MR（AACR），全仓扫描没有对应的测评数据。
 - **留痕**：规则为空时审计里不出现 `genericReview` 键，与此前显式配置 `rules: []` 的行为相同；配置了规则时，该键位于 `toolBudget` 与 `coverage` 之间。
+
+## 修订（2026-12-29，生产默认抑制 P3 可读性/可维护）
+
+- **决策**（用户决策）：`limits.genericReview.suppress.rules` 缺省改为：
+  `[{ "severities": ["P3"], "categories": ["可读性", "可维护"] }]`，与 `limits.confidence.min=0.55`
+  叠加作为生产降噪默认；`config init` 模板与 `PiAgent.example.jsonc` 同步。规则形态、生效面
+  （中文 tips + MCP 上报）与规则 Skill 豁免不变；匹配时已知中文别名「可维护性」按「可维护」处理。
+- **依据**（AACR v2.1 可运行集 neutral r2 与 CRB neutral 离线复算）：仅去 P3 可读性+可维护后，
+  AACR r2 867→567 条（P 32.2→37.0、R 38.6→29.4、B 35.1→32.8），CRB core F2 47.9→50.2；
+  再叠加 `confidence.min=0.55` 后 AACR 567→458 条（P 40.0、R 25.7、B 31.3），CRB core F2 51.7
+  （strict 52.7 / all 50.3）。相比当前 neutral 默认显著减少用户可见噪声；AACR B 低于 neutral 默认，
+  但高于/接近旧生产默认水平并提升 CRB F2。
+- **取舍**：P3 可读性/可维护中仍有约 19%～26% 命中，保留在 `reviews_all` / stdout，仅在呈现层隐藏，
+  可按需用配置恢复或查看全量。
+- **回滚 / 评测口径**：显式配置 `"rules": []`（并可将 `limits.confidence.min` 设为 0）即恢复不过滤。

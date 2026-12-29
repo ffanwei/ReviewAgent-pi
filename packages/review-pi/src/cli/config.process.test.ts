@@ -152,7 +152,7 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
   expect(snapshot.values["limits.split.maxShards"]).toBe(15);
   expect(snapshot.values["limits.lite.mode"]).toBe("auto");
   expect(snapshot.values["limits.exploration.maxPlanItems"]).toBe(6);
-  expect(snapshot.values["limits.confidence.min"]).toBe(0);
+  expect(snapshot.values["limits.confidence.min"]).toBe(0.55);
   expect(snapshot.values["limits.priorityExperiment"]).toBe("precision-neutral-scope");
   expect(snapshot.values["limits.languageRules.mr"]).toBe(true);
   expect(snapshot.values["limits.languageRules.repo"]).toBe(true);
@@ -169,7 +169,9 @@ test("config init：写到沙箱 home 的 ~/.PiAgent/PiAgent.jsonc，JSONC 模�
     minCalls: 20,
     maxCalls: 80,
   });
-  expect(snapshot.values["limits.genericReview.suppress"]).toEqual({ rules: [] });
+  expect(snapshot.values["limits.genericReview.suppress"]).toEqual({
+    rules: [{ severities: ["P3"], categories: ["可读性", "可维护"] }],
+  });
   // ADR-0091：presentation.engine 配置键已随呈现投影层退役，模板不再包含该键
   expect(snapshot.values["presentation.engine"]).toBeUndefined();
 

@@ -77,12 +77,30 @@ const SUPPRESSION_SAMPLES = [
   { id: "E", severity: "P2", category: "可维护" },
 ];
 
-test("缺省策略为空（ADR-0140 修订 2026-12-26）：不抑制任何通用检视建议，也不产生抑制留痕", () => {
-  expect(DEFAULT_LIMITS.genericReview.suppress.rules).toEqual([]);
+test("缺省策略（ADR-0140 修订 2026-12-29）：抑制 P3 可读性/可维护", () => {
+  expect(DEFAULT_LIMITS.genericReview.suppress.rules).toEqual([
+    { severities: ["P3"], categories: ["可读性", "可维护"] },
+  ]);
   const out = filterGenericSuggestions(SUPPRESSION_SAMPLES, DEFAULT_LIMITS.genericReview);
-  expect(out.kept.map((item) => item.id)).toEqual(["A", "B", "C", "D", "E"]);
-  expect(out.suppressed).toEqual([]);
-  expect(out.suppression).toBeUndefined();
+  expect(out.kept.map((item) => item.id)).toEqual(["A", "B", "C", "E"]);
+  expect(out.suppressed.map((item) => item.id)).toEqual(["D"]);
+  expect(out.suppression).toMatchObject({
+    dropped: 1,
+    bySeverity: { P3: 1 },
+    byCategory: { 可读性: 1 },
+  });
+});
+
+test("类别别名：可维护性按可维护匹配缺省规则", () => {
+  const out = filterGenericSuggestions(
+    [
+      { id: "A", severity: "P3", category: "可维护性" },
+      { id: "B", severity: "P2", category: "可维护性" },
+    ],
+    DEFAULT_LIMITS.genericReview,
+  );
+  expect(out.kept.map((item) => item.id)).toEqual(["B"]);
+  expect(out.suppressed.map((item) => item.id)).toEqual(["A"]);
 });
 
 test("显式规则：可测试性全等级抑制、可读性只抑制 P3（2026-12-08 至 2026-12-25 的缺省值）", () => {

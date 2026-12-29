@@ -736,9 +736,10 @@ export const DEFAULT_LIMITS: Limits = {
     streamAttempts: 3,
     streamReplayBudgetMs: 600_000,
   },
-  // 2026-12-26：缺省 0.5 → 0。AACR P 两轮独立生成上，confidence<0.5 的 62 条命中率 33.9%，
-  // 与保留的 0.5–0.6 档（33.2%）相同；取消后 Balanced +0.93 / +0.78（ADR-0157 修订）。
-  confidence: { min: 0 },
+  // 2026-12-29：生产降噪默认 0 → 0.55（ADR-0157 修订），与下方 genericReview 的
+  // P3 可读性/可维护抑制叠加。AACR neutral r2：867→458 条、P 32.2→40.0、B 35.1→31.3；
+  // CRB core F2 47.9→51.7。评测/召回口径可显式设回 0。
+  confidence: { min: 0.55 },
   severity: { min: "P3" },
   testFiles: { skip: false },
   mrFilter: {
@@ -747,11 +748,11 @@ export const DEFAULT_LIMITS: Limits = {
     excludeRegex: [],
   },
   findingScope: { enabled: true, contextLines: 10 },
-  // 2026-12-26：缺省规则由「可测试性全等级 + 可读性 P3」改为空（ADR-0140 修订）。
-  // AACR P 两轮独立生成上，默认规则每轮抑制 7 条，其中 5 条 / 2 条是 judge 命中。
+  // 2026-12-29：生产降噪默认抑制 P3 可读性/可维护（ADR-0140 修订），与
+  // confidence.min=0.55 叠加；仅呈现层隐藏（中文 tips / MCP），reviews_all 保留全量。
   genericReview: {
     suppress: {
-      rules: [],
+      rules: [{ severities: ["P3"], categories: ["可读性", "可维护"] }],
     },
   },
   evidence: { mode: "warn", minMatchChars: 30 },

@@ -513,9 +513,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0（不过滤，ADR-0157 修订 2026-12-26），0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0.55（生产降噪默认，ADR-0157 修订 2026-12-29），0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0 });
+    expect(defaults.limits.confidence).toEqual({ min: 0.55 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),
@@ -726,10 +726,12 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits\.findingScope\.contextLines must be in 0…2000/);
   });
 
-  test("limits.genericReview：规则矩阵缺省为空（不抑制）与校验；旧 severities/categories 兼容告警", () => {
+  test("limits.genericReview：缺省抑制 P3 可读性/可维护与校验；旧 severities/categories 兼容告警", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    // 缺省 []（ADR-0140 修订 2026-12-26）：不再默认抑制可测试性与可读性 P3。
-    expect(defaults.limits.genericReview).toEqual({ suppress: { rules: [] } });
+    // 2026-12-29 生产降噪默认（ADR-0140 修订）：抑制 P3 可读性/可维护。
+    expect(defaults.limits.genericReview).toEqual({
+      suppress: { rules: [{ severities: ["P3"], categories: ["可读性", "可维护"] }] },
+    });
 
     const tuned = loadConfig({
       configPath: writeConfig(

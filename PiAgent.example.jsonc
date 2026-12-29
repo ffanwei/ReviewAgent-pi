@@ -23,6 +23,7 @@
     // 缺省 true = 只发最后一段；网关需要保留完整 id（如 OpenRouter 的
     // vendor/model）时显式设为 false。
     "stripModelPrefix": true
+    // 兼容旧配置：reviewer.modelFallback 已废弃且不生效（装载时告警，阶段 2 删除）。
   },
 
   "model": {
@@ -160,10 +161,10 @@
     },
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
     // （reviews_eval.json 与 mrReviewResult.reviewTips）。
-    // 0–1，缺省 0（不过滤）；0.5 = 只保留 Medium / High 置信度。
+    // 0–1，缺省 0.55（2026-12-29 生产降噪默认，ADR-0157 修订）；0 = 不过滤。
     // MR diff 主路径在 findingSelection 生效时，这道门由选择层执行并逐条审计：
     // enforce 下低置信意见同时从 reviews_all.json 移除，其余路径只影响中文 tips。
-    "confidence": { "min": 0 },
+    "confidence": { "min": 0.55 },
     // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
     // （reviews_eval.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
@@ -267,6 +268,9 @@
     // 并在 reviewPriority.mr=precision 时启用 neutral P 档范围句与同步 OCR 的中文 C++ 清单。
     // phase6-refute-ranked-precision：旧行为（仅阶段六/选择层，不启用 neutral 范围句/清单）。
     // phase6-refute-ranked：precision / balanced / recall 三档都启用。
+    // 可选值：none / combo-type-gate / salience-1a / salience-1b / precision-confidence /
+    // phase6-refute / phase6-refute-ranked / phase6-refute-ranked-precision /
+    // precision-broad-scope / precision-neutral-scope。
     // 缺省只对 precision 档启用阶段六，是因为 AACR 上阶段六对 precision 档是稳定提升，
     // 对 balanced 档是稳定回退，recall 档的证据不一致。
     // enforce 下选择结果才是 reviews_all / reviews_eval 的输入；shadow 只落
@@ -369,10 +373,17 @@
     // 通用检视建议类抑制（MR + repo）：只作用于通用检视 findings，规则 Skill
     // 候选豁免。suppress.rules 是「severity × category」规则列表：命中任一规则
     // 即抑制；单条规则 severities 为空 = 该规则不生效，categories 为空 = 不限类别。
-    // 缺省 []（不抑制）；reviews_all / stdout 无论如何都保留全量。
-    // 想隐藏某类建议时显式配置，例如不展示可测试性建议：
+    // 缺省抑制 P3 可读性/可维护（2026-12-29 生产降噪默认，ADR-0140 修订）；
+    // reviews_all / stdout 无论如何都保留全量。
+    // 想调整时显式配置，例如不展示可测试性建议：
     // "rules": [{ "severities": ["P0", "P1", "P2", "P3"], "categories": ["可测试性"] }]
-    "genericReview": { "suppress": { "rules": [] } },
+    "genericReview": {
+      "suppress": {
+        "rules": [
+          { "severities": ["P3"], "categories": ["可读性", "可维护"] }
+        ]
+      }
+    },
     // 证据接地（F-04）：off = 不核对；warn = 只计数；drop = 无接地候选拒绝。
     // minMatchChars 是长代码片段的窗口匹配长度；整段逐字命中不受此限。
     "evidence": { "mode": "warn", "minMatchChars": 30 },
@@ -416,6 +427,7 @@
       "mode": "auto",
       "minFiles": 20,
       "minChangedLines": 0
+      // maxRounds 固定为 1（lite 固定一轮），不可配置，故不写入模板。
     },
     // 探索计划：full 用 Phase 3 结构化 neededContext；lite 从 diff 生成确定性计划。
     // maxPlanItems 是每片计划条目上限。
@@ -498,6 +510,7 @@
         "maxRequests": 8,                // 每个 pass 最多发多少个补漏请求。
         "maxChars": 24000,               // 单请求附带的 hunk 字符上限。
         "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
+        // 兼容旧配置：limits.coverage.repair.thinkingOff 仍可读（回退到 limits.thinking.off）并告警，新配置不写这里。
       }
     }
   }
