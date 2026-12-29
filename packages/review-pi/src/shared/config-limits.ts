@@ -324,9 +324,9 @@ export interface ArchiveLimits {
  * - `maxReadsPerFile`：同一路径一次检视内最多 `get_file` 次数；
  * - `maxConsecutiveEmptySearches`：连续空 `search_code` 达到上限后停止继续搜索；
  * - `maxReadCharsPerRun`：一次检视内 `get_file` 结果字符总量上限；
- * - `softMaxReadsPerFile`：同一路径读取达到次数时注入软收敛提示（不拦截读取，0 = 关闭）；
- * - `softCheckpointSearchCalls`：每阶段 `search_code` 次数达到后注入软检查点（0 = 关闭）；
- * - `softCheckpointToolCalls`：每阶段工具调用总数达到后注入软检查点（0 = 关闭）；
+ * - `softMaxReadsPerFile`：同一路径读取达到次数时注入软收敛提示（不拦截读取；缺省 4，0 = 关闭）；
+ * - `softCheckpointSearchCalls`：每阶段 `search_code` 次数达到后注入软检查点（缺省 8，0 = 关闭）；
+ * - `softCheckpointToolCalls`：每阶段工具调用总数达到后注入软检查点（缺省 24，0 = 关闭）；
  * - `softCheckpointMaxPerPhase`：每阶段最多注入几次 checkpoint（缺省 1）。
  *
  * 只影响工具执行与提示注入，不改变 findings 语义；跳过与命中都进审计。
@@ -359,7 +359,7 @@ export interface MicroLimits {
 /**
  * 覆盖缺口补漏（F-01b）：只对账本里未覆盖的 hunk 发独立请求。
  *
- * - `enabled = false`（缺省）= 不补漏，行为与 F-01a 完全一致；
+ * - `enabled = true`（缺省，2026-12-29 保守组合）= 补漏；`false` = 不补漏，行为与 F-01a 完全一致；
  * - `maxRequests` 是每个 pass 的请求硬上限，超出保持 `not-reached(budget)`；
  * - `maxChars` 是单个请求的 hunk 正文字符预算（文件头与提示词另计）；
  * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数。
@@ -395,6 +395,19 @@ export const THINKING_CATEGORIES = [
 export type ThinkingCategory = (typeof THINKING_CATEGORIES)[number];
 export type ThinkingMode = "on" | "off";
 
+/** 主 agent 思考档位（`omit` = 不传 reasoning_effort，沿用供应商默认档位）。 */
+export const THINKING_EFFORTS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "omit",
+] as const;
+export type ThinkingEffort = (typeof THINKING_EFFORTS)[number];
+export type ThinkingEffortMap = Readonly<Record<string, ThinkingEffort>>;
+
 /**
  * 按调用类别控制思维链（ADR-0131）。
  *
@@ -406,11 +419,16 @@ export type ThinkingMode = "on" | "off";
  *   `reasoningEffort: "high"`（`thinking:{type:"enabled"}`）；`"off"` 时
  *   `reviewStreamFn` 不发送 `reasoningEffort`，由 pi-ai 按模型兼容格式序列化
  *   关闭思考（deepseek: `thinking:{type:"disabled"}`）。
+ * - `effort` 按模型前缀覆盖主 agent 的思考档位（`omit` = 不传
+ *   `reasoning_effort`，同时保持 `thinking:{type:"enabled"}`，沿用供应商默认）；
+ *   缺省 `{ "qwen3.8-27b": "omit" }`，未命中时保持既有 `"high"` 锁档。
+ *   smoke 探测到当前档位被 400/422 拒绝时自动回写命中前缀。
  * - `coverage-repair` 同时覆盖补漏生成与补漏候选验证（两者共用同一 llm）。
  */
 export interface ThinkingLimits {
   readonly categories: Readonly<Record<ThinkingCategory, ThinkingMode>>;
   readonly off: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly effort: ThinkingEffortMap;
 }
 
 /**
@@ -823,9 +841,9 @@ export const DEFAULT_LIMITS: Limits = {
     maxReadsPerFile: 0,
     maxConsecutiveEmptySearches: 0,
     maxReadCharsPerRun: 0,
-    softMaxReadsPerFile: 0,
-    softCheckpointSearchCalls: 0,
-    softCheckpointToolCalls: 0,
+    softMaxReadsPerFile: 4,
+    softCheckpointSearchCalls: 8,
+    softCheckpointToolCalls: 24,
     softCheckpointMaxPerPhase: 1,
     diffOnly: false,
   },
@@ -839,7 +857,7 @@ export const DEFAULT_LIMITS: Limits = {
   },
   coverage: {
     repair: {
-      enabled: false,
+      enabled: true,
       maxRequests: 8,
       maxChars: 24_000,
       maxHunksPerRequest: 12,
@@ -858,6 +876,9 @@ export const DEFAULT_LIMITS: Limits = {
       deepseek: { thinking: { type: "disabled" } },
       qwen: { chat_template_kwargs: { enable_thinking: false } },
       glm: { thinking: { type: "disabled" } },
+    },
+    effort: {
+      "qwen3.8-27b": "omit",
     },
   },
   // 5 文件/组来自全仓实跑：单组超过 5 个文件后注意力下降。
@@ -1070,7 +1091,7 @@ const COVERAGE_REPAIR_KEYS = [
   // 兼容旧配置：读取时作为 limits.thinking.off 的回退，新配置不再写在这里。
   "thinkingOff",
 ] as const;
-const THINKING_KEYS = ["categories", "off"] as const;
+const THINKING_KEYS = ["categories", "off", "effort"] as const;
 const REPO_SCAN_KEYS = [
   "groupBy",
   "maxFilesPerGroup",
@@ -1705,7 +1726,12 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
       "limits.coverage.repair.thinkingOff 已废弃，改用 limits.thinking.off（当前按旧键生效）",
     );
   }
-  const thinking: ThinkingLimits = { categories, off: thinkingOff };
+  const thinkingEffort = effortMapOr(
+    thinkingObj.effort,
+    "limits.thinking.effort",
+    DEFAULT_LIMITS.thinking.effort,
+  );
+  const thinking: ThinkingLimits = { categories, off: thinkingOff, effort: thinkingEffort };
 
   const repoScanObj = optionalObject(limits.repoScan, "limits.repoScan", warnings);
   assertKnownKeys(repoScanObj, REPO_SCAN_KEYS, "limits.repoScan", warnings);
@@ -2530,6 +2556,32 @@ function parseHistoryTips(value: unknown): HistoryTipsLimits {
  * 关思考请求体映射：`{ 模型前缀: 请求体附加字段 }`，按最长前缀匹配。
  * 值必须是裸对象，避免把数组 / 标量混进请求体；用户配置整体替换缺省映射。
  */
+function effortMapOr(
+  value: unknown,
+  path: string,
+  fallback: ThinkingEffortMap,
+): ThinkingEffortMap {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!isPlainObject(value)) {
+    throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} must be an object`);
+  }
+  const out: Record<string, ThinkingEffort> = {};
+  for (const [prefix, raw] of Object.entries(value)) {
+    if (prefix.trim() === "") {
+      throw new ConfigError(`${CONFIG_FILE_NAME}: ${path} keys must be non-empty model prefixes`);
+    }
+    if (typeof raw !== "string" || !(THINKING_EFFORTS as readonly string[]).includes(raw.trim())) {
+      throw new ConfigError(
+        `${CONFIG_FILE_NAME}: ${path}.${prefix} must be one of ${THINKING_EFFORTS.join(", ")}`,
+      );
+    }
+    out[prefix] = raw.trim() as ThinkingEffort;
+  }
+  return out;
+}
+
 function extrasMapOr(
   value: unknown,
   path: string,

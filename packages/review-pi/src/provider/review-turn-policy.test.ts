@@ -35,6 +35,7 @@ test("缺省映射：总尝试次数 -1、Retry-After 上限、reviewTurnMs、id
     timeoutMs: DEFAULT_LIMITS.timeouts.reviewTurnMs,
     idleTimeoutMs: DEFAULT_LIMITS.timeouts.reviewTurnIdleMs,
     thinking: "on",
+    thinkingEffort: "high",
     replay: {
       attempts: DEFAULT_LIMITS.retry.streamAttempts,
       budgetMs: DEFAULT_LIMITS.retry.streamReplayBudgetMs,
@@ -74,6 +75,7 @@ test("覆盖值逐字段透传", () => {
     timeoutMs: 42,
     idleTimeoutMs: 24,
     thinking: "on",
+    thinkingEffort: "high",
     replay: {
       attempts: 7,
       budgetMs: 999,
@@ -138,6 +140,23 @@ test("thinking：agent 缺省 on 透传 on；显式 agent=off 透传 off（ADR-0
     },
   };
   expect(reviewTurnStreamOptions(rt).thinking).toBe("off");
+});
+
+test("thinkingEffort：按 modelId 命中 limits.thinking.effort 前缀；未命中保持 high", () => {
+  const base = runtime();
+  const mapped = {
+    ...base,
+    limits: {
+      ...base.limits,
+      thinking: {
+        ...base.limits.thinking,
+        effort: { qwen: "omit" as const, "qwen3-pro": "xhigh" as const },
+      },
+    },
+  };
+  expect(reviewTurnStreamOptions(mapped, { modelId: "qwen3.8-27b" }).thinkingEffort).toBe("omit");
+  expect(reviewTurnStreamOptions(mapped, { modelId: "qwen3-pro" }).thinkingEffort).toBe("xhigh");
+  expect(reviewTurnStreamOptions(mapped, { modelId: "deepseek-v4-flash" }).thinkingEffort).toBe("high");
 });
 
 test("thinkingExtras：agent=off 时按 modelId 命中 limits.thinking.off；未命中 / on 不注入", () => {

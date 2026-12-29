@@ -220,31 +220,31 @@ describe("loadConfig：失败策略", () => {
     expect(defaults.limits.loop.phase5Sweep).toBe(false);
   });
 
-  test("limits.retrieval：缺省全 0，可配且上限校验", () => {
+  test("limits.retrieval：硬护栏缺省 0，软检查点缺省 4/8/24/1，可配且上限校验", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(defaults.limits.retrieval).toEqual({
       maxReadsPerFile: 0,
       maxConsecutiveEmptySearches: 0,
       maxReadCharsPerRun: 0,
-      softMaxReadsPerFile: 0,
-      softCheckpointSearchCalls: 0,
-      softCheckpointToolCalls: 0,
+      softMaxReadsPerFile: 4,
+      softCheckpointSearchCalls: 8,
+      softCheckpointToolCalls: 24,
       softCheckpointMaxPerPhase: 1,
       diffOnly: false,
     });
     const tuned = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000,"softMaxReadsPerFile":4,"softCheckpointSearchCalls":8,"softCheckpointToolCalls":24,"softCheckpointMaxPerPhase":2,"diffOnly":true}}`,
+          `,"limits":{"retrieval":{"maxReadsPerFile":3,"maxConsecutiveEmptySearches":4,"maxReadCharsPerRun":400000,"softMaxReadsPerFile":5,"softCheckpointSearchCalls":9,"softCheckpointToolCalls":30,"softCheckpointMaxPerPhase":2,"diffOnly":true}}`,
         ),
       ),
     }).config;
     expect(tuned.limits.retrieval.maxReadsPerFile).toBe(3);
     expect(tuned.limits.retrieval.maxConsecutiveEmptySearches).toBe(4);
     expect(tuned.limits.retrieval.maxReadCharsPerRun).toBe(400000);
-    expect(tuned.limits.retrieval.softMaxReadsPerFile).toBe(4);
-    expect(tuned.limits.retrieval.softCheckpointSearchCalls).toBe(8);
-    expect(tuned.limits.retrieval.softCheckpointToolCalls).toBe(24);
+    expect(tuned.limits.retrieval.softMaxReadsPerFile).toBe(5);
+    expect(tuned.limits.retrieval.softCheckpointSearchCalls).toBe(9);
+    expect(tuned.limits.retrieval.softCheckpointToolCalls).toBe(30);
     expect(tuned.limits.retrieval.softCheckpointMaxPerPhase).toBe(2);
     expect(tuned.limits.retrieval.diffOnly).toBe(true);
     expect(() =>
@@ -1801,27 +1801,27 @@ describe("mcp 配置块（ADR-0037）", () => {
 });
 
 describe("loadConfig：limits.coverage.repair（F-01b）", () => {
-  test("缺省关闭，上限为保守值", () => {
+  test("缺省开启（保守组合），上限为保守值", () => {
     const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(config.limits.coverage.repair).toEqual({
-      enabled: false,
+      enabled: true,
       maxRequests: 8,
       maxChars: 24_000,
       maxHunksPerRequest: 12,
     });
-    expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(false);
+    expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(true);
   });
 
-  test("可显式开启并覆盖上限", () => {
+  test("可显式关闭并覆盖上限", () => {
     const config = loadConfig({
       configPath: writeConfig(
         minimalConfig(
-          `,"limits":{"coverage":{"repair":{"enabled":true,"maxRequests":2,"maxChars":5000,"maxHunksPerRequest":3}}}`,
+          `,"limits":{"coverage":{"repair":{"enabled":false,"maxRequests":2,"maxChars":5000,"maxHunksPerRequest":3}}}`,
         ),
       ),
     }).config;
     expect(config.limits.coverage.repair).toEqual({
-      enabled: true,
+      enabled: false,
       maxRequests: 2,
       maxChars: 5_000,
       maxHunksPerRequest: 3,
@@ -1873,6 +1873,7 @@ describe("loadConfig：limits.thinking（ADR-0131）", () => {
       qwen: { chat_template_kwargs: { enable_thinking: false } },
       glm: { thinking: { type: "disabled" } },
     });
+    expect(config.limits.thinking.effort).toEqual({ "qwen3.8-27b": "omit" });
   });
 
   test("类别与 off 映射可覆盖；off 整体替换缺省映射", () => {
@@ -1925,6 +1926,26 @@ describe("loadConfig：limits.thinking（ADR-0131）", () => {
         ),
       }),
     ).toThrow(/limits\.thinking\.off\.glm/);
+  });
+
+  test("effort 映射：按模型前缀解析，非法档位 fail fast", () => {
+    const loaded = loadConfig({
+      configPath: writeConfig(
+        minimalConfig(`,"limits":{"thinking":{"effort":{"qwen":"omit","deepseek":"high"}}}`),
+      ),
+    });
+    expect(loaded.config.limits.thinking.effort).toEqual({
+      qwen: "omit",
+      deepseek: "high",
+    });
+    expect(loaded.config.overridden).toContain("limits.thinking.effort");
+    expect(() =>
+      loadConfig({
+        configPath: writeConfig(
+          minimalConfig(`,"limits":{"thinking":{"effort":{"qwen":"turbo"}}}`),
+        ),
+      }),
+    ).toThrow(/limits\.thinking\.effort\.qwen/);
   });
 });
 

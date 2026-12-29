@@ -52,6 +52,8 @@ function sixPhaseRuntime(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
+      // 手写六阶段脚本的用例关闭默认补漏请求（补漏行为另测）。
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
     },
   };
@@ -62,6 +64,8 @@ function runtimeWithoutScope(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
+      // 手写六阶段脚本的用例关闭默认补漏请求（补漏行为另测）。
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       // 本文件按六阶段手写脚本；默认运行时已切 compact（ADR-0113），显式钉 off。
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
       findingScope: { enabled: false, contextLines: 10 },
@@ -141,6 +145,7 @@ const AUDIT_KEYS = [
   "toolBudget",
   "genericReview",
   "coverage",
+  "retrievalBudget",
   "usageLedger",
 ];
 
@@ -1105,6 +1110,7 @@ test("limits.testFiles.skip：默认包含测试文件，开启后整块剔除",
       ...DEFAULT_REVIEW_RUNTIME,
       limits: {
         ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
+        coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
         loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
         testFiles: { skip: true },
       },

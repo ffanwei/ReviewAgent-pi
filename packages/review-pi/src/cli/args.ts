@@ -126,7 +126,7 @@ export const USAGE_TEXT = `usage: review-pi review --repo <path> (--mr-diff <dif
        review-pi repo-spike --repo <path> --taskId <id> [--tasks-dir <dir>] [--out <dir>] [--model <id>（已废弃，忽略）] [--dry-run] [--resume] [--allow-config-change] [--group-by directory|files|language|none] [--max-files-per-group <n>] [--max-group-chars <n>] [--max-groups <n>] [--max-files <n>] [--max-file-chars <n>] [--max-rounds <n>] [--group-concurrency <n>] [--max-total-tokens <n>] [--group-attempts <n>] [--group-time-budget <minutes>] [--include-tests] [--path <prefix>] [--files <path[,path…]>]... [--include <regex>]... [--exclude <regex>]... [--config <path>] [--rule-skill-zip <path>[,<path>…]]... [--rule-skill <dir>[,<dir>…]]... [--skill <dir>[,<dir>…]]... [--strict-rule-skill] [--no-progress]
        review-pi version [--json]
        review-pi --version
-  （smoke = 网关冒烟自检，双探针：网关健康 + 模型可达，输出人话诊断）
+  （smoke = 网关冒烟自检，五探针：网关健康 + 模型可达 + 流式 + thinking-off + reasoning-effort，输出人话诊断）
   （config init = 写缺省 JSONC；config show = 脱敏打印生效配置与来源）
   （export = 单行打印导出路径；缺省/--jsonl 统一检视会话 JSONL、--html 单文件回放页；--native 原生转录、--opencode 兼容版；--path 复制/写到目录）
   （clean = tasks 目录清理：缺省 dry-run，--apply 才删；只处理任务目录，不跟随符号链接）

@@ -324,6 +324,7 @@ function runtimeWithoutScope(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       // 六阶段手写脚本：显式钉 off（默认已切 compact，ADR-0113）。
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
       // 护栏用例只关心边界度量；关分片，避免 11 文件按新规则切片。

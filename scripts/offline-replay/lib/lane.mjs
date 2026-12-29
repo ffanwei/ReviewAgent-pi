@@ -99,6 +99,15 @@ export async function createLane({ runDir, label, scenario, server, index }) {
   // Phase 5 提示与 diff 形状都按「测试文件已剔除」冻结。回放 lane 显式固定 true，
   // 否则请求字节与录制期分叉、哈希命中率归零。
   limits.testFiles = { skip: true };
+  // 覆盖补漏与软检查点（2026-12-29 保守组合默认开启）：冻结 trace 录制于关闭时期，
+  // 回放固定关闭，避免 Phase 5 提示与补漏请求在录制期之外分叉。
+  limits.coverage = { repair: { enabled: false } };
+  limits.retrieval = {
+    softMaxReadsPerFile: 0,
+    softCheckpointSearchCalls: 0,
+    softCheckpointToolCalls: 0,
+    softCheckpointMaxPerPhase: 1,
+  };
   config.limits = limits;
   if (scenario.mcp.mode === "stub") {
     config.mcp = {

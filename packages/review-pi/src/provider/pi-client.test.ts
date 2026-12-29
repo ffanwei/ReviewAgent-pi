@@ -722,6 +722,60 @@ test("reviewStreamFn：thinking on / 缺省保持锁档 thinking enabled + reaso
   }
 });
 
+test("reviewStreamFn：thinkingEffort=omit 保持 thinking enabled 但不传 reasoning_effort", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const script = fakeFetch([
+    { text: "ok", usage: { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0 } },
+  ]);
+  const fetch: FetchFunction = async (input, init) => {
+    bodies.push(requestBodyOf(init));
+    return script.fetch(input, init);
+  };
+  const streamFn = reviewStreamFn({
+    apiKey: API_KEY,
+    fetch,
+    thinking: "on",
+    thinkingEffort: "omit",
+  });
+  const stream = await streamFn(
+    reviewModelOf("qwen3.8-27b", "https://gw.example.com/v1"),
+    BASE_CONTEXT,
+    {},
+  );
+  const message = await stream.result();
+  expect(message.stopReason).toBe("stop");
+  expect(bodies[0]?.thinking).toEqual({ type: "enabled" });
+  expect("reasoning_effort" in (bodies[0] ?? {})).toBe(false);
+});
+
+test("reviewStreamFn：thinkingEffort 显式档位透传 reasoning_effort", async () => {
+  for (const effort of ["xhigh", "medium", "low"] as const) {
+    const bodies: Record<string, unknown>[] = [];
+    const script = fakeFetch([
+      { text: "ok", usage: { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0 } },
+    ]);
+    const fetch: FetchFunction = async (input, init) => {
+      bodies.push(requestBodyOf(init));
+      return script.fetch(input, init);
+    };
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      thinking: "on",
+      thinkingEffort: effort,
+    });
+    const stream = await streamFn(
+      reviewModelOf("qwen3.8-27b", "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      {},
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("stop");
+    expect(bodies[0]?.thinking).toEqual({ type: "enabled" });
+    expect(bodies[0]?.reasoning_effort).toBe(effort);
+  }
+});
+
 function overflow400(): Response {
   return new Response(
     JSON.stringify({

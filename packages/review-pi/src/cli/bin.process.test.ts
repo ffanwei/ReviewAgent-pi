@@ -142,6 +142,8 @@ function startLoopbackStub(
       readonly reasoning: boolean;
       readonly disableOnThinkingField?: boolean;
     };
+    /** smoke effort 探针：这些 reasoning_effort 值之外的请求返回 400 */
+    readonly smokeSupportedEfforts?: readonly string[];
   } = {},
 ): Promise<LoopbackStub> {
   const queue = [...replies];
@@ -187,6 +189,24 @@ function startLoopbackStub(
           // smoke 的 thinking 探针：固定问题；按选项决定基线是否带推理、
           // thinking.type=disabled 是否真的让它消失。
           if (typeof prompt === "string" && THINKING_PROBE_PROMPTS.includes(prompt)) {
+            const requestedEffort = (body as { reasoning_effort?: unknown } | undefined)?.reasoning_effort;
+            if (
+              options.smokeSupportedEfforts !== undefined &&
+              typeof requestedEffort === "string" &&
+              !options.smokeSupportedEfforts.includes(requestedEffort)
+            ) {
+              response.writeHead(400, { "content-type": "application/json" });
+              response.end(
+                JSON.stringify({
+                  error: {
+                    message:
+                      `Unexpected reasoning effort ${requestedEffort}. ` +
+                      "Supported types are xhigh (default), medium, and low.",
+                  },
+                }),
+              );
+              return;
+            }
             const disabled =
               options.smokeThinking?.disableOnThinkingField === true &&
               JSON.stringify((body as { thinking?: unknown } | undefined)?.thinking) ===
@@ -387,6 +407,8 @@ function minimalConfigText(options: RunBinOptions): string {
         // 过滤默认（confidence.min=0.55 与 P3 可读性/可维护抑制），保留既有输出断言。
         confidence: { min: 0 },
         genericReview: { suppress: { rules: [] } },
+        // 进程用例手写六阶段脚本；默认补漏会产生额外模型请求，显式关闭以保留既有断言。
+        coverage: { repair: { enabled: false } },
         sessionArtifacts: {
           opencodeCompat: true,
           opencodeTrace: true,
@@ -1162,7 +1184,11 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
-          limits: { priorityExperiment: "none", loop: { maxRounds: 1 } },
+          limits: {
+            priorityExperiment: "none",
+            loop: { maxRounds: 1 },
+            coverage: { repair: { enabled: false } },
+          },
         }),
       });
 
@@ -1247,6 +1273,7 @@ test(
           version: 1,
           reviewer: { apiKey: SENTINEL_KEY, baseUrl: stub.baseUrl },
           model: { default: REVIEW_MODEL_ID },
+          limits: { coverage: { repair: { enabled: false } } },
         })}\n`,
         "utf8",
       );
@@ -1765,21 +1792,22 @@ test("运行失败：--repo 指向文件（非目录）→ exit 1 + 错误人话
 
 // ---- smoke 命令面 ----
 
-test("smoke 子命令：四探针通过 → exit 0 + stdout 人话报告；哨兵只进 Authorization 头", async () => {
+test("smoke 子命令：五探针通过 → exit 0 + stdout 人话报告；哨兵只进 Authorization 头", async () => {
   const stub = await startLoopbackStub([]);
   try {
     const run = await runBin(["smoke"], stubEnv(stub.baseUrl));
 
     expect(run.status).toBe(0);
-    // 人话报告（stdout）：OK 结论 + 四探针行
+    // 人话报告（stdout）：OK 结论 + 五探针行
     expect(run.stdout).toContain(`smoke probes at ${stub.baseUrl} (model ${REVIEW_MODEL_ID}): OK`);
-    expect(run.stdout).toContain("[1/4] gateway health:");
-    expect(run.stdout).toContain("[2/4] model reachability (non-stream):");
-    expect(run.stdout).toContain("[3/4] streaming:");
-    expect(run.stdout).toContain("[4/4] thinking-off:");
-    // 健康 + 非流式 + 流式 + thinking 两级基线各一请求，均带哨兵 Authorization 头
+    expect(run.stdout).toContain("[1/5] gateway health:");
+    expect(run.stdout).toContain("[2/5] model reachability (non-stream):");
+    expect(run.stdout).toContain("[3/5] streaming:");
+    expect(run.stdout).toContain("[4/5] thinking-off:");
+    expect(run.stdout).toContain("[5/5] reasoning-effort:");
+    // 健康 + 非流式 + 流式 + thinking 两级基线 + reasoning-effort 当前档位各一请求
     const requests = stub.requests();
-    expect(requests).toHaveLength(5);
+    expect(requests).toHaveLength(6);
     for (const request of requests) {
       expect(request.authorization).toBe(`Bearer ${SENTINEL_KEY}`);
     }
@@ -1830,6 +1858,43 @@ test("smoke：thinking 探针实测可关 → 自动回写 thinkingOff 并保留
     expect(parsed.limits?.thinking?.off).toEqual({
       deepseek: { thinking: { type: "disabled" } },
     });
+    expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
+  } finally {
+    await stub.close();
+  }
+});
+
+test("smoke：reasoning-effort 探针检测 high 不支持 → 自动回写 effort=omit 并保留配置注释", async () => {
+  const stub = await startLoopbackStub([], {
+    smokeSupportedEfforts: ["xhigh", "medium", "low"],
+    smokeThinking: { reasoning: false },
+  });
+  try {
+    const dir = makeTempDir("review-pi-smoke-effort-");
+    const configPath = path.join(dir, "PiAgent.jsonc");
+    const configText = `{
+  // 人工注释必须保留
+  "version": 1,
+  "reviewer": { "apiKey": "${SENTINEL_KEY}", "baseUrl": "${stub.baseUrl}" },
+  "limits": { "thinking": { "off": { "qwen": { "chat_template_kwargs": { "enable_thinking": false } } }, "effort": {} } }
+}
+`;
+    const run = await runBin(["smoke", "--model", "qwen3.8-27b"], {
+      configPath,
+      configText,
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("verified \"omit\" for \"qwen3.8-27b\"");
+    expect(run.stdout).toContain(
+      "reasoning-effort config: wrote limits.thinking.effort.qwen = omit",
+    );
+    const text = readFileSync(configPath, "utf8");
+    expect(text).toContain("// 人工注释必须保留");
+    const parsed = parseJsonc(text, [], { allowTrailingComma: true }) as {
+      limits?: { thinking?: { effort?: Record<string, unknown> } };
+    };
+    expect(parsed.limits?.thinking?.effort).toEqual({ qwen: "omit" });
     expectNoKeyLeak([{ label: "stdout", text: run.stdout }, { label: "stderr", text: run.stderr }]);
   } finally {
     await stub.close();
@@ -2551,6 +2616,7 @@ test(
           model: { default: REVIEW_MODEL_ID },
           limits: {
             split: { maxShardChars: 10_000, concurrency: 1 },
+            coverage: { repair: { enabled: false } },
             findingScope: { enabled: false },
             confidence: { min: 0 },
             genericReview: { suppress: { rules: [] } },

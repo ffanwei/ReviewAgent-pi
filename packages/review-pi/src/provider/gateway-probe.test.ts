@@ -5,6 +5,7 @@ import {
   modelEchoMatches,
   probeGatewayHealth,
   probeModelReachability,
+  probeReasoningEffort,
   probeStreaming,
   probeThinkingOff,
   runSmokeProbes,
@@ -423,15 +424,16 @@ test("runSmokeProbes：网关不可达 → 后续探针跳过 + 组合 FAILED + 
   expect(result.thinking.diagnostic).toContain("skipped");
   const text = formatSmokeDiagnostics(result);
   expect(text).toContain("FAILED");
-  expect(text).toContain("[1/4] gateway health:");
-  expect(text).toContain("[2/4] model reachability (non-stream):");
-  expect(text).toContain("[3/4] streaming:");
-  expect(text).toContain("[4/4] thinking-off:");
+  expect(text).toContain("[1/5] gateway health:");
+  expect(text).toContain("[2/5] model reachability (non-stream):");
+  expect(text).toContain("[3/5] streaming:");
+  expect(text).toContain("[4/5] thinking-off:");
+  expect(text).toContain("[5/5] reasoning-effort:");
   expect(text).toContain(BASE_URL);
   expect(text).toContain(MODEL_ID);
 });
 
-test("runSmokeProbes：四探针全过 → ok + 汇总 OK", async () => {
+test("runSmokeProbes：五探针全过 → ok + 汇总 OK", async () => {
   const { fetch } = scriptedFetch(({ url, init }) => {
     if (url.endsWith("/models")) {
       return jsonResponse(200, { object: "list", data: [{ id: MODEL_ID }] });
@@ -462,6 +464,117 @@ test("runSmokeProbes：四探针全过 → ok + 汇总 OK", async () => {
   expect(result.stream.ok).toBe(true);
   expect(result.thinking.thinkingObserved).toBe(false);
   expect(formatSmokeDiagnostics(result)).toContain("OK");
+});
+
+// ---- 探针 5：reasoning-effort 兼容探测 ----
+
+test("effort 探针：当前 high 被 200 接受 → 不写回", async () => {
+  const { fetch, requests } = scriptedFetch(() =>
+    jsonResponse(200, {
+      model: MODEL_ID,
+      choices: [
+        { index: 0, message: { role: "assistant", content: "323", reasoning_content: "thinking" } },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    }),
+  );
+  const result = await probeReasoningEffort({
+    baseUrl: BASE_URL,
+    apiKey: API_KEY,
+    modelId: "qwen3.8-27b",
+    fetch,
+  });
+  expect(result.currentAccepted).toBe(true);
+  expect(result.selected).toBeUndefined();
+  expect(requests).toHaveLength(1);
+  const body = JSON.parse(String(requests[0]?.init.body)) as Record<string, unknown>;
+  expect(body.thinking).toEqual({ type: "enabled" });
+  expect(body.reasoning_effort).toBe("high");
+});
+
+test("effort 探针：high 被 400 拒绝 → 优先探测 omit 并验证思考仍在", async () => {
+  const { fetch, requests } = scriptedFetch(({ init }) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    if (body.reasoning_effort === "high") {
+      return jsonResponse(400, {
+        error: {
+          message:
+            "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.",
+        },
+      });
+    }
+    return jsonResponse(200, {
+      model: "qwen3.8-27b",
+      choices: [
+        { index: 0, message: { role: "assistant", content: "323", reasoning_content: "default xhigh thinking" } },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    });
+  });
+  const result = await probeReasoningEffort({
+    baseUrl: BASE_URL,
+    apiKey: API_KEY,
+    modelId: "qwen3.8-27b",
+    fetch,
+    reasoningObservable: true,
+  });
+  expect(result.selected?.effort).toBe("omit");
+  expect(result.selected?.key).toBe("omit");
+  expect(result.candidates[0]).toMatchObject({ accepted: true, verified: true });
+  const omitBody = JSON.parse(String(requests[1]?.init.body)) as Record<string, unknown>;
+  expect(omitBody.thinking).toEqual({ type: "enabled" });
+  expect("reasoning_effort" in omitBody).toBe(false);
+});
+
+test("effort 探针：omit 被接受但推理未出现（基线可观测）→ 继续探测 xhigh", async () => {
+  const { fetch } = scriptedFetch(({ init }) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    if (body.reasoning_effort === "high") {
+      return jsonResponse(400, {
+        error: { message: "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low." },
+      });
+    }
+    const hasEffort = typeof body.reasoning_effort === "string";
+    return jsonResponse(200, {
+      model: "qwen3.8-27b",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "323",
+            ...(hasEffort ? { reasoning_content: "thinking" } : {}),
+          },
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    });
+  });
+  const result = await probeReasoningEffort({
+    baseUrl: BASE_URL,
+    apiKey: API_KEY,
+    modelId: "qwen3.8-27b",
+    fetch,
+    reasoningObservable: true,
+  });
+  expect(result.candidates[0]?.effort).toBe("omit");
+  expect(result.candidates[0]?.accepted).toBe(true);
+  expect(result.candidates[0]?.verified).toBe(false);
+  expect(result.selected?.effort).toBe("xhigh");
+});
+
+test("effort 探针：所有候选被拒绝 → ok=false 且不 selected", async () => {
+  const { fetch } = scriptedFetch(() =>
+    jsonResponse(400, { error: { message: "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low." } }),
+  );
+  const result = await probeReasoningEffort({
+    baseUrl: BASE_URL,
+    apiKey: API_KEY,
+    modelId: "qwen3.8-27b",
+    fetch,
+  });
+  expect(result.ok).toBe(false);
+  expect(result.selected).toBeUndefined();
 });
 
 // ---- 重试（ADR-0051）：探针缺省单次尝试，显式配置才重试 ----

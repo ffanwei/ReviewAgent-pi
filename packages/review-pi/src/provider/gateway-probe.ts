@@ -10,13 +10,14 @@ import {
   type RetryPolicy,
 } from "../shared/llm-retry.js";
 import { extractChatUsage, type RawWireUsage } from "../shared/wire-usage.js";
-import { resolveThinkingOffExtras } from "./thinking-extras.js";
+import type { ThinkingEffort, ThinkingEffortMap } from "../shared/config-limits.js";
+import { resolveThinkingEffort, resolveThinkingOffExtras } from "./thinking-extras.js";
 
 // usage 提取器已下沉到 `shared/wire-usage.ts`（一次性调用与 e2e 录制共用）；
 // 这里 re-export 保持既有导入路径（`provider/gateway-probe.js`）不变。
 export { extractChatUsage, type RawWireUsage } from "../shared/wire-usage.js";
 
-// 冒烟双探针（#4，R4「网关 + 自由 id」关闭面）：
+// 冒烟探针（网关健康 / 模型可达 / 流式 / thinking-off / reasoning-effort）：
 // - 探针 1 网关健康：传输层可达（任何 HTTP 响应 = 网关活着；不判鉴权/模型）。
 // - 探针 2 模型可达：最小 chat completion 一次验证鉴权 + 模型 id + 请求体
 //   + 响应回显（跨族回显不一致 = 静默错路由签名，本机 2026-09-19 实测：缺 /v1
@@ -154,6 +155,54 @@ export interface ThinkingProbeResult {
   readonly detail?: string;
 }
 
+/** reasoning-effort 候选探测顺序：优先 omit（沿用供应商默认），再常见档位。 */
+export const DEFAULT_REASONING_EFFORT_CANDIDATES: readonly ThinkingEffort[] = [
+  "omit",
+  "xhigh",
+  "medium",
+  "low",
+  "minimal",
+  "max",
+  "high",
+];
+
+export interface ReasoningEffortProbeInput extends ModelProbeInput {
+  /** 当前配置/缺省档位；缺省 high */
+  readonly currentEffort?: ThinkingEffort;
+  /** 模型推理信号是否可观测（来自 thinking-off 探测基线） */
+  readonly reasoningObservable?: boolean;
+  /** 触发推理的探针问题（复用 thinking 探测基线题，便于同题对照） */
+  readonly probePrompt?: string;
+  /** 覆盖候选档位（测试用） */
+  readonly candidates?: readonly ThinkingEffort[];
+}
+
+export interface ReasoningEffortCandidateResult {
+  readonly key: string;
+  readonly effort: ThinkingEffort;
+  readonly extras: Readonly<Record<string, unknown>>;
+  readonly accepted: boolean;
+  readonly verified: boolean;
+  readonly reasoningObserved: boolean;
+  readonly diagnostic: string;
+}
+
+export interface ReasoningEffortProbeResult {
+  /** 当前档位可用，或找到了实测可用的替代档位 */
+  readonly ok: boolean;
+  readonly currentEffort: ThinkingEffort;
+  readonly currentAccepted: boolean;
+  readonly currentReasoningObserved?: boolean;
+  readonly candidates: readonly ReasoningEffortCandidateResult[];
+  readonly selected?: {
+    readonly key: string;
+    readonly effort: ThinkingEffort;
+    readonly extras: Readonly<Record<string, unknown>>;
+  };
+  readonly diagnostic: string;
+  readonly detail?: string;
+}
+
 export interface SmokeProbeInput {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -165,6 +214,8 @@ export interface SmokeProbeInput {
   readonly retry?: RetryPolicy;
   /** 当前 thinkingOff 映射（命中项优先探测） */
   readonly thinkingOff?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** 当前 thinking.effort 映射（命中项作为当前档位探测） */
+  readonly thinkingEffort?: ThinkingEffortMap;
 }
 
 export interface SmokeProbesResult {
@@ -174,7 +225,8 @@ export interface SmokeProbesResult {
   readonly model: ModelProbeResult;
   readonly stream: StreamProbeResult;
   readonly thinking: ThinkingProbeResult;
-  /** 主链路可用性：健康 + 非流式 + 流式；thinking 探针只作建议，不改变退出码 */
+  readonly reasoningEffort: ReasoningEffortProbeResult;
+  /** 主链路可用性：健康 + 非流式 + 流式 + 思考档位兼容 */
   readonly ok: boolean;
 }
 
@@ -589,6 +641,168 @@ export async function probeThinkingOff(input: ThinkingProbeInput): Promise<Think
   };
 }
 
+function effortExtras(effort: ThinkingEffort): Readonly<Record<string, unknown>> {
+  return {
+    thinking: { type: "enabled" },
+    ...(effort === "omit" ? {} : { reasoning_effort: effort }),
+  };
+}
+
+/** 从 400 错误文本解析 "Supported types are xhigh (default), medium, and low." */
+function supportedEffortsFrom(text: string): ThinkingEffort[] {
+  const match = /supported (?:types|values) are\s+([^.\n]+)/i.exec(text);
+  if (match?.[1] === undefined) {
+    return [];
+  }
+  const found: ThinkingEffort[] = [];
+  for (const raw of match[1].split(/,|\band\b/i)) {
+    const cleaned = raw
+      .replace(/\([^)]*\)/g, "")
+      .replace(/[^a-zA-Z0-9_-]/g, "")
+      .toLowerCase();
+    if ((DEFAULT_REASONING_EFFORT_CANDIDATES as readonly string[]).includes(cleaned)) {
+      const effort = cleaned as ThinkingEffort;
+      if (!found.includes(effort)) {
+        found.push(effort);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * 主 agent 思考档位探测：按生产 wire 发送 `thinking:{type:"enabled"}` +
+ * `reasoning_effort:<档位>`。当前档位 HTTP 200 即通过；400/422 拒绝时按
+ * （omit 优先 + 错误里的 supported types + 常见档位）逐个探测，只有 HTTP 200
+ * 且在推理可观测时确实出现推理信号才算 verified，供 smoke 自动回写
+ * `limits.thinking.effort.<prefix>`。
+ */
+export async function probeReasoningEffort(
+  input: ReasoningEffortProbeInput,
+): Promise<ReasoningEffortProbeResult> {
+  const timeoutMs = input.modelTimeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
+  const fetch = input.fetch ?? globalThis.fetch;
+  const policy = input.retry ?? SINGLE_ATTEMPT_POLICY;
+  const currentEffort: ThinkingEffort = input.currentEffort ?? "high";
+  const prompt = input.probePrompt ?? THINKING_PROBE_PROMPTS[0] ?? "";
+  const currentExtras = effortExtras(currentEffort);
+  const currentReply = await postThinkingProbe(
+    fetch,
+    input,
+    timeoutMs,
+    policy,
+    prompt,
+    currentExtras,
+  );
+  if (currentReply.ok) {
+    const signal = reasoningSignalOf(currentReply.parsed);
+    const observed = signal.hasContent || (signal.reasoningTokens ?? 0) > 0;
+    return {
+      ok: true,
+      currentEffort,
+      currentAccepted: true,
+      ...(observed ? { currentReasoningObserved: true } : {}),
+      candidates: [],
+      diagnostic: `reasoning effort "${currentEffort}" accepted for "${input.modelId}".`,
+    };
+  }
+  if (currentReply.status !== 400 && currentReply.status !== 422) {
+    return {
+      ok: false,
+      currentEffort,
+      currentAccepted: false,
+      candidates: [],
+      diagnostic:
+        currentReply.status !== undefined
+          ? `reasoning-effort probe failed (HTTP ${String(currentReply.status)}): ${currentReply.diagnostic}`
+          : `reasoning-effort probe could not reach ${input.baseUrl}: ${currentReply.diagnostic}`,
+      ...(currentReply.detail !== undefined ? { detail: currentReply.detail } : {}),
+    };
+  }
+  const rejectText = `${currentReply.diagnostic} ${currentReply.detail ?? ""}`;
+  const fromError = supportedEffortsFrom(rejectText);
+  const ordered: ThinkingEffort[] = [];
+  const pool = [
+    ...(input.candidates ?? []),
+    ...(input.candidates === undefined
+      ? ["omit" as const, ...fromError, ...DEFAULT_REASONING_EFFORT_CANDIDATES]
+      : []),
+  ];
+  for (const effort of pool) {
+    if (effort !== currentEffort && !ordered.includes(effort)) {
+      ordered.push(effort);
+    }
+  }
+  const needReasoning = input.reasoningObservable === true;
+  const results: ReasoningEffortCandidateResult[] = [];
+  let selected: ReasoningEffortCandidateResult | undefined;
+  for (const effort of ordered) {
+    const extras = effortExtras(effort);
+    const reply = await postThinkingProbe(fetch, input, timeoutMs, policy, prompt, extras);
+    if (!reply.ok) {
+      results.push({
+        key: effort === "omit" ? "omit" : `reasoning_effort=${effort}`,
+        effort,
+        extras,
+        accepted: false,
+        verified: false,
+        reasoningObserved: false,
+        diagnostic:
+          reply.status !== undefined
+            ? `HTTP ${String(reply.status)}: ${reply.diagnostic}`
+            : reply.diagnostic,
+      });
+      continue;
+    }
+    const signal = reasoningSignalOf(reply.parsed);
+    const reasoningObserved = signal.hasContent || (signal.reasoningTokens ?? 0) > 0;
+    const verified = !needReasoning || reasoningObserved;
+    const entry: ReasoningEffortCandidateResult = {
+      key: effort === "omit" ? "omit" : `reasoning_effort=${effort}`,
+      effort,
+      extras,
+      accepted: true,
+      verified,
+      reasoningObserved,
+      diagnostic: verified
+        ? reasoningObserved
+          ? "accepted; reasoning signal observed"
+          : "accepted"
+        : "accepted; reasoning signal not observed",
+    };
+    results.push(entry);
+    if (verified) {
+      selected = entry;
+      break;
+    }
+  }
+  if (selected !== undefined) {
+    return {
+      ok: true,
+      currentEffort,
+      currentAccepted: false,
+      candidates: results,
+      selected: { key: selected.key, effort: selected.effort, extras: selected.extras },
+      diagnostic:
+        `reasoning effort "${currentEffort}" was rejected; verified "${selected.key}" ` +
+        `for "${input.modelId}".`,
+      detail: `${currentReply.diagnostic}${currentReply.detail !== undefined ? ` — ${currentReply.detail}` : ""}`,
+    };
+  }
+  const accepted = results.filter((item) => item.accepted);
+  return {
+    ok: accepted.length > 0,
+    currentEffort,
+    currentAccepted: false,
+    candidates: results,
+    diagnostic:
+      accepted.length > 0
+        ? `reasoning-effort candidates were accepted but reasoning could not be verified for "${input.modelId}"; no config written.`
+        : `the gateway rejected every reasoning-effort candidate for "${input.modelId}"; no config written.`,
+    ...(currentReply.detail !== undefined ? { detail: currentReply.detail } : {}),
+  };
+}
+
 interface ThinkingProbeReply {
   readonly ok: boolean;
   readonly status?: number;
@@ -599,7 +813,7 @@ interface ThinkingProbeReply {
 
 async function postThinkingProbe(
   fetch: FetchFunction,
-  input: ThinkingProbeInput,
+  input: ModelProbeInput,
   timeoutMs: number,
   policy: RetryPolicy,
   prompt: string,
@@ -769,6 +983,7 @@ export async function runSmokeProbes(input: SmokeProbeInput): Promise<SmokeProbe
     input.modelId,
     input.thinkingOff ?? {},
   )?.extras;
+  const currentEffort = resolveThinkingEffort(input.modelId, input.thinkingEffort ?? {}).effort;
   const thinking = model.ok
     ? await probeThinkingOff({
         baseUrl: input.baseUrl,
@@ -780,6 +995,19 @@ export async function runSmokeProbes(input: SmokeProbeInput): Promise<SmokeProbe
         ...(currentExtras !== undefined ? { currentExtras } : {}),
       })
     : skippedThinkingProbe();
+  const reasoningEffort = model.ok
+    ? await probeReasoningEffort({
+        baseUrl: input.baseUrl,
+        apiKey: input.apiKey,
+        modelId: input.modelId,
+        fetch,
+        retry,
+        ...(input.modelTimeoutMs !== undefined ? { modelTimeoutMs: input.modelTimeoutMs } : {}),
+        currentEffort,
+        reasoningObservable: thinking.thinkingObserved,
+        ...(thinking.probePrompt !== undefined ? { probePrompt: thinking.probePrompt } : {}),
+      })
+    : skippedReasoningEffortProbe(currentEffort);
   return {
     baseUrl: input.baseUrl,
     modelId: input.modelId,
@@ -787,24 +1015,41 @@ export async function runSmokeProbes(input: SmokeProbeInput): Promise<SmokeProbe
     model,
     stream,
     thinking,
-    ok: health.reachable && model.ok && stream.ok,
+    reasoningEffort,
+    ok:
+      health.reachable &&
+      model.ok &&
+      stream.ok &&
+      (reasoningEffort.currentAccepted || reasoningEffort.selected !== undefined),
   };
 }
 
-/** 四探针结果 → 多行人话报告 */
+/** 五探针结果 → 多行人话报告 */
 export function formatSmokeDiagnostics(result: SmokeProbesResult): string {
   const lines = [
     `smoke probes at ${result.baseUrl} (model ${result.modelId}): ${result.ok ? "OK" : "FAILED"}`,
-    `[1/4] gateway health: ${result.health.diagnostic}`,
+    `[1/5] gateway health: ${result.health.diagnostic}`,
     ...(result.health.detail !== undefined ? [`      ${result.health.detail}`] : []),
-    `[2/4] model reachability (non-stream): ${result.model.diagnostic}`,
+    `[2/5] model reachability (non-stream): ${result.model.diagnostic}`,
     ...(result.model.detail !== undefined ? [`      ${result.model.detail}`] : []),
-    `[3/4] streaming: ${result.stream.diagnostic}`,
+    `[3/5] streaming: ${result.stream.diagnostic}`,
     ...(result.stream.detail !== undefined ? [`      ${result.stream.detail}`] : []),
-    `[4/4] thinking-off: ${result.thinking.diagnostic}`,
+    `[4/5] thinking-off: ${result.thinking.diagnostic}`,
     ...thinkingCandidateLines(result.thinking),
+    `[5/5] reasoning-effort: ${result.reasoningEffort.diagnostic}`,
+    ...reasoningEffortCandidateLines(result.reasoningEffort),
   ];
   return lines.join("\n");
+}
+
+function reasoningEffortCandidateLines(result: ReasoningEffortProbeResult): string[] {
+  if (result.candidates.length === 0) {
+    return [];
+  }
+  return result.candidates.map(
+    (candidate) =>
+      `      ${candidate.verified ? "✓" : candidate.accepted ? "~" : "✗"} ${candidate.key}: ${candidate.diagnostic}`,
+  );
 }
 
 function thinkingCandidateLines(result: ThinkingProbeResult): string[] {
@@ -838,6 +1083,16 @@ function skippedThinkingProbe(): ThinkingProbeResult {
     ok: false,
     thinkingObserved: false,
     baselineReasoningContent: false,
+    candidates: [],
+    diagnostic: "skipped: the model is unreachable (fix the model probe findings first)",
+  };
+}
+
+function skippedReasoningEffortProbe(currentEffort: ThinkingEffort): ReasoningEffortProbeResult {
+  return {
+    ok: false,
+    currentEffort,
+    currentAccepted: false,
     candidates: [],
     diagnostic: "skipped: the model is unreachable (fix the model probe findings first)",
   };

@@ -12,7 +12,12 @@
 // 供应商拒绝 extras（HTTP 400/422）时的摘除回退在 `one-shot-llm` 层完成，
 // 本模块只负责「类别 + 模型 id → extras」这层纯映射。
 
-import type { ThinkingCategory, ThinkingLimits } from "../shared/config-limits.js";
+import type {
+  ThinkingCategory,
+  ThinkingEffort,
+  ThinkingEffortMap,
+  ThinkingLimits,
+} from "../shared/config-limits.js";
 
 export interface ThinkingExtras {
   /** 命中的映射键（小写），用于留痕 / 排障 */
@@ -51,4 +56,30 @@ export function resolveThinkingOffExtras(
     }
   }
   return best;
+}
+
+/** 按模型前缀解析主 agent 思考档位；未命中回退既有锁档 high。 */
+export function resolveThinkingEffort(
+  modelId: string,
+  mapping: ThinkingEffortMap,
+  fallback: ThinkingEffort = "high",
+): { readonly effort: ThinkingEffort; readonly matchedPrefix?: string } {
+  const segments = modelId.toLowerCase().split("/");
+  let best: { readonly prefix: string; readonly effort: ThinkingEffort } | undefined;
+  for (const [prefix, effort] of Object.entries(mapping)) {
+    const needle = prefix.trim().toLowerCase();
+    if (needle === "") {
+      continue;
+    }
+    if (!segments.some((segment) => segment.startsWith(needle))) {
+      continue;
+    }
+    if (best === undefined || needle.length > best.prefix.length) {
+      best = { prefix: needle, effort };
+    }
+  }
+  if (best === undefined) {
+    return { effort: fallback };
+  }
+  return { effort: best.effort, matchedPrefix: best.prefix };
 }

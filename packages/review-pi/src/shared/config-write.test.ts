@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { parse } from "jsonc-parser";
 import { expect, test } from "vitest";
 
-import { thinkingPrefixFor, writeThinkingOffMapping } from "./config-write.js";
+import {
+  thinkingPrefixFor,
+  writeThinkingEffortMapping,
+  writeThinkingOffMapping,
+} from "./config-write.js";
 
 function tempConfig(text: string): string {
   const dir = mkdtempSync(join(tmpdir(), "review-pi-config-write-"));
@@ -80,4 +84,29 @@ test("写回 thinkingOff：CRLF 文件保持 CRLF", () => {
   expect(text).toContain("\r\n");
   expect(text.replace(/\r\n/g, "")).not.toContain("\n");
   expect(parsedThinkingOff(path)).toEqual({ acme: { enable_thinking: false } });
+});
+
+test("写回 thinkingEffort：复用 off 已有前缀，只改 effort 叶子并保留注释", () => {
+  const path = tempConfig(`{
+  // 注释保留
+  "limits": {
+    "thinking": {
+      "off": { "qwen": { "chat_template_kwargs": { "enable_thinking": false } } }
+    }
+  }
+}
+`);
+  const result = writeThinkingEffortMapping(path, "qwen3.8-27b", "omit");
+  expect(result).toEqual({ changed: true, prefix: "qwen", effort: "omit" });
+  const text = readFileSync(path, "utf8");
+  expect(text).toContain("// 注释保留");
+  const parsed = parse(text, [], { allowTrailingComma: true, disallowComments: false }) as {
+    limits?: { thinking?: { effort?: Record<string, unknown>; off?: Record<string, unknown> } };
+  };
+  expect(parsed.limits?.thinking?.effort).toEqual({ qwen: "omit" });
+  expect(parsed.limits?.thinking?.off).toEqual({
+    qwen: { chat_template_kwargs: { enable_thinking: false } },
+  });
+  const again = writeThinkingEffortMapping(path, "qwen3.8-27b", "omit");
+  expect(again.changed).toBe(false);
 });

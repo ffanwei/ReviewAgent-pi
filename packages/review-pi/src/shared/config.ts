@@ -1278,9 +1278,9 @@ ${excludeGlobLines}
       "maxReadsPerFile": 0,              // 同一文件一次检视内最多 get_file 次数（0 = 不限）。
       "maxConsecutiveEmptySearches": 0,  // 连续空 search_code 达到上限后停止搜索（0 = 不限）。
       "maxReadCharsPerRun": 0,           // 一次检视 get_file 结果字符总量上限（0 = 不限）。
-      "softMaxReadsPerFile": 0,          // 同一文件读取达到次数时注入收敛软提示，不拦截（0 = 关闭）。
-      "softCheckpointSearchCalls": 0,    // 每阶段 search_code 次数达到后注入收敛提示（0 = 关闭）。
-      "softCheckpointToolCalls": 0,      // 每阶段工具调用总数达到后注入收敛提示（0 = 关闭）。
+      "softMaxReadsPerFile": 4,          // 同一文件读取达到次数时注入收敛软提示，不拦截（缺省 4；0 = 关闭）。
+      "softCheckpointSearchCalls": 8,    // 每阶段 search_code 次数达到后注入收敛提示（缺省 8；0 = 关闭）。
+      "softCheckpointToolCalls": 24,     // 每阶段工具调用总数达到后注入收敛提示（缺省 24；0 = 关闭）。
       "softCheckpointMaxPerPhase": 1,    // 每阶段最多注入几次收敛提示（1-10）。
       "diffOnly": false                  // true = 不向模型暴露任何工具，只看 prompt 里的 diff（消融用）。
     },
@@ -1307,15 +1307,26 @@ ${excludeGlobLines}
         "deepseek": { "thinking": { "type": "disabled" } },
         "qwen": { "chat_template_kwargs": { "enable_thinking": false } },
         "glm": { "thinking": { "type": "disabled" } }
+      },
+      "effort": {
+        // 按模型前缀覆盖主 agent 思考档位，可选：
+        //   "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "omit"
+        // "omit" = 不传 reasoning_effort，保持 thinking enabled，沿用供应商默认档位；
+        // 未写命中前缀时保持缺省 "high"；smoke 探针检测到当前档位不被接受时会自动回写。
+        // 常用模型：
+        //   deepseek：支持 "low" | "high" | "max"（缺省 "high"；minimal/medium/xhigh 未在此目录映射，smoke 可实测）
+        //   qwen3.8-27b：支持 "xhigh"（默认）| "medium" | "low"；不支持 "high"；
+        //               "omit" = 沿用其默认 "xhigh"，缺省使用 omit，也可显式改 "medium" / "low"
+        "qwen3.8-27b": "omit"
       }
     },
     // 覆盖缺口补漏（F-01b）：只对账本里 not-reached 的 hunk 发独立一次性请求。
-    // enabled = false（缺省）时行为与 F-01a 完全一致；开启后每个 pass 最多
-    // maxRequests 个请求，单请求最多 maxHunksPerRequest 个 hunk / maxChars 字符。
+    // 缺省开启（2026-12-29 保守组合）；设 enabled=false 关闭（行为与 F-01a 一致）。
+    // 开启后每个 pass 最多 maxRequests 个请求，单请求最多 maxHunksPerRequest 个 hunk / maxChars 字符。
     // 因上限未发出的缺口保持 not-reached(cause=budget)。
     "coverage": {
       "repair": {
-        "enabled": false,                // 是否启用补漏（缺省 false = 与 F-01a 行为完全一致）。
+        "enabled": true,                 // 是否启用补漏（缺省 true；false = 关闭）。
         "maxRequests": 8,                // 每个 pass 最多发多少个补漏请求。
         "maxChars": 24000,               // 单请求附带的 hunk 字符上限。
         "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。

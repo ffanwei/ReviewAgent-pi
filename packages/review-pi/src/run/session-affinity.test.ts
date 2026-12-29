@@ -157,6 +157,7 @@ function sixPhaseRuntime(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
     },
   };
@@ -231,6 +232,7 @@ test("run（MR）：sessionAffinity.mr 默认关 → 不发头；开启 → 全�
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       sessionAffinity: { mr: true, repo: false },
     },
   };
@@ -305,6 +307,7 @@ test("run（repo）：sessionAffinity.repo 默认开 → 全请求带 reviewagen
     fetch: rec.fetch,
     runsRoot: tempRunsRoot(),
     rep: 1,
+    runtime: sixPhaseRuntime(),
     reviewMode: "repo",
     fileSnapshot: [{ path: "src/A.java", content }],
     ruleSkillLoader: async () => [],

@@ -7,11 +7,18 @@
 import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser";
+import type { ThinkingEffort } from "./config-limits.js";
 
 export interface ThinkingOffWriteResult {
   readonly changed: boolean;
   readonly prefix: string;
   readonly extras: Readonly<Record<string, unknown>>;
+}
+
+export interface ThinkingEffortWriteResult {
+  readonly changed: boolean;
+  readonly prefix: string;
+  readonly effort: ThinkingEffort;
 }
 
 /**
@@ -77,6 +84,59 @@ export function writeThinkingOffMapping(
     renameSync(tmp, path);
   }
   return { changed: true, prefix, extras };
+}
+
+/**
+ * 把 smoke 实测可用的主 agent 思考档位写入
+ * `limits.thinking.effort.<prefix>`（值为 `omit` 或具体档位）。
+ * 前缀优先复用已有 effort 键或 off 键中的最长匹配，避免同一模型写出新前缀。
+ */
+export function writeThinkingEffortMapping(
+  path: string,
+  modelId: string,
+  effort: ThinkingEffort,
+): ThinkingEffortWriteResult {
+  const text = readFileSync(path, "utf8");
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true, disallowComments: false });
+  const root = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  const limits = asRecord(root.limits);
+  const thinking = asRecord(limits?.thinking);
+  const thinkingEffort = asRecord(thinking?.effort);
+  const thinkingOff = asRecord(thinking?.off);
+  const existingPrefixes = [
+    ...Object.keys(thinkingEffort ?? {}),
+    ...Object.keys(thinkingOff ?? {}),
+  ];
+  const prefix = thinkingPrefixFor(modelId, existingPrefixes);
+
+  const current = thinkingEffort?.[prefix];
+  if (current === effort) {
+    return { changed: false, prefix, effort };
+  }
+
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const edits = modify(text, ["limits", "thinking", "effort", prefix], effort, {
+    formattingOptions: { insertSpaces: true, tabSize: 2, eol },
+  });
+  const next = applyEdits(text, edits);
+  const tmp = join(dirname(path), `.${basename(path)}.${String(process.pid)}.${String(Date.now())}.tmp`);
+  let mode: number | undefined;
+  try {
+    mode = statSync(path).mode;
+  } catch {
+    mode = undefined;
+  }
+  writeFileSync(tmp, next, {
+    encoding: "utf8",
+    ...(mode !== undefined ? { mode } : {}),
+  });
+  try {
+    renameSync(tmp, path);
+  } catch {
+    rmSync(path, { force: true });
+    renameSync(tmp, path);
+  }
+  return { changed: true, prefix, effort };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

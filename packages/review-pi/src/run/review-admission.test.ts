@@ -89,6 +89,7 @@ test("diff 超体积门：返回 skipped 数据，不调模型", async () => {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       boundary: {
         ...DEFAULT_REVIEW_RUNTIME.limits.boundary,
         maxDiffChars: 10,
@@ -132,6 +133,7 @@ test("F-02：split 开启时超 maxDiffChars 仍进入分片，不再整条跳�
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       boundary: { ...DEFAULT_REVIEW_RUNTIME.limits.boundary, maxDiffChars: 10 },
       split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: true, maxShardChars: 200, maxShards: 4, contextSummaryChars: 1_000, concurrency: 1 },
     },
@@ -155,6 +157,7 @@ test("F-02：片数超 maxShards 返回 skipped 数据，且在模型请求之�
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       boundary: { ...DEFAULT_REVIEW_RUNTIME.limits.boundary, maxDiffChars: 10 },
       split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: true, maxShardChars: 200, maxShards: 2, contextSummaryChars: 1_000, concurrency: 1 },
     },
@@ -176,6 +179,7 @@ test("F-02：文件数超过 maxFilesPerShard 也触发分片（字符未超）"
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       split: {
         ...DEFAULT_REVIEW_RUNTIME.limits.split,
         enabled: true,
@@ -283,6 +287,7 @@ test("片数超硬上限：too-many-shards，不调模型", async () => {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       split: {
         ...DEFAULT_REVIEW_RUNTIME.limits.split,
         enabled: true,
@@ -317,6 +322,7 @@ test("旧入口 runReview：跳过仍抛原错误（兼容契约）", async () =
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       boundary: {
         ...DEFAULT_REVIEW_RUNTIME.limits.boundary,
         maxDiffChars: 10,
@@ -362,6 +368,7 @@ test("lite auto：21 文件 → 3 片（10/10/1），每片只跑 Phase 5/6，�
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       split: {
         ...DEFAULT_REVIEW_RUNTIME.limits.split,
         enabled: true,
@@ -413,6 +420,7 @@ function timeBudgetRuntime(): ReviewRuntime {
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       split: {
         ...DEFAULT_REVIEW_RUNTIME.limits.split,
         enabled: true,
@@ -500,6 +508,7 @@ test("MR 单遍硬截止：到点 abort 在飞请求并以硬截止错误收尾�
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
       timeouts: {
         ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,
@@ -543,6 +552,7 @@ test("MR 单遍外层 race：底层不响应 abort 也在宽限后失败（ADR-0
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_REVIEW_RUNTIME.limits,
+      coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
       split: { ...DEFAULT_REVIEW_RUNTIME.limits.split, enabled: false },
       timeouts: {
         ...DEFAULT_REVIEW_RUNTIME.limits.timeouts,

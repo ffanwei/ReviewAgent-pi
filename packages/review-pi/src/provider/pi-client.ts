@@ -28,6 +28,7 @@ import {
   DEFAULT_GATEWAY_MAX_TOKENS,
   isOfficialReviewerBaseUrl,
 } from "../shared/config.js";
+import type { ThinkingEffort } from "../shared/config-limits.js";
 import { piUsageToLlmUsage } from "./usage-map.js";
 
 /**
@@ -264,6 +265,12 @@ export function reviewStreamFn(input: {
    */
   readonly thinking?: "on" | "off";
   /**
+   * 主 agent 思考档位（按 `limits.thinking.effort` 模型前缀解析；缺省 `"high"`）。
+   * `"omit"` = 不发送 `reasoning_effort`，同时显式保持
+   * `thinking:{type:"enabled"}`，让供应商使用自己的默认档位（例如 qwen 默认 xhigh）。
+   */
+  readonly thinkingEffort?: ThinkingEffort;
+  /**
    * thinking="off" 时使用的供应商关思考字段（来自 `limits.thinking.off` 前缀
    * 映射，通常由 smoke 探测回写）。经 pi-ai `samplingParams` 在标准字段之后
    * 合并；若 extras 未自带 `thinking`，会覆盖掉 pi-ai deepseek 兼容默认补的
@@ -286,6 +293,7 @@ export function reviewStreamFn(input: {
       requested: requestedMaxTokens,
       configuredWindow: input.contextWindow ?? null,
     });
+    const thinkingEffort: ThinkingEffort = input.thinkingEffort ?? LOCKED_REASONING_EFFORT;
     const providerOptions: OpenAICompletionsOptions = {
       ...options,
       apiKey: input.apiKey,
@@ -294,9 +302,9 @@ export function reviewStreamFn(input: {
         ? { headers: { "X-Session-Id": input.routingSessionId } }
         : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
-      ...(input.thinking === "off"
+      ...(input.thinking === "off" || thinkingEffort === "omit"
         ? {}
-        : { reasoningEffort: LOCKED_REASONING_EFFORT }),
+        : { reasoningEffort: thinkingEffort }),
       ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
       ...(input.maxRetryDelayMs !== undefined
         ? { maxRetryDelayMs: input.maxRetryDelayMs }
@@ -325,6 +333,17 @@ export function reviewStreamFn(input: {
         }
         providerOptions.samplingParams = samplingParams;
       }
+    } else if (thinkingEffort === "omit") {
+      // omit：不传 reasoning_effort，但显式保持开思考。pi-ai 的 deepseek 兼容
+      // 序列化在无 reasoningEffort 时会补 thinking:{type:"disabled"}；用最后
+      // 合并的 samplingParams 覆盖为 enabled，线上请求即
+      // { thinking:{type:"enabled"} }（无 reasoning_effort），与 smoke 探测一致。
+      delete providerOptions.reasoningEffort;
+      const existing = providerOptions.samplingParams ?? {};
+      providerOptions.samplingParams = {
+        ...existing,
+        thinking: { type: "enabled" },
+      };
     }
 
     const replay = normalizeReplayPolicy(input.replay);

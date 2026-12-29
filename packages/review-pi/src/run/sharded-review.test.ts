@@ -119,6 +119,7 @@ function splitRuntime(
     ...DEFAULT_REVIEW_RUNTIME,
     limits: {
       ...DEFAULT_LIMITS, priorityExperiment: "none",
+      coverage: { ...DEFAULT_LIMITS.coverage, repair: { ...DEFAULT_LIMITS.coverage.repair, enabled: false } },
       sessionArtifacts: {
         opencodeCompat: true,
         opencodeTrace: true,
@@ -708,6 +709,7 @@ test("F-04 warn：证据接地计数进审计，且不丢候选", async () => {
     ...splitRuntime({ enabled: false, maxShardChars: 200 }),
     limits: {
       ...DEFAULT_LIMITS, priorityExperiment: "none",
+      coverage: { ...DEFAULT_LIMITS.coverage, repair: { ...DEFAULT_LIMITS.coverage.repair, enabled: false } },
       evidence: { mode: "warn", minMatchChars: 10 },
       retry: { ...DEFAULT_LIMITS.retry, maxAttempts: 1, reviewTurnAttempts: 1 },
     },

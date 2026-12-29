@@ -1,7 +1,8 @@
 import { retryPolicyFor } from "../shared/llm-retry.js";
+import type { ThinkingEffort } from "../shared/config-limits.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import type { StreamReplayPolicy } from "./pi-client.js";
-import { thinkingExtrasFor } from "./thinking-extras.js";
+import { resolveThinkingEffort, thinkingExtrasFor } from "./thinking-extras.js";
 
 /**
  * Agent 内会话（主检视回合 / Phase 6 核验 / 规则 Skill 会话）共用的
@@ -23,6 +24,8 @@ export interface ReviewTurnStreamOptions {
   readonly idleTimeoutMs: number | (() => number);
   readonly replay: StreamReplayPolicy;
   readonly thinking: "on" | "off";
+  /** 主 agent 思考档位（按模型前缀映射解析；缺省 high） */
+  readonly thinkingEffort: ThinkingEffort;
   readonly thinkingExtras?: Readonly<Record<string, unknown>>;
 }
 
@@ -69,6 +72,10 @@ export function reviewTurnStreamOptions(
     thinking === "off" && phaseOptions?.modelId !== undefined
       ? thinkingExtrasFor("agent", phaseOptions.modelId, runtime.limits.thinking)
       : undefined;
+  const thinkingEffort =
+    phaseOptions?.modelId !== undefined
+      ? resolveThinkingEffort(phaseOptions.modelId, runtime.limits.thinking.effort).effort
+      : "high";
 
   return {
     maxRetries: Math.max(0, policy.maxAttempts - 1),
@@ -76,6 +83,7 @@ export function reviewTurnStreamOptions(
     timeoutMs: usePhaseTimeouts ? () => resolveSlot().turn : fastTurnMs,
     idleTimeoutMs: usePhaseTimeouts ? () => resolveSlot().idle : fastIdleMs,
     thinking,
+    thinkingEffort,
     ...(thinkingExtras !== undefined ? { thinkingExtras } : {}),
     replay: {
       attempts: runtime.limits.retry.streamAttempts,

@@ -95,7 +95,7 @@ import {
   modelIdForGateway,
   type ResolvedConfig,
 } from "../shared/config.js";
-import { writeThinkingOffMapping } from "../shared/config-write.js";
+import { writeThinkingEffortMapping, writeThinkingOffMapping } from "../shared/config-write.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import { setOneShotLifecycleSink } from "../provider/one-shot-llm.js";
 import { reviewRuntimeOf } from "../shared/review-runtime.js";
@@ -1112,7 +1112,7 @@ async function buildSessionSnapshot(input: {
 }
 
 
-/** 执行一次 smoke 命令：四探针 → stdout 人话报告；通过 0 / 失败诊断 1 */
+/** 执行一次 smoke 命令：五探针 → stdout 人话报告；通过 0 / 失败诊断 1 */
 async function runSmokeCommand(args: SmokeCliArgs, config: ResolvedConfig): Promise<number> {
   const endpoint = resolveReviewerEndpoint(config);
   // smoke 的 `--model` 是探针目标（合法覆盖，ADR-0093 阶段 1 保留）；
@@ -1130,12 +1130,17 @@ async function runSmokeCommand(args: SmokeCliArgs, config: ResolvedConfig): Prom
     modelTimeoutMs: config.limits.timeouts.probeModelMs,
     retry: retryPolicyFor(config.limits.retry, "smoke"),
     thinkingOff: config.limits.thinking.off,
+    thinkingEffort: config.limits.thinking.effort,
   });
   let text = formatSmokeDiagnostics(probes);
   // 只有「实测推理消失」才回写；仅 HTTP 200 不算（Ark 会接受但不生效）。
   const selected = probes.thinking.selected;
   if (selected !== undefined && probes.thinking.thinkingObserved) {
     text += `\n${writeThinkingConfigLine(config.path, modelId, selected.extras)}\n`;
+  }
+  const selectedEffort = probes.reasoningEffort.selected;
+  if (selectedEffort !== undefined) {
+    text += `\n${writeThinkingEffortConfigLine(config.path, modelId, selectedEffort.effort)}\n`;
   }
   await writeStdout(`${text}\n`);
   return probes.ok ? 0 : 1;
@@ -1155,6 +1160,23 @@ function writeThinkingConfigLine(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return `thinking-off config: not written (${message})`;
+  }
+}
+
+/** reasoning-effort 回写结果 → 一行 stdout（不含配置内容 / 密钥） */
+function writeThinkingEffortConfigLine(
+  configPath: string,
+  modelId: string,
+  effort: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "omit",
+): string {
+  try {
+    const result = writeThinkingEffortMapping(configPath, modelId, effort);
+    return result.changed
+      ? `reasoning-effort config: wrote limits.thinking.effort.${result.prefix} = ${result.effort} to ${configPath}`
+      : `reasoning-effort config: limits.thinking.effort.${result.prefix} = ${result.effort} already up to date`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `reasoning-effort config: not written (${message})`;
   }
 }
 

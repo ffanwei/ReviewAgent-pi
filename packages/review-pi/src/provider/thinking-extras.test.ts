@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
 
 import type { ThinkingLimits } from "../shared/config-limits.js";
-import { resolveThinkingOffExtras, thinkingExtrasFor } from "./thinking-extras.js";
+import {
+  resolveThinkingEffort,
+  resolveThinkingOffExtras,
+  thinkingExtrasFor,
+} from "./thinking-extras.js";
 
 const MAPPING = {
   deepseek: { chat_template_kwargs: { enable_thinking: false } },
@@ -55,6 +59,7 @@ test("按类别开关：off 才注入，on / 未命中前缀都不发字段（AD
       "history-verdict": "off",
     },
     off: MAPPING,
+    effort: {},
   };
   expect(thinkingExtrasFor("coverage-repair", "deepseek-v4-flash", limits)).toEqual({
     chat_template_kwargs: { enable_thinking: false },
@@ -65,4 +70,21 @@ test("按类别开关：off 才注入，on / 未命中前缀都不发字段（AD
   expect(thinkingExtrasFor("candidate-repair", "deepseek-v4-flash", limits)).toBeUndefined();
   expect(thinkingExtrasFor("summary", "deepseek-v4-flash", limits)).toBeUndefined();
   expect(thinkingExtrasFor("history-verdict", "claude-sonnet-5-5", limits)).toBeUndefined();
+});
+
+test("resolveThinkingEffort：按模型段前缀最长匹配，未命中回退 high", () => {
+  const mapping = { qwen: "omit", "qwen3-pro": "xhigh", deepseek: "medium" } as const;
+  expect(resolveThinkingEffort("qwen3.8-27b", mapping)).toEqual({
+    effort: "omit",
+    matchedPrefix: "qwen",
+  });
+  expect(resolveThinkingEffort("vendor/qwen3-pro", mapping)).toEqual({
+    effort: "xhigh",
+    matchedPrefix: "qwen3-pro",
+  });
+  expect(resolveThinkingEffort("deepseek-v4-flash", mapping)).toEqual({
+    effort: "medium",
+    matchedPrefix: "deepseek",
+  });
+  expect(resolveThinkingEffort("claude-sonnet-5-5", mapping)).toEqual({ effort: "high" });
 });
