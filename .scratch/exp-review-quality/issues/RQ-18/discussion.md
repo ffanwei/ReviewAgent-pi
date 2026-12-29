@@ -25,3 +25,15 @@
   - RQ-22（工具）符号/调用链语言覆盖（Rust/C#/PHP 等）；
   - RQ-23（阶段六）VerificationPack 与验证工具预算失衡；
   - RQ-24（观测）cacheBreak 跨会话误报修复。
+
+## 2026-12-29 · 修复1 / r3 AACR 实测与归档
+
+- 用户要求：先更新 todo，然后修复 1，然后在 AACR 跑一轮看效果；随后归档并更新 todo。
+- 实现：`review.get_file` 单行上限 `GET_FILE_LINE_MAX_CHARS=2048`（代理对安全 + 省略字符数标记）；`review.search_code` 从 ripgrep `submatches[0].start` 取字符偏移，长行围绕首个命中截取 200 字符窗口；全量测试 156 文件 / 1795 通过 / 1 skipped，typecheck/build/replay 6/6 通过。
+- AACR r3（同 neutral full r2 配置，显式 `contextWindow:null`，139 PR / 805 GT，138 ok + 1 skipped + 0 failed，单判官 deepseek-v4-pro 单轮）：
+  - P/R/B **32.1 / 38.6 / 35.1**（873 findings，命中 280，覆盖 311/805）；对照 r2 32.2 / 38.6 / 35.1（867，命中 279，覆盖 311/805）：质量持平，P −0.1 点仅因 findings +6。
+  - 总 token **106.86M vs 108.58M（−1.59%）**；输入 100.51M vs 101.99M（−1.45%）、输出 6.35M vs 6.58M（−3.63%）；平均耗时 195.4s vs 186.7s。
+  - 工具调用 6,373 vs 6,665（−4.38%）；工具结果字符 15.30M vs 16.19M（−5.49%）；`get_file` 3,370 次 / 11.12M vs 3,601 次 / 11.78M；`search_code` 2,016 次 / 2.70M vs 2,042 次 / 2.86M；≥7,900 字符结果 416 vs 463（−10.2%）。
+  - 上下文分布：p50 13,587 vs 14,000、p90 40,127 vs 43,118 改善；但尾部离群 `valkey-io__valkey@8b2137d` max **229,305**（r2 同任务 124,275；93 请求 / 154 工具调用），r3 p99 115,373 vs 75,678、≥120k 请求 48 vs 4、≥120k 任务 3 vs 2。benchmark 配置显式 `contextWindow:null`（1M 目录）所以未截断；生产默认 200k 下该任务 9 条 ≥200k 请求会本地 fail fast/clamp，须由 RQ-19 软收敛/离群保护处理。
+- 归档：`bench/reviewAgent-bench/results/2026-12-29-aacr-v21-tool-window/`（报告、summary、metrics），README 历史表已登记；代码/跟踪提交 `8bce38e`、`a394344` 已推送。
+- 状态：RQ-18 本轮修复 1 + AACR 验证完成，标记 DONE；工具设计后续问题继续由 RQ-19–RQ-24 跟踪。
