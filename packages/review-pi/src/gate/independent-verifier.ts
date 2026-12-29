@@ -22,6 +22,8 @@ export interface IndependentVerifierLlm {
   /** 外部取消信号（ADR-0149） */
   readonly signal?: Parameters<typeof completeOneShot>[0]["signal"];
   readonly maxTokens?: number;
+  /** 供应商专属请求体附加字段（关思考等）；调用方按 limits.thinking 解析后传入 */
+  readonly wireExtras?: Readonly<Record<string, unknown>>;
 }
 
 export interface VerifyFindingInput {
@@ -169,6 +171,7 @@ async function defaultComplete(llm: IndependentVerifierLlm, user: string): Promi
     ...(llm.retry !== undefined ? { retry: llm.retry } : {}),
     ...(llm.fetch !== undefined ? { fetch: llm.fetch } : {}),
     ...(llm.signal !== undefined ? { signal: llm.signal } : {}),
+    ...(llm.wireExtras !== undefined ? { wireExtras: llm.wireExtras } : {}),
     maxTokens: llm.maxTokens ?? VERIFY_MAX_TOKENS,
     responseFormat: "json_object",
     purpose: "finding-verification" satisfies OneShotPurpose,

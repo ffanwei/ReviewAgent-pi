@@ -560,7 +560,15 @@ test("skill-only 解析与适配都失败 → one-shot 转换兜底", async () =
   expect(outcome.record.coverageMissing).toEqual([SHARD_FILE]);
   // one-shot 转换调用是独立的非流式请求（不带会话历史）
   expect(bodies.length).toBe(3);
-  const oneShotBody = bodies[2] as { messages?: { role: string; content: unknown }[]; response_format?: { type?: string } };
+  const oneShotBody = bodies[2] as {
+    messages?: { role: string; content: unknown }[];
+    response_format?: { type?: string };
+    thinking?: unknown;
+  };
   expect(oneShotBody.response_format).toEqual({ type: "json_object" });
   expect(oneShotBody.messages?.[0]?.role).toBe("system");
+  // 缺省 agent=on：Agent 流式会话保留锁档开启思考；one-shot 兜底按 candidate-repair 关思考
+  expect(bodies[0]?.thinking).toEqual({ type: "enabled" });
+  expect(bodies[0]?.reasoning_effort).toBe("high");
+  expect(oneShotBody.thinking).toEqual({ type: "disabled" });
 });

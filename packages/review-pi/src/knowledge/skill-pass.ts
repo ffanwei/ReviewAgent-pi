@@ -29,6 +29,7 @@ import type { ReviewToolkit } from "../tools/toolkit.js";
 import { parseCandidatesReply } from "../shared/parse.js";
 import { createRequestProgress } from "../shared/request-progress.js";
 import { completeOneShot } from "../provider/one-shot-llm.js";
+import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { RuleSkill } from "./rule-skill.js";
 import { buildSkillPassInvocation } from "./skill-pass-brief.js";
 
@@ -264,7 +265,7 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         ? { routingSessionId: options.routingSessionId }
         : {}),
       // ADR-0051 / ADR-0077：skill 会话与主会话同档；外层 skillPassMs 仍是硬上限。
-      ...reviewTurnStreamOptions(runtime, { slow: true }),
+      ...reviewTurnStreamOptions(runtime, { slow: true, modelId: model.id }),
       // ADR-0076：skill 会话独立 StreamFn → requestId 按本会话自增
       timeline: {
         scope: () => ({
@@ -600,6 +601,11 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
       return undefined;
     }
     try {
+      const thinkingExtras = thinkingExtrasFor(
+        "candidate-repair",
+        model.id,
+        runtime.limits.thinking,
+      );
       const result = await completeOneShot({
         baseUrl: model.baseUrl,
         apiKey: options.apiKey,
@@ -612,6 +618,7 @@ export async function runSkillPass(options: SkillPassOptions): Promise<SkillPass
         maxTokens: Math.min(runtime.maxOutputTokens ?? 16_000, 16_000),
         responseFormat: "json_object",
         purpose: "candidate-repair",
+        ...(thinkingExtras !== undefined ? { wireExtras: thinkingExtras } : {}),
         ...(options.abortSignal !== undefined ? { signal: options.abortSignal } : {}),
         ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
         ...(options.routingSessionId !== undefined

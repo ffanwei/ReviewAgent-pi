@@ -43,7 +43,7 @@ import { mergeSkillCandidates, type SkillCandidateBatch } from "../gate/candidat
 import type { DiffScope } from "../gate/diff-scope.js";
 import { validateFinding } from "../finding/finding-schema.js";
 import { findingContentKey } from "../finding/finding-key.js";
-import { assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
+import { REVIEW_MODEL_ID, assistantText, captureWire, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
 import { reviewTurnStreamOptions } from "../provider/review-turn-policy.js";
 import { piUsageToLlmUsage } from "../provider/usage-map.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
@@ -730,7 +730,10 @@ export async function runAgentReviewLoop(
     ...(inputs.routingSessionId !== undefined
       ? { routingSessionId: inputs.routingSessionId }
       : {}),
-    ...reviewTurnStreamOptions(runtime, { phase: () => phaseIndex + 1 }),
+    ...reviewTurnStreamOptions(runtime, {
+      phase: () => phaseIndex + 1,
+      modelId: inputs.modelId ?? REVIEW_MODEL_ID,
+    }),
     // ADR-0076：请求时间线作用域（阶段 / 轮次在请求发出时求值）
     timeline: {
       scope: () => ({
@@ -1742,7 +1745,10 @@ export async function runAgentReviewLoop(
       ...(inputs.routingSessionId !== undefined
         ? { routingSessionId: inputs.routingSessionId }
         : {}),
-      ...reviewTurnStreamOptions(runtime, { phase: () => 6 }),
+      ...reviewTurnStreamOptions(runtime, {
+        phase: () => 6,
+        modelId: inputs.modelId ?? REVIEW_MODEL_ID,
+      }),
       timeline: {
         scope: () => ({
           site: "main",

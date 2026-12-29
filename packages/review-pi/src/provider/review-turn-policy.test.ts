@@ -28,12 +28,13 @@ function runtime(
   };
 }
 
-test("缺省映射：总尝试次数 -1、Retry-After 上限、reviewTurnMs、idle、replay 四字段", () => {
+test("缺省映射：总尝试次数 -1、Retry-After 上限、reviewTurnMs、idle、thinking on、replay 四字段", () => {
   expect(reviewTurnStreamOptions(runtime())).toEqual({
     maxRetries: DEFAULT_LIMITS.retry.reviewTurnAttempts - 1,
     maxRetryDelayMs: DEFAULT_LIMITS.retry.maxRetryAfterMs,
     timeoutMs: DEFAULT_LIMITS.timeouts.reviewTurnMs,
     idleTimeoutMs: DEFAULT_LIMITS.timeouts.reviewTurnIdleMs,
+    thinking: "on",
     replay: {
       attempts: DEFAULT_LIMITS.retry.streamAttempts,
       budgetMs: DEFAULT_LIMITS.retry.streamReplayBudgetMs,
@@ -72,6 +73,7 @@ test("覆盖值逐字段透传", () => {
     maxRetryDelayMs: 1_234,
     timeoutMs: 42,
     idleTimeoutMs: 24,
+    thinking: "on",
     replay: {
       attempts: 7,
       budgetMs: 999,
@@ -121,4 +123,49 @@ test("REPO A2：Skill 会话固定走 slow", () => {
   const options = reviewTurnStreamOptions(rt, { slow: true });
   expect((options.timeoutMs as () => number)()).toBe(660_000);
   expect((options.idleTimeoutMs as () => number)()).toBe(660_000);
+});
+
+test("thinking：agent 缺省 on 透传 on；显式 agent=off 透传 off（ADR-0131）", () => {
+  expect(reviewTurnStreamOptions(runtime()).thinking).toBe("on");
+  const rt = {
+    ...runtime(),
+    limits: {
+      ...DEFAULT_LIMITS,
+      thinking: {
+        ...DEFAULT_LIMITS.thinking,
+        categories: { ...DEFAULT_LIMITS.thinking.categories, agent: "off" as const },
+      },
+    },
+  };
+  expect(reviewTurnStreamOptions(rt).thinking).toBe("off");
+});
+
+test("thinkingExtras：agent=off 时按 modelId 命中 limits.thinking.off；未命中 / on 不注入", () => {
+  const base = runtime();
+  const offRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      thinking: {
+        ...base.limits.thinking,
+        categories: { ...base.limits.thinking.categories, agent: "off" as const },
+        off: {
+          qwen: { chat_template_kwargs: { enable_thinking: false } },
+          deepseek: { thinking: { type: "disabled" } },
+        },
+      },
+    },
+  };
+  expect(
+    reviewTurnStreamOptions(offRuntime, { modelId: "qwen3-coder" }),
+  ).toMatchObject({
+    thinking: "off",
+    thinkingExtras: { chat_template_kwargs: { enable_thinking: false } },
+  });
+  const unmatched = reviewTurnStreamOptions(offRuntime, { modelId: "claude-sonnet-5-5" });
+  expect(unmatched.thinking).toBe("off");
+  expect(unmatched.thinkingExtras).toBeUndefined();
+  expect(
+    reviewTurnStreamOptions(runtime(), { modelId: "qwen3-coder" }).thinkingExtras,
+  ).toBeUndefined();
 });

@@ -1,16 +1,20 @@
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import type { StreamReplayPolicy } from "./pi-client.js";
+import { thinkingExtrasFor } from "./thinking-extras.js";
 
 /**
- * Agent 内会话（主检视回合 / 规则 Skill 会话）共用的 `reviewStreamFn` 选项块
- * （ADR-0087）：
+ * Agent 内会话（主检视回合 / Phase 6 核验 / 规则 Skill 会话）共用的
+ * `reviewStreamFn` 选项块（ADR-0087）：
  *
  * - pi-ai `maxRetries` 是**重试次数**，配置面是**总尝试次数（含首次）**，故 -1；
  * - `maxRetryDelayMs` 复用 `Retry-After` 上限；
- * - replay 四字段来自 ADR-0077 的 `limits.retry`。
+ * - replay 四字段来自 ADR-0077 的 `limits.retry`；
+ * - `thinking` 来自 ADR-0131 的 `limits.thinking.categories.agent`（缺省 on）；
+ * - `thinkingExtras`：agent=off 且 `limits.thinking.off` 命中模型前缀时，由
+ *   smoke 探测回写的关闭字段（经 pi-ai `samplingParams` 注入请求体）。
  *
- * 两个调用点只保留各自的 `timeline` 作用域；重试/超时/重放的映射只在这里。
+ * 各调用点只保留各自的 `timeline` 作用域；重试/超时/重放/思考的映射只在这里。
  */
 export interface ReviewTurnStreamOptions {
   readonly maxRetries: number;
@@ -18,6 +22,8 @@ export interface ReviewTurnStreamOptions {
   readonly timeoutMs: number | (() => number);
   readonly idleTimeoutMs: number | (() => number);
   readonly replay: StreamReplayPolicy;
+  readonly thinking: "on" | "off";
+  readonly thinkingExtras?: Readonly<Record<string, unknown>>;
 }
 
 export interface ReviewTurnPhaseOptions {
@@ -25,6 +31,8 @@ export interface ReviewTurnPhaseOptions {
   readonly phase?: () => number;
   /** Skill 会话等固定走 slow 档的调用点。 */
   readonly slow?: boolean;
+  /** 实际生效模型 id：agent=off 时用于匹配 `limits.thinking.off` 前缀映射 */
+  readonly modelId?: string;
 }
 
 export function reviewTurnStreamOptions(
@@ -55,11 +63,20 @@ export function reviewTurnStreamOptions(
     return { turn: fastTurnMs, idle: fastIdleMs };
   };
 
+  const thinking: "on" | "off" =
+    runtime.limits.thinking.categories.agent === "on" ? "on" : "off";
+  const thinkingExtras =
+    thinking === "off" && phaseOptions?.modelId !== undefined
+      ? thinkingExtrasFor("agent", phaseOptions.modelId, runtime.limits.thinking)
+      : undefined;
+
   return {
     maxRetries: Math.max(0, policy.maxAttempts - 1),
     maxRetryDelayMs: policy.maxRetryAfterMs,
     timeoutMs: usePhaseTimeouts ? () => resolveSlot().turn : fastTurnMs,
     idleTimeoutMs: usePhaseTimeouts ? () => resolveSlot().idle : fastIdleMs,
+    thinking,
+    ...(thinkingExtras !== undefined ? { thinkingExtras } : {}),
     replay: {
       attempts: runtime.limits.retry.streamAttempts,
       budgetMs: runtime.limits.retry.streamReplayBudgetMs,

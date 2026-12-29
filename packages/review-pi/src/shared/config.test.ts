@@ -1839,9 +1839,10 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
 });
 
 describe("loadConfig：limits.thinking（ADR-0131）", () => {
-  test("缺省：五类一次性调用全部关思考，off 映射与旧缺省同源", () => {
+  test("缺省：agent 流式会话开思考（锁档），五类一次性调用全部关思考，off 映射与旧缺省同源", () => {
     const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(config.limits.thinking.categories).toEqual({
+      agent: "on",
       "coverage-repair": "off",
       "candidate-repair": "off",
       "reply-repair": "off",

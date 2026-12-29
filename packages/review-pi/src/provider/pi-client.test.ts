@@ -623,6 +623,105 @@ function maxTokensOf(init: RequestInit | undefined): number | undefined {
   return parsed.max_tokens;
 }
 
+function requestBodyOf(init: RequestInit | undefined): Record<string, unknown> {
+  const raw = init?.body;
+  const text =
+    typeof raw === "string"
+      ? raw
+      : raw instanceof Uint8Array
+        ? new TextDecoder().decode(raw)
+        : "";
+  return text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+}
+
+test("reviewStreamFn：thinking off 不发 reasoning_effort，按 deepseek 兼容格式发 thinking disabled", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const script = fakeFetch([
+    { text: "ok", usage: { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0 } },
+  ]);
+  const fetch: FetchFunction = async (input, init) => {
+    bodies.push(requestBodyOf(init));
+    return script.fetch(input, init);
+  };
+  const streamFn = reviewStreamFn({ apiKey: API_KEY, fetch, thinking: "off" });
+  const stream = await streamFn(
+    reviewModelOf(undefined, "https://gw.example.com/v1"),
+    BASE_CONTEXT,
+    {},
+  );
+  const message = await stream.result();
+  expect(message.stopReason).toBe("stop");
+  expect(bodies[0]?.thinking).toEqual({ type: "disabled" });
+  expect("reasoning_effort" in (bodies[0] ?? {})).toBe(false);
+});
+
+test("reviewStreamFn：thinking off + thinkingExtras 按 smoke 实测字段注入并抑制默认 thinking", async () => {
+  for (const [extras, expected] of [
+    [
+      { chat_template_kwargs: { enable_thinking: false } },
+      { chat_template_kwargs: { enable_thinking: false } },
+    ],
+    [
+      { thinking: { type: "disabled" } },
+      { thinking: { type: "disabled" } },
+    ],
+  ] as const) {
+    const bodies: Record<string, unknown>[] = [];
+    const script = fakeFetch([
+      { text: "ok", usage: { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0 } },
+    ]);
+    const fetch: FetchFunction = async (input, init) => {
+      bodies.push(requestBodyOf(init));
+      return script.fetch(input, init);
+    };
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      thinking: "off",
+      thinkingExtras: extras,
+    });
+    const stream = await streamFn(
+      reviewModelOf("qwen3-coder", "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      {},
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("stop");
+    expect(bodies[0]).toMatchObject(expected);
+    expect("reasoning_effort" in (bodies[0] ?? {})).toBe(false);
+    if ("chat_template_kwargs" in extras) {
+      expect("thinking" in (bodies[0] ?? {})).toBe(false);
+    }
+  }
+});
+
+test("reviewStreamFn：thinking on / 缺省保持锁档 thinking enabled + reasoning_effort high", async () => {
+  for (const thinking of [undefined, "on"] as const) {
+    const bodies: Record<string, unknown>[] = [];
+    const script = fakeFetch([
+      { text: "ok", usage: { promptTokens: 1, completionTokens: 1, cacheReadTokens: 0 } },
+    ]);
+    const fetch: FetchFunction = async (input, init) => {
+      bodies.push(requestBodyOf(init));
+      return script.fetch(input, init);
+    };
+    const streamFn = reviewStreamFn({
+      apiKey: API_KEY,
+      fetch,
+      ...(thinking !== undefined ? { thinking } : {}),
+    });
+    const stream = await streamFn(
+      reviewModelOf(undefined, "https://gw.example.com/v1"),
+      BASE_CONTEXT,
+      {},
+    );
+    const message = await stream.result();
+    expect(message.stopReason).toBe("stop");
+    expect(bodies[0]?.thinking).toEqual({ type: "enabled" });
+    expect(bodies[0]?.reasoning_effort).toBe("high");
+  }
+});
+
 function overflow400(): Response {
   return new Response(
     JSON.stringify({

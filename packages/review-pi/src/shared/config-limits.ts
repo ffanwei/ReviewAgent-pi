@@ -363,8 +363,14 @@ export interface CoverageLimits {
   readonly repair: CoverageRepairLimits;
 }
 
-/** 可独立控制思考的一次性调用类别（主检视 / smoke 不在内，另行锁档） */
+/**
+ * 可独立控制思考的调用类别：
+ * - `agent`：Agent 流式会话（主检视六阶段循环 / Phase 6 独立核验会话 / 规则 Skill 会话），
+ *   缺省 `"on"`（保持锁档 thinking enabled + reasoning_effort high）；设 `"off"` 关闭思考；
+ * - 其余为一次性调用类别，缺省 `"off"`（smoke 探针不在内：thinking 探针需要模型默认开思考作基线）。
+ */
 export const THINKING_CATEGORIES = [
+  "agent",
   "coverage-repair",
   "candidate-repair",
   "reply-repair",
@@ -378,10 +384,14 @@ export type ThinkingMode = "on" | "off";
 /**
  * 按调用类别控制思维链（ADR-0131）。
  *
- * - `categories[cat] = "off"` 时，该类别命中 `off` 映射的模型前缀会携带
- *   供应商关思考字段；`"on"` = 不干预（模型默认行为）。
+ * - 一次性调用：`categories[cat] = "off"` 时，该类别命中 `off` 映射的模型前缀
+ *   会携带供应商关思考字段；`"on"` = 不干预（模型默认行为）。
  * - `off` 是按模型 id 前缀（/ 分段、最长匹配）的请求体映射；请求带 extras
  *   被 400/422 拒绝时，one-shot 层会摘掉 extras 重发一次。
+ * - `agent` 不走 `off` 映射：`"on"`（缺省）时保持锁档
+ *   `reasoningEffort: "high"`（`thinking:{type:"enabled"}`）；`"off"` 时
+ *   `reviewStreamFn` 不发送 `reasoningEffort`，由 pi-ai 按模型兼容格式序列化
+ *   关闭思考（deepseek: `thinking:{type:"disabled"}`）。
  * - `coverage-repair` 同时覆盖补漏生成与补漏候选验证（两者共用同一 llm）。
  */
 export interface ThinkingLimits {
@@ -814,6 +824,7 @@ export const DEFAULT_LIMITS: Limits = {
   },
   thinking: {
     categories: {
+      agent: "on",
       "coverage-repair": "off",
       "candidate-repair": "off",
       "reply-repair": "off",

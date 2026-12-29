@@ -47,6 +47,7 @@ test("段前缀不等于子串：`xdeepseek` 不命中 deepseek", () => {
 test("按类别开关：off 才注入，on / 未命中前缀都不发字段（ADR-0131）", () => {
   const limits: ThinkingLimits = {
     categories: {
+      agent: "off",
       "coverage-repair": "off",
       "candidate-repair": "on",
       "reply-repair": "off",

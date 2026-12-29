@@ -71,3 +71,38 @@ ADR-0124 只给覆盖补漏（生成 + 验证）加了关思考映射
 - 各调用点的 `wireExtras` 单测（summary / candidate-repair 请求体断言）；
 - `packages/review-pi` 全量测试通过；
 - 108 条评测：关闭上述五类思考后的 P/R/B 与成本对照（另行归档）。
+
+
+
+## 修订 2026-12-29：主 agent 纳入配置（缺省保持思考，可按参数关闭）
+
+**范围变更**：原决策第 4 条「主检视 / smoke 不在此配置」改写——主检视
+流式会话纳入 `limits.thinking.categories.agent`；`agent` 缺省 `"on"`，
+保持主检视思考锁档，需要关思考时可显式设 `"off"`。一次性调用五类维持
+缺省 `"off"`。
+
+1. **新增类别 `agent`**：控制所有经 `reviewStreamFn` 的 Agent 流式会话
+   ——主检视六阶段循环、Phase 6 独立核验 Agent 会话、规则 Skill 会话
+   （三者共用 `reviewTurnStreamOptions(runtime, …)` 注入）。
+   - `"on"`（缺省）：保持锁档 `reasoningEffort: "high"`
+     （`thinking:{type:"enabled"}` + `reasoning_effort:"high"`）；
+   - `"off"`：`reviewStreamFn` 不发送 `reasoningEffort`。先按模型 id 前缀
+     查 `limits.thinking.off` 映射（smoke 探测回写）：命中则把映射字段经
+     pi-ai `samplingParams` 注入请求体，并抑制 pi-ai deepseek 兼容默认补的
+     `thinking:{type:"disabled"}`（除非映射自带 `thinking`）；未命中时仍由
+     pi-ai 按模型兼容格式序列化关闭思考字段（deepseek:
+     `thinking:{type:"disabled"}`，无 `reasoning_effort`）。
+2. **缺省矩阵**：`agent = "on"`；`coverage-repair`、`candidate-repair`、
+   `reply-repair`、`summary`、`history-verdict` 五类一次性调用维持 `"off"`。
+3. **补齐遗漏的一次性调用**：Skill 会话的 one-shot 兜底转换
+   （`skill-pass.ts` `convertReplyToOneShotJson`，purpose `candidate-repair`）
+   补上 `thinkingExtrasFor("candidate-repair", …)`；`independent-verifier`
+   的 `IndependentVerifierLlm` 增加可选 `wireExtras` 透传（该模块当前未接入
+   生产路径，仅补齐接口）。
+4. **smoke 探针仍不在此配置**：thinking 探针需要模型默认开思考作基线。
+5. **离线回放 lane** 显式固定 `limits.thinking={categories:{agent:"on"}}`：
+   与冻结 trace 录制期的锁档行为一致，防止未来缺省变化打穿请求哈希。
+
+**Consequences**：主检视 / Phase 6 核验 / Skill 会话缺省保持原有思考行为与
+请求字节；需省思考成本时把 `limits.thinking.categories.agent` 设为 `"off"`。
+全部一次性调用缺省仍关闭思考。

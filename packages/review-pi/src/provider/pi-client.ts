@@ -44,8 +44,12 @@ import { piUsageToLlmUsage } from "./usage-map.js";
  * 无对应键（根仓 src 亦无此常量），字节复刻面无可复刻物——按审计真源口径
  * 不落 wire，P2 字节门再议。
  * 锁档纪律（DSH 线 ADR-0002，逐项有测试）：
- * - effort 单档锁定：harness/审计标签恒 "default"，线上恒
+ * - effort 标签恒 "default"；`thinking` 未指定 / 为 "on" 时线上锁档为
  *   thinking {type:"enabled"} + reasoning_effort "high"；
+ * - `thinking: "off"`（产品配置 `limits.thinking.categories.agent=off` 显式关闭）
+ *   不发送 reasoningEffort；命中 `limits.thinking.off` 模型前缀映射时按映射字段
+ *   经 pi-ai `samplingParams` 注入（smoke 探测回写），未命中时由 pi-ai 按模型
+ *   compat 输出关闭思考字段（deepseek: thinking {type:"disabled"}）；
  * - 请求不携带采样参数；本用例无工具（tools 不出场）。
  */
 
@@ -251,6 +255,21 @@ export function reviewStreamFn(input: {
    * 按检视单元生成（reviewagent-<uuid4>）；缺席 = 不发头（零行为变化）。
    */
   readonly routingSessionId?: string;
+  /**
+   * 思考开关（ADR-0131 `limits.thinking.categories.agent`）：
+   * - "off"：不发 `reasoningEffort`；命中 thinkingExtras 时按 extras 注入请求体，
+   *   未命中时 pi-ai 按模型兼容格式序列化关闭思考
+   *   （deepseek: `thinking:{type:"disabled"}`，无 `reasoning_effort`）；
+   * - "on" / 缺席：保持锁档 `reasoningEffort: "high"`（产品缺省 agent=on / 直接内核调用口径）。
+   */
+  readonly thinking?: "on" | "off";
+  /**
+   * thinking="off" 时使用的供应商关思考字段（来自 `limits.thinking.off` 前缀
+   * 映射，通常由 smoke 探测回写）。经 pi-ai `samplingParams` 在标准字段之后
+   * 合并；若 extras 未自带 `thinking`，会覆盖掉 pi-ai deepseek 兼容默认补的
+   * `thinking:{type:"disabled"}`，保证发出的就是实测有效的字段组合。
+   */
+  readonly thinkingExtras?: Readonly<Record<string, unknown>>;
 }): StreamFn {
   // requestId 由 request-timeline 的进程级计数器分配（ADR-0089）：同一 JSONL
   // 内 agent 与 one-shot 不撞号。
@@ -275,13 +294,38 @@ export function reviewStreamFn(input: {
         ? { headers: { "X-Session-Id": input.routingSessionId } }
         : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
-      reasoningEffort: LOCKED_REASONING_EFFORT,
+      ...(input.thinking === "off"
+        ? {}
+        : { reasoningEffort: LOCKED_REASONING_EFFORT }),
       ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
       ...(input.maxRetryDelayMs !== undefined
         ? { maxRetryDelayMs: input.maxRetryDelayMs }
         : {}),
       ...(resolvedTimeoutMs !== undefined ? { timeoutMs: resolvedTimeoutMs } : {}),
     };
+    // thinking off：options 展开口径若带入 reasoningEffort 也摘掉，避免外层透传
+    // 重新打开思考。命中 limits.thinking.off 映射时按 extras 原样注入；未命中
+    // 时 pi-ai 对无 reasoningEffort 的 deepseek 兼容模型发 thinking disabled。
+    if (input.thinking === "off") {
+      delete providerOptions.reasoningEffort;
+      if (
+        input.thinkingExtras !== undefined &&
+        Object.keys(input.thinkingExtras).length > 0
+      ) {
+        const existing = providerOptions.samplingParams ?? {};
+        const samplingParams: Record<string, unknown> = {
+          ...existing,
+          ...input.thinkingExtras,
+        };
+        // smoke 实测的关闭字段是完整协议（例如 qwen 只发 chat_template_kwargs）；
+        // 不沿用 deepseek 默认补的 thinking disabled，除非 extras 自带 thinking。
+        // 用 undefined 覆盖后 JSON 序列化会省略该键。
+        if (!("thinking" in existing) && !("thinking" in input.thinkingExtras)) {
+          samplingParams.thinking = undefined;
+        }
+        providerOptions.samplingParams = samplingParams;
+      }
+    }
 
     const replay = normalizeReplayPolicy(input.replay);
     const observing = input.timeline !== undefined && hasRequestTimelineSink();

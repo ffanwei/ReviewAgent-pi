@@ -380,8 +380,10 @@ test("Zone A 稳定：可见工具面跨请求字节恒定（审计点分名 / w
     "review_get_call_chain",
     "review_search_code",
   ]);
-  // 锁档：reasoning_effort high
-  expect(JSON.parse(requests[0]!.wireBody).reasoning_effort).toBe(LOCKED_REASONING_EFFORT);
+  // 缺省 agent=on：锁档 thinking enabled + reasoning_effort high
+  const firstWire = JSON.parse(requests[0]!.wireBody) as Record<string, unknown>;
+  expect(firstWire.thinking).toEqual({ type: "enabled" });
+  expect(firstWire.reasoning_effort).toBe(LOCKED_REASONING_EFFORT);
 
   // 首请求消息序：system → 初始上下文 → phase-1 指令
   const first = requests[0]!.messages;
@@ -396,6 +398,46 @@ test("Zone A 稳定：可见工具面跨请求字节恒定（审计点分名 / w
     expect(current.length).toBeGreaterThan(previous.length);
     expect(current.slice(0, previous.length)).toEqual(previous);
   }
+});
+
+test("limits.thinking.categories.agent=off：主检视会话关闭思考（thinking disabled + 无 reasoning_effort）", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      thinking: {
+        ...base.limits.thinking,
+        categories: { ...base.limits.thinking.categories, agent: "off" },
+      },
+    },
+  };
+  const { run } = scriptedLoop(singleRoundScript(), INITIAL, runtime);
+  const outcome = await run();
+  const wire = JSON.parse(outcome.audit.requests[0]!.wireBody) as Record<string, unknown>;
+  expect(wire.thinking).toEqual({ type: "disabled" });
+  expect("reasoning_effort" in wire).toBe(false);
+});
+
+test("limits.thinking.categories.agent=off：主检视会话按 limits.thinking.off 映射发送 smoke 探测字段", async () => {
+  const base = sixPhaseRuntime();
+  const runtime: ReviewRuntime = {
+    ...base,
+    limits: {
+      ...base.limits,
+      thinking: {
+        ...base.limits.thinking,
+        categories: { ...base.limits.thinking.categories, agent: "off" },
+        off: { deepseek: { chat_template_kwargs: { enable_thinking: false } } },
+      },
+    },
+  };
+  const { run } = scriptedLoop(singleRoundScript(), INITIAL, runtime);
+  const outcome = await run();
+  const wire = JSON.parse(outcome.audit.requests[0]!.wireBody) as Record<string, unknown>;
+  expect(wire.chat_template_kwargs).toEqual({ enable_thinking: false });
+  expect("thinking" in wire).toBe(false);
+  expect("reasoning_effort" in wire).toBe(false);
 });
 
 test("协议完备性：assistant tool_calls 后紧跟覆盖全部 id 的 tool 应答；请求末消息非 assistant", async () => {
