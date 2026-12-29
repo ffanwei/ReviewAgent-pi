@@ -89,3 +89,15 @@ effective       = min(requested, available)
   - 官方直连在显式配置窗口且默认预算会溢出时会破例发送 `max_tokens`，这是 ADR-0002 的唯一例外；
   - 降预算重试会让审计 `requests[]` 多出物理请求条目（wire 确实不同），依赖固定条数的下游需按逻辑请求聚合。
 - **测试面**：`config.test.ts`（contextWindow 解析 / null / 越界）、`pi-client.test.ts`（B 收窄、本地 fail fast、A 溢出重试成功、非溢出不重试、持续溢出两次后失败、时间线 `overflowRetry`）。全量测试与包级 `tsc -p tsconfig.build.json` 通过。
+
+
+## 修订 2026-12-29：缺省 `reviewer.contextWindow = 200000`
+
+生产模型上下文窗口为 200k；原决策缺省 `null`（回退模型目录画像 1,000,000），
+与实际生产窗口不一致，导致发送前输出预算收窄（B）按 1M 计算、只能靠 400 降预算重试兜底。
+现改为：
+
+- **配置缺省 `reviewer.contextWindow = 200000`**（`config init` 模板同步写 200000，`config show` 生效值显示 200000）；
+- **显式 `null`** 仍保留原语义：回退 pi-ai 模型目录画像（目录外 id 借用 `deepseek-v4-flash` 的 1,000,000）；
+- `DEFAULT_REVIEW_RUNTIME.contextWindow` 同步为 200000；CLI 仍由 `reviewRuntimeOf(config)` 透传。
+- 其余 B/A 两段保护逻辑不变。

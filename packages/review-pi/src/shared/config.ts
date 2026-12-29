@@ -66,6 +66,8 @@ export const CONFIG_DIR_NAME = ".PiAgent";
 export const OFFICIAL_REVIEWER_BASE_URL = "https://api.deepseek.com";
 /** 网关档缺省输出预算（官方直连不发 max_tokens；网关不发则继承请求默认值，实测 2048 会截断） */
 export const DEFAULT_GATEWAY_MAX_TOKENS = 32_768;
+/** 模型真实上下文窗口缺省（token）：生产模型窗口为 200k（ADR-0102 修订 2026-12-29） */
+export const DEFAULT_REVIEWER_CONTEXT_WINDOW = 200_000;
 /** 模板 / 展示用缺省 id（`config init` 模板、`config show` 无文件时的来源标记）。
  * review 运行期**不再**回落它：配置文件必须显式写出 `model.default`（ADR-0093）。 */
 export const DEFAULT_MODEL_ID = "deepseek-v4-flash";
@@ -114,9 +116,9 @@ export interface ReviewerSettings {
   /** null = 自动判档（官方直连不发 max_tokens；网关发 DEFAULT_GATEWAY_MAX_TOKENS） */
   readonly maxOutputTokens: number | null;
   /**
-   * 模型真实上下文窗口（token）。null = 使用内核模型目录画像。
-   * 目录外模型 id 会借用 `deepseek-v4-flash` 的 1,000,000，与第三方网关实际窗口
-   * 常不一致；显式设置后，发送前会把输出预算收进窗口余量（ADR-0102）。
+   * 模型真实上下文窗口（token）。缺省 200000（生产模型窗口）；显式 null =
+   * 使用内核模型目录画像（目录外模型 id 借用 `deepseek-v4-flash` 的 1,000,000）。
+   * 设置后发送前会把输出预算收进窗口余量（ADR-0102）。
    */
   readonly contextWindow: number | null;
   /**
@@ -420,13 +422,15 @@ function buildConfig({ raw, path, exists, overridden, warnings }: BuildInput): R
       max: 1_000_000,
       nullable: true,
     }) ?? null;
-  // 模型真实上下文窗口（ADR-0102）：null = 用内核目录画像（网关可能不准）
+  // 模型真实上下文窗口（ADR-0102）：缺省 200000（生产模型窗口）；
+  // 显式 null 才回退内核目录画像（网关可能不准）。
+  const parsedContextWindow = optionalInt(reviewerObj.contextWindow, "reviewer.contextWindow", {
+    min: 1_024,
+    max: 100_000_000,
+    nullable: true,
+  });
   const contextWindow =
-    optionalInt(reviewerObj.contextWindow, "reviewer.contextWindow", {
-      min: 1_024,
-      max: 100_000_000,
-      nullable: true,
-    }) ?? null;
+    parsedContextWindow === undefined ? DEFAULT_REVIEWER_CONTEXT_WINDOW : parsedContextWindow;
   // 模型 id 前缀剥离：缺省 false（原样直发的现行契约）；非布尔 fail fast
   const stripModelPrefix = boolOr(reviewerObj.stripModelPrefix, "reviewer.stripModelPrefix", true);
   // 模型降级（ADR-0080）在 ADR-0093 阶段 1 失效：`--model` 的值已不参与，
@@ -498,7 +502,7 @@ function buildDefaults({
   void warnings;
   const base: ResolvedConfig = {
     version: CONFIG_VERSION,
-    reviewer: { apiKey: null, baseUrl: OFFICIAL_REVIEWER_BASE_URL, maxOutputTokens: null, contextWindow: null, stripModelPrefix: true, modelFallback: "off" },
+    reviewer: { apiKey: null, baseUrl: OFFICIAL_REVIEWER_BASE_URL, maxOutputTokens: null, contextWindow: DEFAULT_REVIEWER_CONTEXT_WINDOW, stripModelPrefix: true, modelFallback: "off" },
     model: { default: DEFAULT_MODEL_ID, presentation: null },
     tasksDir: null,
     codeintel: DEFAULT_CODEINTEL,
@@ -819,10 +823,10 @@ export function configTemplate(overrides: ConfigTemplateOverrides = {}): string 
     "baseUrl": ${baseUrl},
     // 单次请求输出上限：null = 自动——官方直连不发 max_tokens；网关发 ${String(DEFAULT_GATEWAY_MAX_TOKENS)}。
     "maxOutputTokens": ${maxOutputTokens},
-    // 模型真实上下文窗口（token）：null = 使用内核模型目录画像。
-    // 目录外 id 借用 deepseek-v4-flash 的 1,000,000，可能与网关实际不符；
-    // 设置后发送前会把输出预算收进窗口余量，并在溢出 400 时降预算重试（ADR-0102）。
-    "contextWindow": null,
+    // 模型真实上下文窗口（token）：缺省 ${String(DEFAULT_REVIEWER_CONTEXT_WINDOW)}（生产模型窗口）。
+    // 显式 null = 使用内核模型目录画像（目录外 id 借用 deepseek-v4-flash 的 1,000,000）；
+    // 发送前会把输出预算收进窗口余量，并在溢出 400 时降预算重试（ADR-0102）。
+    "contextWindow": ${String(DEFAULT_REVIEWER_CONTEXT_WINDOW)},
     // 模型 id 前缀剥离：true = 发往网关的模型 id 剥掉最后一个 / 前的所有
     // （pan/deeseek → deeseek，覆盖 model.default / model.presentation）。
     // 缺省 true = 只发最后一段；网关需要保留完整 id（如 OpenRouter 的

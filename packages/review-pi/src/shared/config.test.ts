@@ -90,7 +90,7 @@ describe("loadConfig：缺省与形状", () => {
       apiKey: null,
       baseUrl: OFFICIAL_REVIEWER_BASE_URL,
       maxOutputTokens: null,
-      contextWindow: null,
+      contextWindow: 200_000,
       stripModelPrefix: true,
       modelFallback: "off",
     });
@@ -921,7 +921,11 @@ describe("loadConfig：边界", () => {
     expect(config.reviewer.maxOutputTokens).not.toBe(DEFAULT_GATEWAY_MAX_TOKENS);
   });
 
-  test("contextWindow：正整数生效、null 保留、越界 fail fast（ADR-0102）", () => {
+  test("contextWindow：缺省 200000、正整数生效、显式 null 保留、越界 fail fast（ADR-0102）", () => {
+    const omitted = loadConfig({
+      configPath: writeConfig(`{"version":1,"reviewer":{"apiKey":"k"}}`),
+    });
+    expect(omitted.config.reviewer.contextWindow).toBe(200_000);
     const enabled = loadConfig({
       configPath: writeConfig(
         `{"version":1,"reviewer":{"apiKey":"k","contextWindow":204800}}`,
