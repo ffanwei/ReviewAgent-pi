@@ -230,11 +230,11 @@ test("检视转录：落点/命名/info 精确键表/messages 原生序列", asy
   expect(String(doc.messages[1]?.["content"])).toContain("Merge request under review.");
   for (let phase = 0; phase < 6; phase += 1) {
     const content = String(doc.messages[2 + phase * 2]?.["content"]);
-    expect(content.startsWith(buildPhaseInstruction(phase, false))).toBe(true);
+    expect(content.startsWith(buildPhaseInstruction(phase, true))).toBe(true);
     if (phase === 4 || phase === 5) {
       expect(content).toContain("## 工具预算");
     } else {
-      expect(content).toBe(buildPhaseInstruction(phase, false));
+      expect(content).toBe(buildPhaseInstruction(phase, true));
     }
   }
   // assistant 回复文本（脚本原文）+ 时间戳/usage 原样在场

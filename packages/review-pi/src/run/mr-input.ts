@@ -16,8 +16,8 @@ export { normalizeDiffPathForRegex } from "../diff/paths.js";
 // 1. 预过滤：按 `diff --git` 文件块（无该头时退回 `--- ` / `+++ ` 文件头对）
 //    识别 lockfile / 生成物 / minified / 二进制块，整块剔除。**绝不切 hunk**：
 //    块即文件，hunk 行号与 evidence 链完整保留。
-//    测试文件由 `limits.testFiles.skip`（缺省 false，ADR-0092）单独控制：开启时整块剔除，
-//    关闭时原样保留（reason = "test"，与其他噪声原因共用同一审计口径）。
+//    测试文件由 `limits.testFiles.skip`（缺省 true，ADR-0158 修订自 ADR-0092）单独控制：
+//    开启时整块剔除（reason = "test"），关闭时原样保留（与其他噪声原因共用同一审计口径）。
 //    另有 `limits.mrFilter.excludeGlobs`（ADR-0069）：命中 glob 的块整块剔除
 //    （reason = "exclude"），排在全部内置原因之后。
 //    检视范围正则（ADR-0078）：`--include` / `--exclude`（CLI）或
@@ -141,8 +141,8 @@ function isGenerated(posixPath: string, basename: string): boolean {
 
 export interface FilterDiffOptions {
   /**
-   * 是否整块剔除测试文件（`limits.testFiles.skip`，缺省 false，ADR-0092）。
-   * 关闭 = 原样保留；开启 = reason = "test"。
+   * 是否整块剔除测试文件（`limits.testFiles.skip`，缺省 true，ADR-0158 修订自 ADR-0092）。
+   * 开启 = reason = "test"；关闭 = 原样保留。
    */
   readonly skipTestFiles?: boolean;
   /**
@@ -317,7 +317,7 @@ export function filterDiffForReview(
   diff: string,
   options: FilterDiffOptions = {},
 ): FilteredDiff {
-  const skipTestFiles = options.skipTestFiles ?? false;
+  const skipTestFiles = options.skipTestFiles ?? true;
   const excludeGlobs = compileExcludeGlobs(options.excludeGlobs ?? []);
   const include = compilePatternSet(options.includeFilter);
   const exclude = compilePatternSet(options.excludeFilter);

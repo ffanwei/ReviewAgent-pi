@@ -778,12 +778,14 @@ export const DEFAULT_LIMITS: Limits = {
     streamAttempts: 3,
     streamReplayBudgetMs: 600_000,
   },
-  // 2026-12-29：生产降噪默认 0 → 0.55（ADR-0157 修订），与下方 genericReview 的
-  // P3 可读性/可维护抑制叠加。AACR neutral r2：867→458 条、P 32.2→40.0、B 35.1→31.3；
-  // CRB core F2 47.9→51.7。评测/召回口径可显式设回 0。
-  confidence: { min: 0.55 },
+  // 2026-12-29：生产降噪默认 0 → 0.55（ADR-0157 修订）；2026-12-30 调整为 0.5：
+  // 官方 DeepSeek flash 全量 139 三轮增量补判显示，0.55 把大量 0.50 档有效意见滤掉
+  //（平均 P 33.1 / R 30.4 / B 31.7），不过滤为 P 31.3 / R 37.1 / B 34.0，0.5 阈值为
+  // P 32.1 / R 34.8 / B 33.4。与下方 genericReview 的 P3 可读性/可维护抑制叠加；
+  // 评测/召回口径可显式设回 0。
+  confidence: { min: 0.5 },
   severity: { min: "P3" },
-  testFiles: { skip: false },
+  testFiles: { skip: true },
   mrFilter: {
     excludeGlobs: ["**/*.lock", "**/fixtures/**", "**/*.snap"],
     includeRegex: [],
@@ -791,7 +793,7 @@ export const DEFAULT_LIMITS: Limits = {
   },
   findingScope: { enabled: true, contextLines: 10 },
   // 2026-12-29：生产降噪默认抑制 P3 可读性/可维护（ADR-0140 修订），与
-  // confidence.min=0.55 叠加；仅呈现层隐藏（中文 tips / MCP），reviews_all 保留全量。
+  // confidence.min=0.5 叠加；仅呈现层隐藏（中文 tips / MCP），reviews_all 保留全量。
   genericReview: {
     suppress: {
       rules: [{ severities: ["P3"], categories: ["可读性", "可维护"] }],

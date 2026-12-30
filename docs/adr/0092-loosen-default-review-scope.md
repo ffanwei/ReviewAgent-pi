@@ -1,6 +1,7 @@
 # 0092. 放宽缺省检视范围：测试文件不再跳过、Markdown 不再默认排除
 
 **状态**：已接受（2026-11-16，用户决策：`limits.testFiles.skip` 缺省改为 `false`；`limits.mrFilter.excludeGlobs` 缺省移除 `**/*.md`）
+**后续修订**：[ADR-0158](0158-default-skip-test-files.md)（2026-12-30）把 `limits.testFiles.skip` 缺省恢复为 `true`；本文其余决策（Markdown 不再默认排除、`excludeGlobs` 缺省等）不变。
 **关联**：[ADR-0069](0069-configurable-diff-exclude-globs.md)（`excludeGlobs` 机制）、[ADR-0070](0070-single-file-truncation-and-tighter-diff-limits.md)（把 md 等四条 glob 设为缺省——本 ADR 推翻其中一条）、[ADR-0078](0078-review-scope-include-exclude-regex.md)（include/exclude 正则；其「白名单必须越过缺省排除」的论证前提随之减弱）、[ADR-0068](0068-report-every-changed-file-including-filtered.md)（被剔除文件补报空意见）、[ADR-0014](0014-rule-skill-pass-as-independent-session.md)（规则 Skill 在 Phase 5 之后独立会话检视）
 **范围**：本仓 pi 线 0092。只改两个缺省值；预过滤机制、原因优先级、审计 `mrFilter`、补报语义、include/exclude 语义与边界护栏均不变。
 

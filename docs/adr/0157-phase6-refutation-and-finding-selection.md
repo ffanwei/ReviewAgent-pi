@@ -161,3 +161,18 @@
   生产用户误报接受度优先调整默认，不改变该评测事实。进行 benchmark/召回评测时应显式配置
   `limits.confidence.min: 0` 并将 `genericReview.suppress.rules: []`，以恢复 unfiltered 口径。
 - **回滚**：`limits.confidence.min: 0`（并清空 genericReview 缺省规则）即恢复 2026-12-26/12-28 口径。
+
+## 修订（2026-12-30，生产默认 `confidence.min=0.55` → `0.5`）
+
+- **决策**（用户决策）：`limits.confidence.min` 缺省由 0.55 调整为 **0.5**；`config init` 模板与
+  `PiAgent.example.jsonc` 同步。保持 0.5 档（Medium 下限）及以上意见，仅过滤 0.5 以下的 Low/低置信意见；
+  `genericReview.suppress.rules` 等其它默认不变。
+- **依据**（官方 DeepSeek `deepseek-flash` 全量 139 PR 三轮、`deepseek-v4-pro` judge 1 轮、
+  `testFiles.skip=true` + `mrSkip` 200/60000；在 filtered 结果上只对 `min_confidence` 丢弃项增量补判）：
+  0.55 过滤后平均 findings 671 / P 33.1 / R 30.4 / B 31.7；不过滤平均 874 / P 31.3 / R 37.1 / B 34.0；
+  阈值 0.50 推算平均 799 / P 32.1 / R 34.8 / B 33.4（与不过滤仍差 0.6pp，但比 0.55 高 1.7pp）。
+  0.55 恰好切掉大量 confidence=0.50 的有效意见，是三轮里明显的负收益断点；0.5 在控制意见量
+  （约减 8.5%）与保留召回之间折中。
+- **口径说明**：0.4 及以下几乎等同不过滤（平均 B≈34.0）；benchmark/召回评测若需完全 unfiltered 口径，
+  仍应显式配置 `limits.confidence.min: 0`。
+- **回滚**：`limits.confidence.min: 0`（不过滤）或 `0.55`（回到 2026-12-29 口径）。

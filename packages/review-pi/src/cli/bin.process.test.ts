@@ -404,7 +404,7 @@ function minimalConfigText(options: RunBinOptions): string {
         priorityExperiment: "none",
         findingScope: { enabled: false },
         // 进程烟测的哨兵候选 confidence=0.5 / P2；显式关闭 2026-12-29 的生产降噪
-        // 过滤默认（confidence.min=0.55 与 P3 可读性/可维护抑制），保留既有输出断言。
+        // 过滤默认（confidence.min=0.5 与 P3 可读性/可维护抑制），保留既有输出断言。
         confidence: { min: 0 },
         genericReview: { suppress: { rules: [] } },
         // 进程用例手写六阶段脚本；默认补漏会产生额外模型请求，显式关闭以保留既有断言。

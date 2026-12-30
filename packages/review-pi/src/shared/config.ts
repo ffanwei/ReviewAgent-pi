@@ -958,20 +958,20 @@ ${excludeGlobLines}
     },
     // 检视意见置信度过滤（ADR-0052）：confidence 低于 min 的意见不进入中文 tips
     // （reviews_eval.json 与 mrReviewResult.reviewTips）。
-    // 0–1，缺省 0.55（2026-12-29 生产降噪默认，ADR-0157 修订）；0 = 不过滤。
+    // 0–1，缺省 0.5（2026-12-30 生产降噪默认，ADR-0157 修订）；0 = 不过滤。
     // MR diff 主路径在 findingSelection 生效时，这道门由选择层执行并逐条审计：
     // enforce 下低置信意见同时从 reviews_all.json 移除，其余路径只影响中文 tips。
-    "confidence": { "min": 0.55 },
+    "confidence": { "min": 0.5 },
     // 检视意见严重级过滤：severity 低于 min 的意见不进入中文 tips
     // （reviews_eval.json 与 mrReviewResult.reviewTips）；英文 findings / stdout 不受影响。
     // 取值 P0–P3，缺省 P3（= 不过滤）；P2 = 只保留 P0/P1/P2，丢弃 P3 建议级。
     "severity": { "min": "P3" },
-    // 测试文件是否跳过检视（缺省 false = 不跳过，ADR-0092）：
-    // false = 测试文件与生产代码同等检视；
+    // 测试文件是否跳过检视（缺省 true = 跳过，ADR-0158 修订自 ADR-0092）：
     // true  = 检视输入阶段按文件块整块剔除测试文件（不进 diff、不产 findings、
     //         不进中文 tips / MCP 上报）；这种剔除发生在检视之前，与 severity /
-    //         confidence 的输出侧过滤不同。
-    "testFiles": { "skip": false },
+    //         confidence 的输出侧过滤不同；
+    // false = 测试文件与生产代码同等检视。
+    "testFiles": { "skip": true },
     // 按 glob 跳过检视（ADR-0069；缺省排除 lockfile / fixtures / snapshot，ADR-0092）：
     // 命中的文件块在检视输入阶段整块剔除（不进 diff、不产 findings、不进中文 tips /
     // MCP 意见）；它们仍是变更过的文件，收尾按 ADR-0068 补一条空 reviewTips 的

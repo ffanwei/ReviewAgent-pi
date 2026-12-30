@@ -521,9 +521,9 @@ describe("loadConfig：失败策略", () => {
     ).toThrow(/limits.retry.baseDelayMs must be an integer/);
   });
 
-  test("limits.confidence.min：缺省 0.55（生产降噪默认，ADR-0157 修订 2026-12-29），0–1 小数可配且进 digest", () => {
+  test("limits.confidence.min：缺省 0.5（生产降噪默认，ADR-0157 修订 2026-12-30），0–1 小数可配且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.confidence).toEqual({ min: 0.55 });
+    expect(defaults.limits.confidence).toEqual({ min: 0.5 });
 
     const tuned = loadConfig({
       configPath: writeConfig(minimalConfig(`,"limits":{"confidence":{"min":0.7}}`)),
@@ -594,22 +594,22 @@ describe("loadConfig：失败策略", () => {
     }
   });
 
-  test("limits.testFiles.skip：缺省 false，可开启且进 digest", () => {
+  test("limits.testFiles.skip：缺省 true，可关闭且进 digest", () => {
     const defaults = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
-    expect(defaults.limits.testFiles).toEqual({ skip: false });
+    expect(defaults.limits.testFiles).toEqual({ skip: true });
 
     const tuned = loadConfig({
-      configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":true}}`)),
+      configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":false}}`)),
     }).config;
-    expect(tuned.limits.testFiles.skip).toBe(true);
+    expect(tuned.limits.testFiles.skip).toBe(false);
     expect(tuned.overridden).toContain("limits.testFiles.skip");
     expect(tuned.digest).not.toBe(defaults.digest);
 
     expect(
       loadConfig({
-        configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":false}}`)),
+        configPath: writeConfig(minimalConfig(`,"limits":{"testFiles":{"skip":true}}`)),
       }).config.limits.testFiles.skip,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("limits.testFiles.skip 非法值 = fail fast，指出键路径", () => {

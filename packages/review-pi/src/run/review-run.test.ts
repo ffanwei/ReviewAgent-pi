@@ -283,12 +283,12 @@ test("全链零工具：req0 = ZoneA+MR+Phase-1 + 可见工具面；产物布局
     const phaseMessage = requests[index].at(-1);
     expect(phaseMessage?.role).toBe("user");
     const phaseContent = phaseMessage?.content ?? "";
-    expect(phaseContent.startsWith(buildPhaseInstruction(index, false))).toBe(true);
+    expect(phaseContent.startsWith(buildPhaseInstruction(index, true))).toBe(true);
     if (index === 4 || index === 5) {
       // Phase 5/6 起始各注入一次静态预算（R-28）。
       expect(phaseContent).toContain("## 工具预算");
     } else {
-      expect(phaseContent).toBe(buildPhaseInstruction(index, false));
+      expect(phaseContent).toBe(buildPhaseInstruction(index, true));
     }
   }
 }, 120_000);
@@ -1051,7 +1051,7 @@ test.skipIf(!existsSync(repoFixturePath("sample")))(
   300_000,
 );
 
-test("limits.testFiles.skip：默认包含测试文件，开启后整块剔除", async () => {
+test("limits.testFiles.skip：默认跳过测试文件，显式关闭后包含", async () => {
   const diff = [
     [
       "diff --git a/src/main/java/com/example/Alpha.java b/src/main/java/com/example/Alpha.java",
@@ -1083,39 +1083,12 @@ test("limits.testFiles.skip：默认包含测试文件，开启后整块剔除",
     ruleSkillLoader: async () => [],
   } as const;
 
-  // 默认（skip = false）：测试文件原样进 diff，无 mrFilter，Phase 5 提示为包含
-  const included = await runReview({
+  // 默认（skip = true）：测试文件块整块剔除，初始消息与 Phase 5 提示同步
+  const skipped = await runReview({
     ...base,
     fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
     runsRoot: tempRunsRoot(),
     runtime: sixPhaseRuntime(),
-  });
-  expect(included.mrFilter).toBeUndefined();
-  const includedAudit = readAudit(included.auditPath);
-  const includedInitial = (
-    JSON.parse(includedAudit.requests[0].wireBody) as { messages: { content: string }[] }
-  ).messages[1]?.content ?? "";
-  expect(includedInitial).toContain("src/main/java/com/example/Alpha.java");
-  expect(includedInitial).toContain("AlphaTest.java");
-  const includedPhase5 = (
-    JSON.parse(includedAudit.requests[4].wireBody) as { messages: { content: string }[] }
-  ).messages.at(-1)?.content ?? "";
-  expect(includedPhase5).toContain("测试文件已按配置包含在本 diff 中");
-
-  // 开启（skip = true）：测试文件块整块剔除，初始消息与 Phase 5 提示同步
-  const skipped = await runReview({
-    ...base,
-    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
-    runtime: {
-      ...DEFAULT_REVIEW_RUNTIME,
-      limits: {
-        ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
-        coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
-        loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
-        testFiles: { skip: true },
-      },
-    },
-    runsRoot: tempRunsRoot(),
   });
   expect(skipped.mrFilter?.reasons.test).toBe(1);
   const skippedAudit = readAudit(skipped.auditPath);
@@ -1128,6 +1101,33 @@ test("limits.testFiles.skip：默认包含测试文件，开启后整块剔除",
     JSON.parse(skippedAudit.requests[4].wireBody) as { messages: { content: string }[] }
   ).messages.at(-1)?.content ?? "";
   expect(skippedPhase5).toContain("测试文件已按配置从本 diff 中剔除");
+
+  // 显式关闭（skip = false）：测试文件原样进 diff，无 mrFilter，Phase 5 提示为包含
+  const included = await runReview({
+    ...base,
+    fetch: fakeFetch(sixPhaseNoToolCorpus()).fetch,
+    runtime: {
+      ...DEFAULT_REVIEW_RUNTIME,
+      limits: {
+        ...DEFAULT_REVIEW_RUNTIME.limits, priorityExperiment: "none",
+        coverage: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage, repair: { ...DEFAULT_REVIEW_RUNTIME.limits.coverage.repair, enabled: false } },
+        loop: { ...DEFAULT_REVIEW_RUNTIME.limits.loop, stageCompression: "off" },
+        testFiles: { skip: false },
+      },
+    },
+    runsRoot: tempRunsRoot(),
+  });
+  expect(included.mrFilter).toBeUndefined();
+  const includedAudit = readAudit(included.auditPath);
+  const includedInitial = (
+    JSON.parse(includedAudit.requests[0].wireBody) as { messages: { content: string }[] }
+  ).messages[1]?.content ?? "";
+  expect(includedInitial).toContain("src/main/java/com/example/Alpha.java");
+  expect(includedInitial).toContain("AlphaTest.java");
+  const includedPhase5 = (
+    JSON.parse(includedAudit.requests[4].wireBody) as { messages: { content: string }[] }
+  ).messages.at(-1)?.content ?? "";
+  expect(includedPhase5).toContain("测试文件已按配置包含在本 diff 中");
 }, 120_000);
 
 test("limits.findingScope：默认只保留 diff hunk ±10 行内的意见，关闭后保留全部", async () => {

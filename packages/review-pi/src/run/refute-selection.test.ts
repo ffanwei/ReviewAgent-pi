@@ -263,7 +263,7 @@ test("review-run + phase6-refute-ranked shadow + confidence.min：正式输出�
   expect(shadow.findings.map((finding) => finding.title)).not.toContain("循环内反复创建临时数组带来额外分配开销");
 });
 
-test("review-run 缺省 confidence.min=0.55：低置信意见由选择层移出 reviews_all（ADR-0157 修订 2026-12-29）", async () => {
+test("review-run 缺省 confidence.min=0.5：低置信意见由选择层移出 reviews_all（ADR-0157 修订 2026-12-30）", async () => {
   const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-confidence-default-"));
   tempDirs.push(runsRoot);
   const scripted = fakeFetch(scriptWithLowConfidence());
@@ -283,7 +283,7 @@ test("review-run 缺省 confidence.min=0.55：低置信意见由选择层移出 
   const auditDoc = JSON.parse(readFileSync(result.auditPath, "utf8")) as {
     findingSelection?: { dropped?: number; droppedItems: { reason: string }[] };
   };
-  expect(DEFAULT_REVIEW_RUNTIME.limits.confidence.min).toBe(0.55);
+  expect(DEFAULT_REVIEW_RUNTIME.limits.confidence.min).toBe(0.5);
   expect(exports.findings).toHaveLength(2);
   expect(auditDoc.findingSelection?.dropped).toBe(1);
   expect(auditDoc.findingSelection?.droppedItems?.[0]?.reason).toBe("min_confidence:0.450");
