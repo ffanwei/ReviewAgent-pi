@@ -323,8 +323,14 @@ export async function runReviewPass(input: ReviewPassInput): Promise<ReviewPassR
   }
 }
 
-/** 本次 run 的未覆盖原因：输出截断 > 工具预算 > 轮次未完成 > 正常无信号 */
-function coverageCauseFor(outcome: {
+/**
+ * 本次 run 的未覆盖原因：输出截断 > 工具预算 > 轮次未完成 > 正常无信号。
+ *
+ * `budget` 只保留给真正的总量/共享池/阶段预算或旧 maxToolCalls 上限；
+ * 仅由 per-file / external-file / hop 上限拒绝触发时落 `tool-cap`，避免一次
+ * externalFileCap 拒绝就把整片未覆盖 hunk 误标成预算耗尽。
+ */
+export function coverageCauseFor(outcome: {
   readonly audit: RunAudit;
   readonly complete: boolean;
 }): NotReachedCause {
@@ -332,6 +338,22 @@ function coverageCauseFor(outcome: {
     return "output-truncated";
   }
   if (outcome.audit.truncationReasons.includes(TRUNCATION_TOOL_BUDGET)) {
+    const denied = outcome.audit.toolBudget?.denied;
+    if (denied !== undefined) {
+      const hardBudget =
+        denied.total > 0 ||
+        denied.sharedPool > 0 ||
+        denied.phase6 > 0 ||
+        denied.attempts > 0;
+      const toolCap =
+        denied.fileCap > 0 ||
+        denied.externalFileCap > 0 ||
+        denied.hopDepth > 0 ||
+        denied.disabled > 0;
+      if (!hardBudget && toolCap) {
+        return "tool-cap";
+      }
+    }
     return "budget";
   }
   return outcome.complete ? "no-signal" : "round-cap";

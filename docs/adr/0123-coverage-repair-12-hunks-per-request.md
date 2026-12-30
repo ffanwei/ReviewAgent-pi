@@ -43,3 +43,47 @@ iterF91 108 条（676 GT）的覆盖账本显示，1,941 个 hunk 中 **51.6% �
 - `packages/review-pi` 全量测试：**130 files / 1,438 passed / 1 skipped**；
 - `review-pi config show --json`（无用户配置）读到 `maxHunksPerRequest = 12`；
 - 模板与 `PiAgent.example.jsonc` 逐字节同源测试通过。
+
+## 修订 2026-12-30：默认上限 8/24,000 → 12/36,000；补漏未覆盖原因细分
+
+- 依据：2026-12-30 官方 DeepSeek flash 全量 139 连续三轮审计显示，剩余 1178 个
+  `not-reached` 中 198 个（16.8%）因 `coverage repair request cap` 未发出，全部集中在
+  6 个大任务（FreeCAD@a050e42 93、FreeCAD@eb761fd 61、typescript-go@b970689 20 等）；
+  这些请求成本远低于主检视（三轮补漏平均 2.21 hunk/请求），先拿回确定性缺口。
+- 决策：
+  1. `DEFAULT_LIMITS.coverage.repair.maxRequests` 从 **8 改为 12**；
+  2. `DEFAULT_LIMITS.coverage.repair.maxChars` 从 **24,000 改为 36,000**；
+  3. `maxHunksPerRequest=12`、`enabled=true`、配置键集合不变；`config init` 模板与
+     `PiAgent.example.jsonc` 同步；
+  4. 审计口径同步细分：补漏请求上限跳过标 `not-reached(repair-cap)`（reason
+     `coverage repair request cap`）；成功响应里未形成有效覆盖的 hunk 标
+     `repair-omitted`、请求失败单元标 `repair-failed`；`CoverageRepairAudit` 新增
+     `omittedHunks` / `failedHunks` / `invalidReceipts`；
+  5. `toolBudget` 拒绝细分：仅 per-file / external-file / hop / disabled 拒绝时
+     覆盖账本落 `tool-cap`；total / sharedPool / phase6 / attempts 保留 `budget`。
+     Phase 6 验证器预算拒绝只记 `verification.budgetExhausted`，不再向 run 级
+     `truncationReasons` 追加 `TOOL_BUDGET_EXHAUSTED`。
+- 验证：`pnpm typecheck`、`packages/review-pi` 全量测试 **157 files / 1822 passed /
+  1 skipped**、`pnpm test:replay` 6/6 通过。
+
+## 修订 2026-12-30（二）：补漏回执语义改为逐 hunk 完整回执 + 一次缺失追问
+
+- 依据：离线拆因显示剩余 1178 个 `not-reached` 中 980 个（83.2%）是补漏已发送但
+  无有效回执；其中纯 `no-signal` 的 793 个 hunk 全部进入 `hunksSent` 但未覆盖，
+  521/793 位于 `failedRequests=0` 的任务。旧提示词明确允许“拿不准就省略回执”，
+  parser 也接受部分回执/显式空回执，省略的 hunk 不被追问；这是最大剩余来源。
+- 决策：
+  1. 补漏提示词禁止省略：每个请求中的 hunk 必须且只能给出一条 `candidate` 或
+     `no-issue` 回执；无法正面证明安全时不得输出 `no-issue`，存在具体可疑行为时
+     输出 `candidate` 并交给独立验证器复核。
+  2. parser 增加同 hunk 重复回执防御（首条生效，后续计 `invalid`）；保留部分成功
+     解析，但调用方检测缺失 hunk 后在同一补漏单元内**追问一次**，只重发缺失 hunk
+     （沿用原 hunk 编号），合并两轮回执与候选；显式空回执同样触发追问。
+  3. 追问成功仍省略或候选被拒 → `not-reached(repair-omitted)`；追问请求失败 →
+     缺失 hunk 标 `not-reached(repair-failed)`；`omittedHunks` / `failedHunks` 互斥。
+     追问计入 `requests` / `usage`，沿用每个结构化单元有界重发上限，不改
+     `maxRequests` / `maxChars` / `maxHunksPerRequest`。
+- 验证：`packages/review-pi` 全量测试 **157 files / 1826 passed / 1 skipped**；
+  `pnpm typecheck`、`pnpm test:replay` 6/6 通过。覆盖：首轮缺失 hunk 只追问缺失项并
+  合并回执、首轮空回执触发追问、追问后仍省略标 `repair-omitted`、追问失败标
+  `repair-failed` 且不双计、重复有效回执计 `invalid`。

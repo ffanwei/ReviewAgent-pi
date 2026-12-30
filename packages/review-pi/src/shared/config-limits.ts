@@ -360,9 +360,12 @@ export interface MicroLimits {
  * 覆盖缺口补漏（F-01b）：只对账本里未覆盖的 hunk 发独立请求。
  *
  * - `enabled = true`（缺省，2026-12-29 保守组合）= 补漏；`false` = 不补漏，行为与 F-01a 完全一致；
- * - `maxRequests` 是每个 pass 的请求硬上限，超出保持 `not-reached(budget)`；
+ * - `maxRequests` 是每个 pass 的请求硬上限，超出标 `not-reached(repair-cap)`；
  * - `maxChars` 是单个请求的 hunk 正文字符预算（文件头与提示词另计）；
- * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数。
+ * - `maxHunksPerRequest` 是单个请求最多携带的 hunk 数；
+ * - 2026-12-30 调大上限 8/24,000 → 12/36,000：官方 flash 三轮 198 个剩余
+ *   not-reached 因 `coverage repair request cap` 跳过，集中在 6 个大任务；补漏
+ *   请求成本远低于主检视，先覆盖这部分确定性缺口。
  *
  * 关思考不再挂在这里：统一由 `limits.thinking` 按调用类别控制（ADR-0131）。
  */
@@ -862,8 +865,8 @@ export const DEFAULT_LIMITS: Limits = {
   coverage: {
     repair: {
       enabled: true,
-      maxRequests: 8,
-      maxChars: 24_000,
+      maxRequests: 12,
+      maxChars: 36_000,
       maxHunksPerRequest: 12,
     },
   },

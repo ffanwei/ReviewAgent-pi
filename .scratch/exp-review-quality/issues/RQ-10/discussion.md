@@ -76,3 +76,83 @@
 - 覆盖账本与补漏：2100 hunk 中 `no-issue` 1043、`candidate` 641、`not-reached` 416（19.8%，83/138 个任务有未检视 hunk）；`fileCoverage` 138/138 任务有回执（初始缺失 33、重试 10、终缺 0、skipped 0、unknown 8、duplicate 6、invalid 0）；补漏 620 请求（失败 1）、送出 1501 hunk、覆盖 1085（1043 `no-issue` + 42 采纳 findings）、候选 281、采纳 42、拒绝 247、`skippedByBudget` 0、补漏输出 282,404 token（输入 987,090、缓存 204,288）。target10 R6 补漏诊断：125 请求（失败 1）、353 hunk 送出、覆盖 253（243 no-issue + 10 采纳）、候选 77 / 采纳 10 / 拒绝 68、budget skip 0，not-reached 100 与送出未覆盖 100（no-signal 74 + budget 26）一致，补漏 token 约 0.354M（占 R6 16.51M 的 2.1%）。
 - 离线按生产默认过滤重算（不重跑 judge / 基于已有逐条 judge 匹配的近似口径）：confidence ≥0.55 保留；generic 抑制丢弃 `severity=P3` 且规范类别为 `可读性`/`可维护`（`可维护性` 归一为 `可维护`）。结果：未过滤 855/268/290 = 31.3/36.0/33.5；仅 conf≥0.55 660/221/239 = 33.5/29.7/31.5（移除 195 条，含 47 命中/52 GT）；仅 generic 576/215/234 = 37.3/29.1/32.7（移除 279 条，含 53/63）；conf≥0.55+generic 464/186/202 = 40.1/25.1/30.9（移除 391 条，含 82/96）；仅 conf≥0.6 553/194/211 = 35.1/26.2/30.0；conf≥0.6+generic 391/163/178 = 41.7/22.1/28.9。历史同规则（conf≥0.55+generic）：R1 38.5/25.3/30.6、R2 40.0/25.7/31.3、R3 40.4/23.2/29.5、R4 40.2/26.2/31.7、本轮 40.1/25.1/30.9。生产默认组合后本轮 B 30.9 低于 OCR 33.0（P +7.4 / R −8.2 / B −2.1）。
 - 结论：成本下降稳定（token/工具约 −18%），质量没有稳定增益且 target10 单轮波动大；`fileCoverage` 回执未减少 not-reached，历史归因中最大漏报桶是 candidate 未匹配（约 57%），下一步应拆解 no-signal / budget 成因与补漏语义，而不是把 `reviewed` 直接当 `no-issue`；`fileCoverage` 与软检查点默认仍 off，未转产品默认；验收要求的每配置至少三轮尚未满足。归档：`bench/reviewAgent-bench/results/2026-12-29-aacr-v21-file-coverage-promptfix/`（report、summary、5 个 metrics），README 历史表已加行。qwen3.8-27b reasoning effort 兼容仅分析未实施。
+
+## 2026-12-30 · P0 现状复核与 12-29 实测回顾
+
+- 用户问题：RQ-10 之前是不是已经测过“输入变更文件清单 + 开 repair”。
+- 结论：测过。2026-12-28 已单独打开 `limits.coverage.repair.enabled=true` 跑 139 PR；2026-12-29 又在 target10 + rest129 拼接 139 上同时打开 `limits.exploration.fileCoverage=enforce`（输入变更文件清单/回执）与 coverage repair（另含软检查点 4/8/24/1、`contextWindow=200000`、`testFiles.skip=true`）。
+- 12-28 repair alone（`20261228-p-crepair`）：P 34.8 / R 30.4 / B 32.5（638 条 / 222 命中 / 245 GT），对照 12-27 未开补漏 36.07/26.34/30.45；补漏 54 条中 12 命中、覆盖 13 GT、补漏精确率 22.2%，token 116.0M（+11.9%），单轮。
+- 12-29 fileCoverage=enforce + repair（`20261229-p-tool-coverage-*` 与 target10 拼接）：完整 139 未过滤 31.3/36.0/33.5（855/268/290，token 87.96M，工具 5257），对照工具窗口轮 32.1/38.6/35.1（106.86M）为 B −1.6、token −17.7%；`fileCoverage` 138/138 任务有回执（初始缺失 33、重试 10、终缺 0、skipped 0、unknown 8），补漏 620 请求、送出 1501 hunk、覆盖 1085（1043 no-issue + 42 采纳），`skippedByBudget=0`；但 not-reached 仍 416/2100（19.8%），target10 开 fileCoverage 前后 95→100 / 98→101，未下降。
+- 2026-12-30 官方 DeepSeek flash 全量 139 连续三轮复核（`fileCoverage=off`、repair 开、test skip、confidence 0.55 运行期）：每轮 2100 hunk 中 not-reached 370/415/393（17.6%/19.8%/18.7%，均 18.7%）；byCause 为 no-signal 255/307/276、budget 115/108/117、output-truncated 0；每轮 833 个文件条目中 82/82/84 个文件全部 hunk 未触达，涉及 38/36/38 个任务；补漏采纳 40/38/35 条，`skippedByBudget` 65/68/65；`fileCoverage` 默认仍 off。归档：`bench/reviewAgent-bench/results/2026-12-30-aacr-v21-official-flash-3rounds/`。
+- 判断：问题仍存在且仍是 P0；12-29 的“清单 + repair”证明能拿到稳定回执与补漏覆盖，但回执 `reviewed` 只是模型自报、不回填 hunk `no-issue`，补漏覆盖也以 no-issue 为主（1085 中 1043），所以未降低 not-reached。当前主要剩余原因是 no-signal（13.3%）与 budget（5.4%），output-truncated 已归零。
+- 下一步：不重复已测的“清单+repair”组合；拆解 no-signal / budget（主检视工具预算与补漏请求预算），明确补漏语义与 `reviewed` 如何转化为可验证的 hunk 覆盖，并补足每配置至少三轮验证。
+
+## 2026-12-30 · 离线拆解 no-signal / budget 成因
+
+- 数据源：2026-12-30 官方 DeepSeek flash 全量 139 连续三轮审计（每轮 138 任务 / 2100 hunk），纯离线，不新增模型调用。三轮剩余 not-reached 共 1178（370/415/393），按 coverage hunk 的 `cause` / `reason` 与 shard 审计拆分如下。
+- 总账（三轮合计）：
+  - 补漏已发送但未得到有效回执：**980 / 1178 = 83.2%**；其中主检视结果完整、最终标 `no-signal` 的 838（71.1%），带 `TOOL_BUDGET_EXHAUSTED`、最终标 `budget`（无 reason）的 142（12.1%）。
+  - 补漏预算上限跳过：**198 / 1178 = 16.8%**；hunk `cause=budget` 且 `reason="coverage repair request cap"`，与 `coverageRepair.skippedByBudget` 完全相等（65/68/65）。
+  - 逐轮：r1 370 = 305 发送未回执（no-signal 255 + budget 50）+ 65 cap；r2 415 = 347（307 + 40）+ 68；r3 393 = 328（276 + 52）+ 65。`output-truncated` / `flow-error` / `round-cap` 三轮均为 0。
+- 主因一：补漏回执缺失（980，83.2%）：
+  - 纯 no-signal 任务三轮共 793 个 hunk，全部进入 `hunksSent` 但未覆盖（`hunksSent - hunksCovered` 与 not-reached 逐任务严格相等，100%）；涉及 106 个唯一任务。集中任务：timescaledb@f84194c 83、cline@ca7f02b 56、openai/codex@8c952af 44、ollama@2ed14f2 39、LocalAI@e466450 23。
+  - 521 / 793（65.7%）位于 `failedRequests=0` 的任务；三轮补漏总请求 1944、失败 46（平均 2.21 hunk/请求），失败请求不足以解释 980 个未覆盖 hunk。代码层面 `parseCoverageUnitReply` 接受部分成功回执，仅当所有回执非法/为空才重发；`REPAIR_SYSTEM_PROMPT` 明确要求“拿不准就省略该 hunk 的回执，保持未覆盖”，因此省略的 hunk 不会被追问或重试。
+  - 这 838 个 `no-signal` 的真实语义是“主检视未报、补漏模型省略/无效回执”，不是“确认无问题”。其中 142 个带 `TOOL_BUDGET_EXHAUSTED` 的 hunk 同样进入补漏发送但未得到回执（预算 cause 在 repair 之后才 `closeCoverage` 落定，所以修复仍会尝试它们）。
+- 主因二：补漏请求上限（198，16.8%）：
+  - 全部集中在 6 个大任务的 shard：FreeCAD@a050e42 93、FreeCAD@eb761fd 61、microsoft/typescript-go@b970689 20、lvgl@e526b2a 9、ClickHouse@3eee886 8、ollama@b6002f6 7。
+  - 配置为每 shard `maxRequests=8`、`maxChars=24000`、`maxHunksPerRequest=12`；如 FreeCAD@a050e42 4 片共发 29 次补漏请求，仍跳过 32 个 hunk。把这部分 hunk 标成 `budget`（reason `coverage repair request cap`），而非原 `no-signal`。
+- `TOOL_BUDGET_EXHAUSTED`（142 个无 reason 的 budget hunk）的触发口径：
+  - 全部落在上述同 6 个大任务的 18 个任务-轮次；查看 r1 shard 审计：17 个 shard 带 `TOOL_BUDGET_EXHAUSTED`，`toolBudget.denied` 以 `externalFileCap` 为主（52 次），另有 `sharedPool` 2、`fileCap` 2，并非总池耗尽（如 FreeCAD@a050e42 s01 executed 41/80、denied externalFileCap 2）。
+  - 机制：`agent-review-loop.ts` 中任意一次 `inputs.toolBudget.admit` 拒绝都会 `appendReason(truncationReasons, TOOL_BUDGET_EXHAUSTED)`；`coverageCauseFor` 只要 shard/run 的 truncationReasons 含该值，就把该遍所有未覆盖 hunk 标成 `budget`。因此该标签容易被单个 `externalFileCap`/`fileCap` 拒绝放大，不等于“总预算耗尽”或“主检视完全没看”。
+- GT 影响（离线按 reference_comments 行区间对齐，每轮 804 条有行号的参考意见）：
+  - 落在剩余 not-reached 的 GT：r1 86、r2 85、r3 84（约 10.6%）；其中 `repair_no_receipt` 71/69/66（约 8.5%）、`budget_shard_flag` 8/8/10（约 1.1%）、`repair_cap` 7/8/8（约 1.0%）。
+  - repair_cap GT 集中在 lvgl@e526b2a 9、FreeCAD@a050e42 5、ollama@b6002f6 3；budget_shard_flag GT 集中在 microsoft/typescript-go@b970689 10、ollama@b6002f6 6；repair_no_receipt GT 集中在 timescaledb@f84194c 17、ollama@2ed14f2 11、ClickHouse@40a4654 11、FreeCAD@699b45c 10。
+  - 分语言 hunk 数（三轮合计，按 hunk cause）：repair_no_receipt：c 177、cpp 165、typescript 145、go 98、java 90、python 67、rust 59、javascript 26、csharp 7、php 4；repair_cap：cpp 162、go 27、c 9；budget_shard_flag：go 79、cpp 54、c 9。
+- 结论与下一步：
+  1. 最大头不是预算上限，而是补漏语义：71.1% 剩余是“补漏已发送但模型按提示省略/回执无效”。需要决定这些 hunk 是否应标记为新的 `unresolved/uncertain` 状态，还是对高价值文件做二次补漏/升级模型；单纯加预算无法解决。
+  2. 16.8% 是补漏 `maxRequests/maxChars` 上限，集中在 6 个大任务；提高上限或按 shard 优先级分配可先拿到这部分（含 23 条 GT/三轮）。
+  3. `budget` 的 12.1% 标签来自任意 ToolBudget 拒绝（主要 `externalFileCap`），不是总预算耗尽；建议把 `coverageCauseFor` 的 `budget` 细分为 total/phase6/fileCap/externalCap，并与 `verification.budgetExhausted` 解耦，避免误归类。
+  4. 验收仍按每配置三轮；下一步小型验证优先纳入上述高 GT 任务（timescaledb、ollama@2ed14f2、ClickHouse@40a4654、FreeCAD@699b45c、lvgl、typescript-go、FreeCAD@a050e42）。
+
+## 2026-12-30 · 审计口径与补漏上限实现
+
+- 审计口径（先做）：
+  - `NOT_REACHED_CAUSES` 新增 `tool-cap` / `repair-cap` / `repair-omitted` / `repair-failed`；`coverage-ledger` 零值表同步。
+  - `coverage-repair` 对 cap 跳过标 `repair-cap`（reason `coverage repair request cap`）；成功回执单元内未覆盖 hunk 标 `repair-omitted`；请求失败单元内 hunk 标 `repair-failed`。`CoverageRepairAudit` 新增 `omittedHunks` / `failedHunks` / `invalidReceipts`，空审计与分片合并同步。
+  - `coverageCauseFor`：只有 total / sharedPool / phase6 / attempts 拒绝保留 `budget`；仅 fileCap / externalFileCap / hopDepth / disabled 拒绝落 `tool-cap`；无 toolBudget 明细时回退 `budget`。Phase 6 验证器共享预算拒绝不再向 `truncationReasons` 追加 `TOOL_BUDGET_EXHAUSTED`。
+- 补漏上限（后做）：`DEFAULT_LIMITS.coverage.repair.maxRequests` 8→12、`maxChars` 24,000→36,000（`maxHunksPerRequest=12`、`enabled=true` 不变）；`config init` 模板与 `PiAgent.example.jsonc` 同步；ADR-0123 追加 2026-12-30 修订。
+- 测试：`pnpm typecheck` 通过；`packages/review-pi` 全量 157 files / 1822 passed / 1 skipped；`pnpm test:replay` 6/6 PASS。
+
+## 2026-12-30 · 小样本 target12 网关验证（审计口径 + 补漏上限 12/36,000）
+
+- 目的：不跑全量 139，只用 6 个大任务 + 6 个高 GT 任务共 12 PR（target12）验证审计细分与补漏上限调整；改用之前网关 `tencent/deepseek-v4.1-flash`，judge `deepseek-v4-pro`，单轮，review 配置开启 test skip、repair 上限 12/36000。
+- Review：12/12 ok；审计 hunk 599 = candidate 134 + no-issue 302 + not-reached 163；not-reached 全部为 `repair-omitted`（163），`repair-cap` / `budget` / `tool-cap` / `repair-failed` 均为 0。补漏 195 请求、失败 0、hunksSent 480、hunksCovered 317、omittedHunks 163、failedHunks 0、invalidReceipts 1、skippedByBudget 0、acceptedFindings 15；工具调用 1116；token 20.06M（新输入 1,563,596 + 输出 1,155,747 + 缓存 17,339,648）。
+- 对照：同 12 PR 旧网关基线 not-reached 181/599（budget 129 + no-signal 52，test skip 未开），本次 not-reached 163（−18），`skippedByBudget` 0，新口径把剩余统一归到 `repair-omitted`，审计细分按预期生效。官方 flash target12 过滤口径三轮 B 29.3/31.3/31.8（召回 27.8/28.5/29.9）。
+- Judge：P 27.3 / R 28.5 / B 27.9（128 条 / 35 条命中 / 41 条覆盖 GT / 144 GT）；召回与官方三轮同档，精确率低于 31.0–34.9，主因 128 条意见多于官方 109–116 条，单轮且网关模型与官方 flash 不保证同一权重，不能据此判定覆盖代码导致质量回退；本次只验证口径与上限机制，质量结论仍需同口径多轮。
+- 产物：`work/aacr/results/v2_1/reviewpi/20261230-target12-gateway-repair12-r1/`（metrics `metrics_claude_20261230_142348.json`）；归档指标副本 `work/aacr/product-default-run/target12-gateway-repair12-metrics-pro.json`。
+
+## 2026-12-30 · 补漏回执语义：逐 hunk 完整回执 + 一次缺失追问
+
+- 问题：旧提示词允许“拿不准就省略该 hunk 的回执”，parser 接受部分/显式空回执；离线 1178 个剩余 not-reached 中 980 个（83.2%）来自已发送但无有效回执，793 个纯 no-signal hunk 全部在 `hunksSent - hunksCovered` 中，521/793 位于 `failedRequests=0` 的任务，不是请求失败。
+- 实现：
+  - `REPAIR_SYSTEM_PROMPT` 改为每个 hunk 必须且只能有一条 `candidate` / `no-issue` 回执，不得省略；无法正面证明安全时不得输出 no-issue，有具体可疑行为时输出 candidate 交独立验证器复核。
+  - `parseCoverageRepairReply` 增加同 hunk 重复回执防御（首条生效，后续计 invalid）；首轮缺失 hunk（含显式空回执）触发同单元一次追问，只重发缺失 hunk 并沿用原编号，合并两轮 claims/candidates。
+  - 追问仍省略/候选被拒保持 `repair-omitted`；追问请求失败把缺失 hunk 标 `repair-failed`；`omittedHunks` / `failedHunks` 互斥；追问计入 `requests` / `usage`，不改请求预算配置。
+- 验证：`pnpm typecheck`；全量 `packages/review-pi` 157 files / 1826 passed / 1 skipped；`pnpm test:replay` 6/6 PASS。新增/改造 5 个用例覆盖首轮缺失追问、首轮空回执追问、追问后仍省略、追问失败不双计、重复有效回执计 invalid。尚未重新跑 target12/139；下一步用同网关 target12 观察 `repair-omitted` 是否下降及成本增量。
+
+## 2026-12-30 · 回执语义 target12 同网关复测
+
+- 配置/口径：同一网关 `tencent/deepseek-v4.1-flash`、同 target12、同 repair 12/36,000、test skip 开；judge `deepseek-v4-pro` 单轮。结果目录 `work/aacr/results/v2_1/reviewpi/20261230-target12-gateway-receipt-r1/`；指标副本 `work/aacr/product-default-run/target12-gateway-receipt-metrics.json`。
+- 审计对照（旧 → 新）：
+  - `not-reached` 163 → **154**（−9/599）；`repair-omitted` 163 → **129**；新增 `repair-failed` **25**（timescaledb 12、ollama@2ed14f2 10、lvgl 3，均各 1 个失败请求）。
+  - 补漏请求 195 → **217**（+22）、失败 0 → 3；`hunksSent` 480 → 496、`hunksCovered` 317 → **342**（+25）；采纳 15 → **16**；`skippedByBudget` 0；`invalidReceipts` 1 → **19**。
+  - 关键拆解：旧轮 candidates 115 / accepted 15，候选被拒约 100，剩余 163 个 `repair-omitted` 中约 63 个是真正的静默省略/无有效回执；新轮 candidates 145 / accepted 16，**145−16=129 恰好等于全部 `repair-omitted`**，说明静默省略降为 0，剩余 129 全部是候选回执被验证器/候选门拒绝；另有 25 个追问失败落 `repair-failed`。最大剩余来源从“省略”转为“候选被拒”。
+  - 成本：metrics 总 token 20.57M → **22.51M**（+9.4%，input 19.31M→21.18M、output 1.26M→1.33M，含主检视波动）；补漏自身输入/输出/缓存 360,703/104,121/42,752 → 426,437/156,023/54,016（+25.4%）。
+- 质量（单轮，谨慎解读）：P **42.1** / R **36.1** / B **38.9**（114 条 / 48 命中 / 52 GT / 144 GT）；旧同网关 27.3/28.5/27.9；官方 flash target12 三轮 B 29.3–31.8。主检视提示词与代码未变、补漏采纳数仅 15→16，因此这次大幅提升不能归因于回执语义，主要反映单轮/网关模型输出波动；不能据此宣称质量回退或稳定提升。
+- 结论：回执语义修复达到“每个发送 hunk 都有明确回执”的机制目标（静默省略→0），但覆盖净收益仅 +9 hunk；下一步应区分/审计候选被拒与追问失败（`repair-omitted` 混着 rejected candidate），并避免把“不确定就报 candidate”变成大量被验证器拒绝的高成本候选；仍需多轮才能评估质量。
+
+## 2026-12-30 · 前一轮 repair12 judge 重判
+
+- 发现：前一轮 metrics `142348` 有 18 条 `评估过程出错: Connection error.`（FreeCAD@a050e42 9、FreeCAD@eb761fd 7、typescript-go 2），多数为空文件以外本应调用 judge 的意见；导致 a050/eb 0 命中、B27.9 被低估。
+- 重判：同配置、同 judge `deepseek-v4-pro`、同 target12、同结果目录，重跑 eval（新增 `metrics_claude_20261230_153225.json`，0 条 connection error）：生成仍 128，命中 35→41、覆盖 GT 41→50、P 27.3→32.0、R 28.5→34.7、B 27.9→33.3（token/时长不变，仍 20.57M / 3499.2s）。
+- 对照：最新回执轮相对重判后前一轮：命中 48 vs 41、覆盖 GT 52 vs 50、B 38.9 vs 33.3；真实覆盖增益 +2 GT（不是 +11），前一轮低分主要是 judge 连接失败；对比报告与 CSV 已用重判 metrics 更新。

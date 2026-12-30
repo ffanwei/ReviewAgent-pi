@@ -262,6 +262,25 @@ describe("parseCoverageRepairReply", () => {
     expect(parsed.invalid).toBe(4);
   });
 
+  test("同一 hunk 的重复有效回执 → 仅首条生效，后续计 invalid", () => {
+    const ledger = buildCoverageLedger(DIFF);
+    const plan = planCoverageRepairUnits({ diff: DIFF, ledger, limits: LIMITS });
+    const unit = plan.units[0];
+    expect(unit).toBeDefined();
+    const parsed = parseCoverageRepairReply(
+      JSON.stringify({
+        receipts: [
+          { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+          { kind: "no-issue", hunk: 1, reason: "重复回执", evidence: ["+const b = 2;"] },
+        ],
+      }),
+      unit!,
+    );
+    expect(parsed.noIssue).toHaveLength(1);
+    expect(parsed.invalid).toBe(1);
+    expect(parsed.coveredHunks).toHaveLength(1);
+  });
+
   test("非 JSON / 缺 receipts → invalid=1", () => {
     const ledger = buildCoverageLedger(DIFF);
     const plan = planCoverageRepairUnits({ diff: DIFF, ledger, limits: LIMITS });
@@ -369,6 +388,7 @@ describe("repairCoverageGaps", () => {
       return completion(
         JSON.stringify({
           receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
             {
               kind: "candidate",
               hunk: 2,
@@ -410,7 +430,12 @@ describe("repairCoverageGaps", () => {
         );
       }
       return completion(
-        JSON.stringify({ receipts: [{ kind: "candidate", candidate: candidate(11) }] }),
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            { kind: "candidate", candidate: candidate(11) },
+          ],
+        }),
       );
     };
     const result = await repairCoverageGaps({
@@ -436,7 +461,12 @@ describe("repairCoverageGaps", () => {
         return new Response("boom", { status: 500 });
       }
       return completion(
-        JSON.stringify({ receipts: [{ kind: "candidate", candidate: candidate(11) }] }),
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            { kind: "candidate", candidate: candidate(11) },
+          ],
+        }),
       );
     };
     const result = await repairCoverageGaps({
@@ -473,6 +503,12 @@ describe("repairCoverageGaps", () => {
               reason: "纯格式化，行为不变",
               evidence: ["+const b = 2;"],
             },
+            {
+              kind: "no-issue",
+              hunk: 2,
+              reason: "仅替换变量名",
+              evidence: ["+new"],
+            },
           ],
         }),
       );
@@ -488,8 +524,8 @@ describe("repairCoverageGaps", () => {
     expect(result.audit).toMatchObject({
       requests: 2,
       failedRequests: 0,
-      hunksCovered: 1,
-      noIssue: 1,
+      hunksCovered: 2,
+      noIssue: 2,
       candidates: 0,
       acceptedFindings: 0,
     });
@@ -515,6 +551,12 @@ describe("repairCoverageGaps", () => {
               reason: "纯格式化，行为不变",
               evidence: ["+const b = 2;"],
             },
+            {
+              kind: "no-issue",
+              hunk: 2,
+              reason: "仅替换变量名",
+              evidence: ["+new"],
+            },
           ],
         }),
       );
@@ -530,8 +572,8 @@ describe("repairCoverageGaps", () => {
     expect(result.audit).toMatchObject({
       requests: 2,
       failedRequests: 0,
-      hunksCovered: 1,
-      noIssue: 1,
+      hunksCovered: 2,
+      noIssue: 2,
     });
   });
 
@@ -549,7 +591,12 @@ describe("repairCoverageGaps", () => {
             );
       }
       return completion(
-        JSON.stringify({ receipts: [{ kind: "candidate", candidate: candidate(11) }] }),
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            { kind: "candidate", candidate: candidate(11) },
+          ],
+        }),
       );
     };
     const result = await repairCoverageGaps({
@@ -580,7 +627,12 @@ describe("repairCoverageGaps", () => {
         return completion("not json");
       }
       return completion(
-        JSON.stringify({ receipts: [{ kind: "candidate", candidate: candidate(11) }] }),
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            { kind: "candidate", candidate: candidate(11) },
+          ],
+        }),
       );
     };
     const result = await repairCoverageGaps({
@@ -627,7 +679,10 @@ describe("repairCoverageGaps", () => {
       }
       return completion(
         JSON.stringify({
-          receipts: [{ kind: "candidate", hunk: 2, candidate: candidate(11) }],
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            { kind: "candidate", hunk: 2, candidate: candidate(11) },
+          ],
         }),
       );
     };
@@ -643,9 +698,175 @@ describe("repairCoverageGaps", () => {
     expect(result.audit.rejectedCandidates).toBe(1);
     const a = result.ledger.files.find((file) => file.file === "src/a.ts");
     expect(a?.hunks[1]?.status).toBe("not-reached");
+    expect(a?.hunks[1]?.cause).toBe("repair-omitted");
+    expect(result.audit.omittedHunks).toBe(1);
   });
 
-  test("调用失败 → 账本不变，failedRequests 记账", async () => {
+  test("首轮缺少回执 → 只对缺失 hunk 追问一次并合并回执", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    const bodies: string[] = [];
+    let repairCalls = 0;
+    const fetch: FetchFunction = async (_url, init) => {
+      repairCalls += 1;
+      bodies.push(String(init?.body ?? ""));
+      if (repairCalls === 1) {
+        return completion(
+          JSON.stringify({
+            receipts: [
+              { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            ],
+          }),
+        );
+      }
+      return completion(
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 2, reason: "仅替换变量名", evidence: ["+new"] },
+          ],
+        }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(repairCalls).toBe(2);
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[0]?.status).toBe("no-issue");
+    expect(a?.hunks[1]?.status).toBe("no-issue");
+    expect(result.audit).toMatchObject({
+      requests: 2,
+      failedRequests: 0,
+      hunksSent: 2,
+      hunksCovered: 2,
+      noIssue: 2,
+      omittedHunks: 0,
+    });
+    const firstBody = JSON.parse(bodies[0] ?? "{}") as { messages?: { content?: string }[] };
+    expect(firstBody.messages?.[0]?.content ?? "").toContain("不得省略");
+    expect(firstBody.messages?.[0]?.content ?? "").not.toContain("拿不准就省略");
+    const followupBody = JSON.parse(bodies[1] ?? "{}") as {
+      messages?: { content?: string }[];
+    };
+    const followupUser = followupBody.messages?.[1]?.content ?? "";
+    expect(followupUser).toContain("### Hunk 2");
+    expect(followupUser).not.toContain("### Hunk 1");
+    expect(followupUser).toContain("不得省略");
+  });
+
+  test("首轮回执为空 → 追问全部缺失 hunk，不再把空回执当有效结束", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let repairCalls = 0;
+    const fetch: FetchFunction = async () => {
+      repairCalls += 1;
+      if (repairCalls === 1) {
+        return completion(JSON.stringify({ receipts: [] }));
+      }
+      return completion(
+        JSON.stringify({
+          receipts: [
+            { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            { kind: "no-issue", hunk: 2, reason: "仅替换变量名", evidence: ["+new"] },
+          ],
+        }),
+      );
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(repairCalls).toBe(2);
+    expect(result.audit).toMatchObject({
+      requests: 2,
+      failedRequests: 0,
+      hunksCovered: 2,
+      noIssue: 2,
+      omittedHunks: 0,
+    });
+  });
+
+  test("追问后仍显式省略 → 剩余标 repair-omitted，审计 omittedHunks", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let repairCalls = 0;
+    const fetch: FetchFunction = async () => {
+      repairCalls += 1;
+      if (repairCalls === 1) {
+        return completion(
+          JSON.stringify({
+            receipts: [
+              { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            ],
+          }),
+        );
+      }
+      return completion(JSON.stringify({ receipts: [] }));
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(repairCalls).toBe(2);
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[0]?.status).toBe("no-issue");
+    expect(a?.hunks[1]?.status).toBe("not-reached");
+    expect(a?.hunks[1]?.cause).toBe("repair-omitted");
+    expect(a?.hunks[1]?.reason).toBe("coverage repair receipt omitted or rejected");
+    expect(result.audit).toMatchObject({
+      requests: 2,
+      failedRequests: 0,
+      hunksCovered: 1,
+      omittedHunks: 1,
+      failedHunks: 0,
+    });
+  });
+
+  test("追问请求失败 → 缺失 hunk 标 repair-failed，不重复计 omitted", async () => {
+    const ledger = buildCoverageLedger(DIFF_A);
+    let repairCalls = 0;
+    const fetch: FetchFunction = async () => {
+      repairCalls += 1;
+      if (repairCalls === 1) {
+        return completion(
+          JSON.stringify({
+            receipts: [
+              { kind: "no-issue", hunk: 1, reason: "仅新增常量", evidence: ["+const b = 2;"] },
+            ],
+          }),
+        );
+      }
+      return new Response("boom", { status: 500 });
+    };
+    const result = await repairCoverageGaps({
+      diff: DIFF_A,
+      ledger,
+      findings: [],
+      limits: { ...LIMITS, maxRequests: 10 },
+      llm: llm(fetch),
+    });
+    expect(repairCalls).toBe(2);
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[0]?.status).toBe("no-issue");
+    expect(a?.hunks[1]?.status).toBe("not-reached");
+    expect(a?.hunks[1]?.cause).toBe("repair-failed");
+    expect(result.audit).toMatchObject({
+      requests: 2,
+      failedRequests: 1,
+      hunksCovered: 1,
+      omittedHunks: 0,
+      failedHunks: 1,
+    });
+  });
+
+  test("调用失败 → 未覆盖 hunk 标 repair-failed，failedRequests/failedHunks 记账", async () => {
     const ledger = buildCoverageLedger(DIFF_A);
     const fetch: FetchFunction = async () => new Response("boom", { status: 500 });
     const result = await repairCoverageGaps({
@@ -657,10 +878,15 @@ describe("repairCoverageGaps", () => {
     });
     expect(result.findings).toHaveLength(0);
     expect(result.audit.failedRequests).toBe(1);
-    expect(result.ledger).toEqual(ledger);
+    expect(result.audit.failedHunks).toBe(2);
+    const a = result.ledger.files.find((file) => file.file === "src/a.ts");
+    expect(a?.hunks[0]?.status).toBe("not-reached");
+    expect(a?.hunks[0]?.cause).toBe("repair-failed");
+    expect(a?.hunks[1]?.cause).toBe("repair-failed");
+    expect(result.ledger.files).toHaveLength(ledger.files.length);
   });
 
-  test("超过 maxRequests 的缺口标 not-reached(budget)", async () => {
+  test("超过 maxRequests 的缺口标 not-reached(repair-cap)", async () => {
     const ledger = buildCoverageLedger(DIFF_A);
     const fetch: FetchFunction = async () =>
       completion(
@@ -680,7 +906,8 @@ describe("repairCoverageGaps", () => {
     const a = result.ledger.files.find((file) => file.file === "src/a.ts");
     expect(a?.hunks[0]?.status).toBe("no-issue");
     expect(a?.hunks[1]?.status).toBe("not-reached");
-    expect(a?.hunks[1]?.cause).toBe("budget");
+    expect(a?.hunks[1]?.cause).toBe("repair-cap");
+    expect(a?.hunks[1]?.reason).toBe("coverage repair request cap");
     expect(result.audit.skippedByBudget).toBe(1);
   });
 

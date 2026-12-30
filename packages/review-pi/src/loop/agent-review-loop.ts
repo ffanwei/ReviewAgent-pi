@@ -1874,7 +1874,9 @@ export async function runAgentReviewLoop(
           const decision = inputs.toolBudget.admit(budgetCall);
           if (!decision.allowed) {
             roundBudgetExhausted = true;
-            appendReason(truncationReasons, TRUNCATION_TOOL_BUDGET);
+            // Phase 6 验证器预算是独立验证会话的成本收口，不代表主检视 hunk 未覆盖；
+            // 只记 verification.budgetExhausted，不向 run 级 truncationReasons 追加
+            // TOOL_BUDGET_EXHAUSTED（否则会把该片剩余缺口误记为 budget）。
             const text = budgetDeniedText(decision.reason ?? "total", inputs.toolBudget.snapshot());
             toolCallLog.push({
               name: call.name,

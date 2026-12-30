@@ -770,9 +770,15 @@ export interface CoverageRepairVerificationAudit {
  * - `requests` 是实际发出的补漏请求数；`failedRequests` 是调用 / 解析失败数；
  * - `hunksSent` 是请求里携带的未覆盖 hunk 数；`hunksCovered` 是收到有效回执
  *   （candidate 或 no-issue）的 hunk 数；
+ * - `omittedHunks` 是成功响应单元里经一次缺失追问后仍未形成有效覆盖的 hunk 数
+ *   （模型仍省略 / 回执无效 / 候选被拒）；`failedHunks` 是失败请求（含缺失追问失败）
+ *   单元里仍未覆盖的 hunk 数；两者互斥，分别对应账本
+ *   `not-reached(repair-omitted)` / `(repair-failed)`；
+ * - `invalidReceipts` 是结构非法或解析失败的 receipt 条目数；
  * - `candidates` 是回执里的候选条数；`acceptedFindings` 是通过候选门后的条数；
  * - `rejectedCandidates` 是候选门拒绝 + 回执结构非法的条数；
- * - `skippedByBudget` 是因 `maxRequests` / `maxChars` 未发出的缺口 hunk 数；
+ * - `skippedByBudget` 是因 `maxRequests` / `maxChars` 未发出的缺口 hunk 数
+ *   （账本原因 `not-reached(repair-cap)`）；
  * - `usage` 是补漏相关 one-shot 的总用量（生成 + 验证）。审计根 `usage`
  *   只含 Agent 内调用（ADR-0066），任何“本次运行 token 总量”的汇总都必须
  *   把两者相加；验证器用量同时记在 `verification.usage` 作为分项。
@@ -783,6 +789,9 @@ export interface CoverageRepairAudit {
   readonly failedRequests: number;
   readonly hunksSent: number;
   readonly hunksCovered: number;
+  readonly omittedHunks: number;
+  readonly failedHunks: number;
+  readonly invalidReceipts: number;
   readonly noIssue: number;
   readonly candidates: number;
   readonly acceptedFindings: number;

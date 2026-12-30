@@ -1805,8 +1805,8 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
     const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
     expect(config.limits.coverage.repair).toEqual({
       enabled: true,
-      maxRequests: 8,
-      maxChars: 24_000,
+      maxRequests: 12,
+      maxChars: 36_000,
       maxHunksPerRequest: 12,
     });
     expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(true);
