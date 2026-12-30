@@ -414,7 +414,7 @@ function applyScanPriority(
  */
 export function buildTestFilePhaseNote(skipTestFiles: boolean): string {
   return skipTestFiles
-    ? "注意：测试文件已按配置从本 diff 中剔除（limits.testFiles.skip = true），但仅限代码自动识别的测试文件。文件清单中仍出现的文件（包括 testdata/测试基线等未被自动剔除的路径）属于本遍检视范围，不要仅因路径看起来像测试文件或测试基线就 skipped；确需 skipped 时 reason 必须说明具体不可检视原因。"
+    ? "注意：测试文件已按配置从本 diff 中剔除（limits.testFiles.skip = true），包括 test/tests/spec 等测试目录、testdata 目录及测试文件命名约定。文件清单中仍出现的文件属于本遍检视范围，不要仅因路径看起来像测试文件或测试基线就 skipped；确需 skipped 时 reason 必须说明具体不可检视原因。"
     : "注意：测试文件已按配置包含在本 diff 中（limits.testFiles.skip = false）。当变更影响行为时，请按生产代码同等标准检视测试文件。";
 }
 

@@ -3,7 +3,7 @@
  *
  * 纪律：
  * - 只认**目录段 + 文件名**两类约定，不做内容嗅探；
- * - 目录段必须整段命中（`testdata` / `test-fixtures` 不算测试目录）；
+ * - 目录段必须整段命中（`testdata` 算测试目录；`test-fixtures` 不算测试目录）；
  * - 大小写不敏感（Java / C# 的 `*Tests.java` 与 TS 的 `*.test.ts` 同口径）；
  * - 跳过检视时按文件块整块剔除（`run/mr-input.ts`），本模块只回答「是不是测试文件」。
  */
@@ -15,6 +15,7 @@ const TEST_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   "__tests__",
   "spec",
   "specs",
+  "testdata",
 ]);
 
 /** 文件名约定（只看 basename） */

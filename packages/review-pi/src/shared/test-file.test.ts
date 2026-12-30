@@ -8,6 +8,8 @@ describe("isTestFilePath：确定性测试文件识别", () => {
     "tests/integration/flow.py",
     "web/__tests__/button.tsx",
     "spec/models/user_spec.rb",
+    "src/testdata/sample.json",
+    "testdata/baselines/reference/importTag3.types",
     "src/main/java/com/example/FooTest.java",
     "src/main/java/com/example/FooTests.java",
     "src/main/kotlin/com/example/FooTest.kt",
@@ -25,8 +27,8 @@ describe("isTestFilePath：确定性测试文件识别", () => {
   test.each([
     "src/main/java/com/example/Foo.java",
     "src/main/java/com/example/Contest.java",
-    "src/testdata/sample.json",
     "src/test-fixtures/helper.ts",
+    "src/mytestdata/sample.json",
     "src/latest/notes.md",
     "scripts/attest.py",
     "web/src/button.ts",

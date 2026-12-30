@@ -101,8 +101,8 @@ test("测试文件提示只挂在 Phase 5，其余阶段逐字节等于原指令
     const included = buildPhaseInstruction(index, false);
     if (index === CANDIDATES_PHASE_INDEX) {
       expect(skipped).toContain("测试文件已按配置从本 diff 中剔除");
-      expect(skipped).toContain("仅限代码自动识别的测试文件");
-      expect(skipped).toContain("testdata/测试基线");
+      expect(skipped).toContain("testdata 目录");
+      expect(skipped).not.toContain("testdata/测试基线");
       expect(included).toContain("测试文件已按配置包含在本 diff 中");
       expect(skipped.startsWith(instruction)).toBe(true);
       expect(included.startsWith(instruction)).toBe(true);

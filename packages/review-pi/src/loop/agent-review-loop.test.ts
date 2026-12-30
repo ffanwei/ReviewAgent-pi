@@ -1801,7 +1801,7 @@ test("逐文件覆盖契约：Phase 5 注入文件清单，缺 fileCoverage 时�
   expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("本遍文件清单");
   expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("Foo.java — 1 hunk(s)");
   expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("otherFilesSummary");
-  expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("testdata/测试基线");
+  expect(JSON.stringify(outcome.audit.requests[4]?.messages)).toContain("不要仅因路径像测试文件或测试基线就跳过");
   expect(JSON.stringify(outcome.audit.requests[5]?.messages)).toContain("缺少以下文件的 fileCoverage");
   expect(outcome.findings).toHaveLength(1);
   expect(outcome.audit.phaseLog).toHaveLength(6);

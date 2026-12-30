@@ -3160,7 +3160,7 @@ function formatFileCoverageBrief(checklist: readonly FileCoverageChecklistItem[]
     'Phase 5 回复必须同时包含 fileCoverage：本遍每个文件恰好一条 {"file":"<文件>","status":"reviewed" | "skipped","reason":"<中文原因，skipped 必填>"}。',
     "只为本清单中的本片文件输出 fileCoverage；otherFilesSummary 或其他分片摘要中的文件由对应分片负责，不要写入 fileCoverage。",
     "reviewed 只表示该文件已检视，不改变 hunk 覆盖账本；没有意见的文件也必须列出。",
-    "skipped 只用于确实不属于本遍检视范围或无法检视的文件，不要仅因路径像测试文件或测试基线就跳过（清单中的 testdata/测试基线文件仍属本遍范围）。",
+    "skipped 只用于确实不属于本遍检视范围或无法检视的文件，不要仅因路径像测试文件或测试基线就跳过。",
     "不要求按固定顺序调用工具，但每个文件都必须有结论。",
   ].join("\n");
 }

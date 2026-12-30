@@ -236,12 +236,14 @@ describe("测试文件跳过（limits.testFiles.skip）", () => {
     expect(result.droppedChars).toBe(0);
   });
 
-  test("非测试目录（testdata / test-fixtures）不被误剔除", () => {
-    const fixture = block("src/testdata/sample.json");
+  test("testdata 目录按测试文件剔除，test-fixtures 仍不被误剔除", () => {
+    const fixture = block("testdata/baselines/reference/importTag3.types");
     const helpers = block("src/test-fixtures/helper.ts");
     const result = filterDiffForReview([fixture, helpers].join("\n"));
-    expect(result.dropped).toEqual([]);
-    expect(result.diff).toBe([fixture, helpers].join("\n"));
+    expect(result.dropped).toEqual([
+      { path: "testdata/baselines/reference/importTag3.types", reason: "test" },
+    ]);
+    expect(result.diff).toBe(helpers);
   });
 
   test("审计 reasons 固定含 test 键", () => {

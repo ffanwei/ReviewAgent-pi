@@ -19,3 +19,9 @@ ADR-0092 将 `limits.testFiles.skip` 缺省从 `true` 改为 `false`，让测试
 - **好**：减少测试文件噪声与无效 token/tool 消耗，提升默认检视意见的 Precision 与成本效率；与测试文件跳过的一贯默认一致。
 - **代价**：仅改测试文件的 MR 在缺省配置下会走「无可检视文件」跳过路径（按 ADR-0078 仍上报空意见）；需要检视测试文件时显式设 `testFiles.skip: false` 或用 `--include` 白名单。
 - **兼容性**：配置键不变，只改缺省；显式配置旧值的行为不变。
+
+## 2026-12-30 修订：`testdata` 目录纳入测试文件识别
+
+- **背景**：AACR target12 的 typescript-go 任务中，`testdata/baselines/...` 未被跳过，仍进入检视并产出 findings、消耗工具与上下文。
+- **决策**：`shared/test-file.ts` 的测试目录段新增 `testdata`（整段匹配、大小写不敏感，`mytestdata` 等不命中）；Phase 5 测试文件提示与 fileCoverage 提示同步删除“`testdata` 仍属本遍范围”的旧说明；`test-fixtures` 仍不纳入测试目录。
+- **影响**：仅 `limits.testFiles.skip=true` 时生效；`skip=false` 与 `--include` 白名单行为不变。
