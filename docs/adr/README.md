@@ -129,7 +129,7 @@
 | [ADR-0115](0115-oneshot-empty-reply-retry.md) | 一次性调用空 content / `finish_reason=length` 翻倍预算重试一次，`retryOnTruncation` 可关 |
 | [ADR-0113](0113-stage-compression.md) | 阶段压缩默认 `compact`：合并 Phase 1+2、Phase 1 禁工具、`neededContext` 为空时跳过 Phase 4；`off` 可回滚 |
 | [ADR-0117](0117-full-repo-mcp-reporting.md) | 全仓检视 MCP 上报用独立四工具（start / report / currentTips / end），复用同一 server 与 `mcp.report.task` 开关；无总结、currentTips v1 恒空 |
-| [ADR-0118](0118-language-defect-checklists.md) | Phase 5 按文件语言注入中文缺陷清单（5 种 AST 语言）；MR / 全仓独立开关，缺省全关；`<rules for>` 分块 |
+| [ADR-0118](0118-language-defect-checklists.md) | Phase 5 按文件语言/路径注入中文缺陷清单（初版 5 种 AST 语言，修订 2026-12-28 同步 OCR 清单并扩展 Rust，2026-12-30 补齐 C#/PHP、常见配置文件与 default 兜底，共 8 种语言 + 14 类配置）；MR / 全仓独立开关，缺省开启；`<rules for>` 分块 |
 | [ADR-0119](0119-report-every-file-when-skipped.md) | 跳过检视也按变更文件逐个上报空 tips（取代 ADR-0075 的「只报首个文件」口径）；全仓零意见组同口径 |
 | [ADR-0120](0120-finding-path-repair.md) | Finding 路径修复：按已知文件全集修正少量字符错误（宽松匹配 + 有界编辑距离，唯一最佳才修） |
 | [ADR-0121](0121-repo-review-large-file-solo-and-80k-120k.md) | 全仓上限改为 5 文件 / 80k 组 / 120k 文件；超过组上限的单文件单独成组（soloLarge），不再整文件跳过 |

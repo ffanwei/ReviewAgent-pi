@@ -63,3 +63,17 @@ open-code-review 维护了一套按语言/文件类型的短规则文档（64 �
 - **验证**：在 neutral 配置（`priorityExperiment=precision-neutral-scope`、repair 开启、judge `deepseek-v4-pro` 单轮）下，AACR v2.1 可运行子集 139 PR / 805 GT 的 10 语言子集拼接为 32.6/39.6/35.8（B 35.8）；完整单轮两次为 31.7/38.8/34.9 与 32.2/38.6/35.1，聚合稳定，较同集合 OCR 33.0 高 1.9–2.8。逐语言看同步后 C++/TS/Rust/C/Java/JavaScript/PHP/C# 较 12-28 补漏轮提升或持平，Go 略回落（-2.7 B，对 OCR 基本持平），Python 持平（对 OCR 仍差 3.7）；各语言细节见归档报告。
 - **CRB**：同步清单 + neutral 配置在 CRB 50 PR 上 strict/core F2 低于 12-19 precision 基线、all 持平，召回上升/精确率下降；语言清单不是唯一变量，不能据此单独归因。
 - **边界**：PHP / C# 暂无对应语言规则（仅使用 neutral P 档范围句）；Rust 仍为 prompt-only（codeintel AST 未支持 `.rs`）。
+
+## 修订（2026-12-30，补齐 C# 与 PHP 中文规则清单）
+
+- **新增 C# / PHP**：新增 `csharp`（同步 open-code-review `csharp.md`）与 `php`（同步 `php.md`）中文规则清单；扩展名映射新增 `.cs` → `csharp`、`.php` / `.phtml` → `php`。两份清单与既有语言一致，只作为 Phase 5 的附加规则块，不进入 system prompt；规则块顺序追加在已有 6 种语言之后，既有语言组合的提示词字节保持不变。
+- **覆盖范围**：C# 覆盖可空性与引用类型、资源生命周期与释放、异步/Task/取消、LINQ/集合与枚举、相等性/结构体/值语义、互操作/序列化/信任边界；PHP 覆盖类型转换/比较/空值、数组/遍历/值语义、错误与异常契约、资源/事务/请求生命周期、数据库与 ORM、Web 与模板安全、动态执行/反序列化/外发请求、性能与检视范围。
+- **能力边界**：`rust` / `csharp` / `php` 均为 prompt-only 规则注入，codeintel 的 AST 解析器支持列表不变（仍为 java/typescript/python/go/cpp）；其余 OCR 规则文档（配置/模板/其它语言）尚未迁移。
+
+## 修订（2026-12-30，配置文件清单与 default 兜底）
+
+- **新增配置文件/路径规则**：同步 open-code-review 的配置规则并改写为中文缺陷导向清单：`package_json`、`composer_json`、`github_workflows`、`github_config`、`pom_xml`、`build_gradle`、`cargo_toml`、`mapper_dao_xml`、`json`、`yaml`、`properties`、`terraform`、`sql`、`protobuf`。
+- **路径优先级**：路径/专用文件名规则优先于扩展名（例如 `package.json` > `json`，`.github/workflows/*.yml` > `.github/*.yml` > `yaml`，`pom.xml`/`mapper*.xml` > 通用 XML，无则走 default）；规则解析集中在 `language-rules.ts` 的 `fileRuleOf`。
+- **default 兜底**：未命中专用规则且非文档类文件（排除 `.md`/`.markdown`/`.mdx`/`.txt`/`.rst`/`.adoc`）注入 `DEFAULT_RULE_TEXT`（`config-rule-texts.ts`），从 OCR `default.md` 收敛为正确性/并发/资源/安全/性能，删去可维护性、命名风格与测试覆盖建议。
+- **未纳入**：HTML/CSS 无独立 OCR 文档（暂走 default 或模板专项）、Dockerfile/Makefile/通用 TOML/INI/XML 无 OCR 文档、模板类规则与其余语言规则暂不迁移。
+- **稳定性**：新规则块固定在已有 8 种语言块之后追加；原有语言组合提示词字节保持不变。

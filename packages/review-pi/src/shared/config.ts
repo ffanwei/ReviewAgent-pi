@@ -1142,8 +1142,11 @@ ${excludeGlobLines}
       "toolBudgetMaxPerPr": 30,
       "shareLookupsAcrossCandidates": true
     },
-    // 语言缺陷清单（ADR-0118）：Phase 5 按文件语言追加中文规则块。
-    // 支持 java / typescript / python / go / cpp；MR 与全仓扫描独立开关。
+    // 语言/配置文件缺陷清单（ADR-0118）：Phase 5 按文件语言或路径追加中文规则块。
+    // 支持 java / typescript / python / go / cpp / rust / csharp / php，以及常见配置
+    // （package.json / composer.json / GitHub workflows / pom.xml / build.gradle /
+    // Cargo.toml / mapper XML / JSON / YAML / properties / Terraform / SQL / Protobuf）
+    // 与未命中规则的非文档文件 default 兜底；MR 与全仓扫描独立开关。
     // 缺省开启；开启后 MR 的 Phase 5 请求字节会变化，回放 trace 需按需钉住旧值。
     "languageRules": { "mr": true, "repo": true },
     // 会话亲和（ST-01）：开启后每个检视单元的全部模型请求带同一个
