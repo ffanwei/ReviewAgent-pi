@@ -39,3 +39,11 @@
 - AACR P 两轮独立生成上，confidence 预测 judge 命中的 AUC 为 0.563 / 0.579；`confidence<0.5` 的命中率 33.9%，与保留下来的 0.5–0.6 档（33.2%）相同；阈值提到 0.6 时召回降到 21–22。
 - 结论与 2026-12-22 一致：confidence 不适合做独立硬门控。据此 `limits.confidence.min` 缺省由 0.5 改为 0，并在 `findingSelection` 生效的 MR 主路径由选择层执行（详见 RQ-01 2026-12-26 讨论）。
 - 「阶段六通过后更新 confidence」不采纳：核验深度、counterEvidence、reasonCode、salience 对命中都缺乏区分度。
+
+## 2026-12-30 · 置信度阈值扫描与默认值 0.55→0.5（官方 flash 全量三轮）
+
+- 归档：`bench/reviewAgent-bench/results/2026-12-30-aacr-v21-official-flash-3rounds/`（report、summary、过滤后/不过滤 metrics）。
+- 口径：官方 DeepSeek 接口 `deepseek-flash` 生成 + `deepseek-v4-pro` 单轮 judge，全量 139 三轮；原运行 `confidence.min=0.55`。从审计 `findingSelection.droppedItems` 恢复全部 607 条 `min_confidence` 丢弃候选（session 日志），仅对这些条目增量补判 418 条（189 条所在文件无参考评论、不调用 judge），已选条目完整复用原 judge 结果；未重新生成/重判已选条目。
+- 效果：过滤后三轮 P/R/B = 31.1/29.7/30.4、34.3/31.6/32.9、34.1/30.1/32.0（平均 P 33.1 / R 30.4 / B 31.7）；不过滤 B 33.0/34.1/34.9（平均 P 31.3 / R 37.1 / B 34.0，+2.3pp，Recall +6.7pp、Precision −1.8pp）。
+- 阈值扫描（基于三轮不过滤 judge 标注离线重算）：不过滤/0.40 约 B 34.0、0.45 33.5、0.50 33.4、0.55 31.7、0.60 30.2、0.70 24.2、0.80 15.7；没有优于不过滤的阈值，0.55 恰好切掉大量 `confidence=0.50` 有效意见。
+- 决策：用户决定产品默认 `limits.confidence.min` 由 0.55 调整为 **0.5**（控制约 8.5% 意见量并保留大部分召回）；`config init` 模板、`PiAgent.example.jsonc`、`CONTEXT.md`、ADR-0157 修订（2026-12-30）与测试同步（提交 `57223c8`）。评测追求完全 unfiltered 时仍显式设 `confidence.min=0`。

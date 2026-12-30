@@ -8,3 +8,11 @@
 - 验收：评测约定写入 bench README，之后的对照报告按新约定执行。
 
 - 待办：见 ticket.md。
+
+## 2026-12-30 · 官方 DeepSeek flash 全量 139 三轮复测与分语言稳定性
+
+- 归档：`bench/reviewAgent-bench/results/2026-12-30-aacr-v21-official-flash-3rounds/`（report、summary、过滤后/不过滤 metrics、配置模板 `configs/aacr-v21-official-flash-skiptest.jsonc`）。
+- 三轮连续“生成→判官”（不区分语言、并发 5，官方 `deepseek-flash` + `deepseek-v4-pro` 单轮）：不过滤 B 33.0/34.1/34.9（均值 34.0，极差 1.9pp），Precision 30.3/31.6/32.1、Recall 36.1/37.0/38.3，findings 874/874/873；过滤后 B 30.4/32.9/32.0（均值 31.7，极差 2.5pp）。
+- 分语言三轮 B 极差 / 标准差：typescript 1.2 / 0.54（19 PR）、php 2.1 / 0.95（5 PR）、java 2.6 / 1.23（20 PR）、cpp 3.9 / 1.64（24 PR）、c 4.7 / 1.94（16 PR）、python 5.8 / 2.53（18 PR）、javascript 6.8 / 2.79（8 PR，B 单调下降 40.7→37.5→33.9）、go 10.2 / 4.17（16 PR）、rust 11.7 / 4.82（5 PR）、csharp 16.1 / 7.28（8 PR）。
+- 结论：全量聚合三轮极差 1.9pp 在可接受范围，但分语言小样本（5–8 PR）波动显著放大；分语言结论必须同时报告 PR 数、三轮均值和极差，不应拿单轮/单语言差值下结论。
+- 验收：bench README「新增实验约定」已写入“每配置至少连续 3 轮，报告均值与极差（或标准差），单轮只作方向性参考，分语言标注样本数与波动”；本归档按此执行。任务完成（DONE）。
