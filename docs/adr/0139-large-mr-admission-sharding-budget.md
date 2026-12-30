@@ -3,6 +3,8 @@
 **后续修订**（[ADR-0141](0141-accuracy-first-defaults.md)，2026-12-08）：
 `limits.split.maxShards` 缺省由 30 改为 15（`maxShardsWarn` 仍为 12）。
 
+**后续修订**（2026-12-30）：大 MR 跳过门 `limits.mrSkip.maxFiles` 缺省 50 → **200**、`maxChangedLines` 缺省 6000 → **60000**。依据：AACR 中 53 个过滤后文件的 `microsoft__typescript-go@b970689` 被 50 文件门整单跳过；200/60000 配置已通过 AACR v2.1 全量 139 与官方 DeepSeek flash 三轮验证。其余准入/分片/预算语义不变；正文缺省值保留当时记录。
+
 **后续修订**（[ADR-0146](0146-lite-shard-files-and-tool-budget.md)，2026-12-08）：
 lite 档新增 `limits.split.maxFilesPerShardLite`，缺省 10；`toolBudget.lite.maxCalls`
 缺省 48 → 80，使 10 文件 lite 片保持 floor 2 / per-file cap 6。非 lite 仍 5 文件/片。

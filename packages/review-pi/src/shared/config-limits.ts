@@ -801,7 +801,9 @@ export const DEFAULT_LIMITS: Limits = {
   },
   evidence: { mode: "warn", minMatchChars: 30 },
   boundary: { maxFiles: 10, maxDiffLines: 2_000, maxDiffChars: 1_000_000 },
-  mrSkip: { maxFiles: 50, maxChangedLines: 6_000 },
+  // 2026-12-30：大 MR 跳过门放宽 50/6000 → 200/60000，避免 53 文件类 PR 被整单跳过；
+  // 200/60000 已在 AACR 全量 139 与官方 flash 三轮验证。
+  mrSkip: { maxFiles: 200, maxChangedLines: 60_000 },
   split: {
     enabled: true,
     maxShardChars: 120_000,

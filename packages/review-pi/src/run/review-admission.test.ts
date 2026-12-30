@@ -244,29 +244,29 @@ function deletedFilesDiff(fileCount: number): string {
   return blocks.join("\n");
 }
 
-test("大 diff 跳过门：51 文件 → too-many-files，不调模型", async () => {
-  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(51) }));
+test("大 diff 跳过门：201 文件 → too-many-files，不调模型", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(201) }));
   expect(outcome.kind).toBe("skipped");
   if (outcome.kind !== "skipped") {
     throw new Error("expected skipped");
   }
   expect(outcome.skip.reason).toBe("too-many-files");
   if (outcome.skip.reason === "too-many-files") {
-    expect(outcome.skip.maxFiles).toBe(50);
-    expect(outcome.skip.metrics?.files).toBe(51);
+    expect(outcome.skip.maxFiles).toBe(200);
+    expect(outcome.skip.metrics?.files).toBe(201);
   }
 });
 
-test("大 diff 跳过门：6500 变更行 → too-many-changed-lines，不调模型", async () => {
-  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(10, 650) }));
+test("大 diff 跳过门：60010 变更行 → too-many-changed-lines，不调模型", async () => {
+  const outcome = await runReviewOutcome(baseInput({ diff: filesDiff(10, 6001) }));
   expect(outcome.kind).toBe("skipped");
   if (outcome.kind !== "skipped") {
     throw new Error("expected skipped");
   }
   expect(outcome.skip.reason).toBe("too-many-changed-lines");
   if (outcome.skip.reason === "too-many-changed-lines") {
-    expect(outcome.skip.maxChangedLines).toBe(6_000);
-    expect(outcome.skip.metrics?.changedLines).toBe(6_500);
+    expect(outcome.skip.maxChangedLines).toBe(60_000);
+    expect(outcome.skip.metrics?.changedLines).toBe(60_010);
   }
 });
 

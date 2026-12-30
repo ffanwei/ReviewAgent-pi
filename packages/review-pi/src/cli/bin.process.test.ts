@@ -4582,14 +4582,14 @@ test(
 );
 
 test(
-  "大 diff 跳过门：51 文件 → 逐文件空 tips + 固定总结 + mrReviewSkip，exit 0",
+  "大 diff 跳过门：201 文件 → 逐文件空 tips + 固定总结 + mrReviewSkip，exit 0",
   async () => {
     const stub = await startLoopbackStub(noFindingCorpus());
     const mcp = await startMcpStub();
     try {
       const outDir = makeTempDir("review-pi-cli-out-");
-      const blocks = Array.from({ length: 51 }, (_, index) => {
-        const path = `src/F${String(index).padStart(2, "0")}.java`;
+      const blocks = Array.from({ length: 201 }, (_, index) => {
+        const path = `src/F${String(index).padStart(3, "0")}.java`;
         return [
           `diff --git a/${path} b/${path}`,
           `--- a/${path}`,
@@ -4612,13 +4612,13 @@ test(
       expect(names[0]).toBe("startTask");
       expect(names.at(-2)).toBe("saveReviewSummary");
       expect(names.at(-1)).toBe("mrReviewSkip");
-      expect(names.filter((name) => name === "mrReviewResult")).toHaveLength(51);
+      expect(names.filter((name) => name === "mrReviewResult")).toHaveLength(201);
       expect(business[1]?.args).toEqual({
         taskId: CLI_TASK_ID,
-        filePath: "src/F00.java",
+        filePath: "src/F000.java",
         reviewTips: [],
       });
-      expect(business.at(-2)?.args.markdownContent).toContain("超过上限 50");
+      expect(business.at(-2)?.args.markdownContent).toContain("超过上限 200");
       expect(business.at(-2)?.args.markdownContent).toContain("未检视任何文件");
       expect(business.some((call) => call.name === "endTask")).toBe(false);
       expect(stub.requests()).toHaveLength(0);

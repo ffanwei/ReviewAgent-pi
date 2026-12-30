@@ -1073,7 +1073,7 @@ describe("loadConfig：limits.split（大 MR 分片，ADR-0039）", () => {
 describe("loadConfig：大 diff / lite / 工具预算配置面", () => {
   test("缺省值：mrSkip / lite / exploration / toolBudget 与方案一致", () => {
     const { config } = loadConfig({ configPath: writeConfig(minimalConfig("")) });
-    expect(config.limits.mrSkip).toEqual({ maxFiles: 50, maxChangedLines: 6_000 });
+    expect(config.limits.mrSkip).toEqual({ maxFiles: 200, maxChangedLines: 60_000 });
     expect(config.limits.lite).toEqual({
       mode: "auto",
       minFiles: 20,
