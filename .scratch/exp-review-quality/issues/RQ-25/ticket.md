@@ -20,14 +20,25 @@
 
 结论：现有 salience/reasonCode 有增益，但仍不足以让 `conf>=0.6` 达到高可信（AACR 最优约 43–45%，仍有一半以上 judge 未命中）；不能只靠继续抬阈值或现有 verifier 字段，需补生产误报归因与更强校准/证据门。
 
+## 高可信规则 v1（离线验证完成，2026-12-31）
+
+- **H-Strict**：`confidence>=0.6` 且 `has_verdict & pass=true` 且 `reasonCode=none` 且类别不在 {可读性, 可维护, 可维护性} 且 severity ∈ {P0,P1}
+- **H-Standard**：同上，severity ∈ {P0,P1,P2}
+- 依据：`pass` 在最终 findings 中恒为 true（Phase 6 已前置硬丢 fail），`verified` 仅排除约 5% 补漏 `unverifiedItems`；`salience>=0.4` 在 `reasonCode=none` 下无额外筛选，故 v1 不设 salience 阈值。
+- 离线验证（AACR full139 三轮 + CRB noskip 三轮，不重跑模型/judge，按 PR bootstrap 1500 次 + 5 折分组 + 分语言）：详见 `research/20261231-high-trust-rule-v1-validation.{md,json,py}`。
+  - H-Strict：AACR P45.7/R7.3/B12.6（116.7 条/轮，P 95%CI [37.6,54.1]；5折 27.9–65.2）；CRB core P59.1/R18.6/F1 28.3/F2 21.5（55.7 条/轮，P CI [45.9,71.0]）。分语言 AACR 波动大（Rust 14.3%、C++ 37.5%、Python 60.9%）。
+  - H-Standard：AACR P42.9/R15.5/B22.8（263.3 条/轮，P CI [37.8,48.4]；5折 31.1–56.8）；CRB core P40.0/R43.7/F1 41.7/F2 42.9（185.0 条/轮）。
+  - 对照 raw `conf>=0.6`：AACR P34.9（540.7 条/轮）、CRB P28.5/F2 50.1（379 条/轮）：H-Standard 提升 AACR 精度约 +8pp，但 CRB F2 放大代价明显；H-Strict 精度更高但量少/召回低。
+  - 结论：规则三轮逐轮方向一致，但 PR/语言/折波动大、AACR 高可信精度仍仅约 43–46%；只能作为候选规则，不能宣称已可靠，必须等生产样本/人工标注验证后再定默认，不要直接替代全部输出。
+
 ## 待办（TODO）
 
-- [ ] **TODO-1 生产误报样本归因**：抽取当前生产 `confidence.min=0.5` 输出 100–200 条（覆盖各语言/仓库），标注用户认为的误报；按 confidence/severity/category/readMaint/Phase 6 salience+reasonCode/evidence/language 拆因，统计每类误报占比与真实采纳率。产出：归因表 + 主要误报模式清单。
-- [ ] **TODO-2 高可信规则 v1 与离线验证**：结合 TODO-1 与 AACR/CRB 三轮，定义 `trust tier`（至少排除 P3 可读/可维护；P0/P1 非可读维护优先；加入 salience/reasonCode/证据匹配；评估 per-category/per-language 校准）；明确判断标准（例如高可信子集精确率、输出量、B/F2 损失），并做留出集/多轮验证，避免规则过拟合。
+- [ ] **TODO-1 生产误报样本归因（BLOCKED / 暂缓，2026-12-31：用户说明生产误报样本无法在这里提供）**：抽取当前生产 `confidence.min=0.5` 输出 100–200 条（覆盖各语言/仓库），标注用户认为的误报；按 confidence/severity/category/readMaint/Phase 6 salience+reasonCode/evidence/language 拆因，统计每类误报占比与真实采纳率。产出：归因表 + 主要误报模式清单。
+- [x] **TODO-2 高可信规则 v1 与离线验证（离线部分 2026-12-31 完成；线上验收仍需生产样本）**：结合 TODO-1 与 AACR/CRB 三轮，定义 `trust tier`（至少排除 P3 可读/可维护；P0/P1 非可读维护优先；加入 salience/reasonCode/证据匹配；评估 per-category/per-language 校准）；明确判断标准（例如高可信子集精确率、输出量、B/F2 损失），并做留出集/多轮验证，避免规则过拟合。
 - [ ] **TODO-3 产品实现实验开关**：在 `findingSelection`/输出层增加 trust tier/过滤开关与审计字段（记录 tier、原因、salience、证据门结果）；**不直接改全局默认**；benchmark 配置保持 `confidence.min=0`。需补单测/typecheck/replay。
 - [ ] **TODO-4 生产小流量灰度**：灰度 `confidence.min=0.6` + 高可信 gate（对照当前默认 0.5），观察用户反馈/误报投诉/采纳率/输出量/延迟；定义成功与回滚条件，按语言/category 监控。
 - [ ] **TODO-5 默认收敛与文档**：灰度有效后更新默认配置、`config init` 模板、`PiAgent.example.jsonc`、ADR-0157 修订与测试；无效则进入 TODO-6。
-- [ ] **TODO-6 提示词/验证器校准备选**：若现有信号不足，改进 confidence 刻度提示词或 Phase 6 salience/证据判定（含 `evidence.mode` 从 warn 到 enforce 的实验验证），做离线+灰度对照；不要盲目把阈值升到 0.65+。
+- [ ] **TODO-6 提示词/验证器校准备选（可先做离线部分，不依赖生产样本）**：若现有信号不足，改进 confidence 刻度提示词或 Phase 6 salience/证据判定（含 `evidence.mode` 从 warn 到 enforce 的实验验证），做离线+灰度对照；不要盲目把阈值升到 0.65+。
 
 ## 验收
 
