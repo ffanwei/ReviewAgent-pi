@@ -200,3 +200,18 @@
 - GT 上限：三轮 GT 2412 条，在 not-reached hunk 的 255 条（86/85/84；no-signal 206、budget 26、repair-cap 23）；其中 19 条已由其他位置 judge 命中，**236 条未被覆盖**（平均 78.7/轮，对 805 GT 召回理论上限约 +9.8pp；需 Sweep 全找出且不增 FP，不是期望收益）。高潜任务：timescaledb@f84194c 17、ClickHouse@40a4654 11、typescript-go@b970689 11、FreeCAD@eb761fd 10、ollama@2ed14f2 10、ollama@b6002f6 10、FreeCAD@a050e42 9、keycloak@04ad5d5 9、FreeCAD@699b45c 8、lvgl@e526b2a 8 等。
 - 批量 Sweep 仿真：按当前逐文件 `planCoverageRepairUnits` 复现旧配置（12 hunks / 24k / 每 shard cap8）初始请求 1816、发送 hunk 4304、跳过 198，与历史完全对齐；历史额外 128 次请求为 follow-up/重试（7.0%，反推 p≈3.15%）。12/24k 或 12/36k 无 cap：初始 1867（发送 4502 hunk）、估算总请求 2001、token 4.72M（+3.7%）；24/48k：1959 请求、4.67M；12/36k 跨文件装箱：初始 587、估算总请求 710、token 3.20M（−29.6%）。字符上限不是瓶颈（12/24 与 12/36 几乎一致），按文件拆单元的请求数才是；跨文件装箱是最大降本杠杆但需改 parser/单元模型支持跨文件 hunk 与路径校验。拟合 OLS R²：input 0.773 / output 0.795 / cacheRead 0.929；baseline 行是回代校准，token 为近似估算。
 - 结论/设计含义：现有 coverageRepair 实际已处理几乎所有非 main candidate hunk，新机制应**原地升级**而非另起全量 Sweep；增量主要是补齐 repair-cap 198 hunk、给 980 个已发送无有效回执 hunk 建严格回执/重试/升级链路、把 566 个候选被拒从 not-reached 改记 `candidate-rejected`；建议 Sweep 先取 12/36k 无 cap 或 per-run 预算，跨文件装箱放第二阶段；`needs-context` 升级成本、验证器翻转和真实新增 GT 仍需 target12 多轮实测（限定高 GT 任务选例）。
+
+## 2026-12-31 · 覆盖保障新方案定稿（基于 coverageRepair 扩展）
+
+- 用户质疑：当前默认机制存在严重问题，之前方案不完善；补漏不能探索上下文，高质量分析有问题；成本是否可控；简单/复杂怎么判断，工具与预算如何给；AST 语言覆盖问题；升级是独立还是复用上下文；预算不够如何收口。
+- 讨论修正：
+  1. 当前默认 `coverage.repair.enabled=false`，生产没有覆盖保障；`fileCoverage` 自报不产生 hunk 证据。
+  2. 离线分析证实现有 repair 已发送 95.6% 未覆盖 hunk，问题集中在 repair-cap 198、无有效回执 980、候选被拒 566 仍标 not-reached。新方案应**原地扩展 coverageRepair**，而非另起全量 Sweep。
+  3. no-issue 门槛提高：只有 hunk 正文足够判断安全才允许，否则必须 needs-context；增加 needs-context 回执类型。
+  4. needs-context 升级走**独立上下文会话**（主检视上下文可能 50k–240k，复用成本爆炸），带 hunk 正文 + candidate 列表 + 工具，预算最多 3 次调用/每次 ≤2000 字符/最多 2 个外部文件。
+  5. 不用 AST（符号工具语言覆盖有限），只用纯文本规则筛纯空白/纯注释，其余由模型判断。
+  6. 预算收口：3 次工具后仍不能判断标 unresolved，不勉强给 no-issue/candidate。
+  7. candidate-rejected 不计入 not-reached，纯口径修正。
+- 方案定稿：`research/20261231-rq10-coverage-guarantee-plan.md`；成本估算 +7–9% run token（相对默认 repair 关闭），needs-context 升级约 +1.5–2%。
+- 旧方案处理：fileCoverage 自报契约废弃（可保留兼容但不参与覆盖统计）；检查点/预算重构不采用。
+- 下一步：实施默认开启 + 口径修正 + 严格回执 + needs-context 升级，target12 多轮验证。
