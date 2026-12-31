@@ -47,6 +47,7 @@ import type { CoverageRepairLimits, ThinkingLimits } from "../shared/config-limi
 import { DEFAULT_LIMITS } from "../shared/config-limits.js";
 import { backfillCandidates, markCandidateRejected, markNoIssue, markNotReached, markUnresolved } from "./coverage-ledger.js";
 import { verifyRepairCandidates, type PendingRepairCandidate } from "./coverage-repair-verify.js";
+import type { ReviewToolkit } from "../tools/toolkit.js";
 
 /** 补漏调用所需的接入点（由 run 层从配置解析后传入） */
 export interface CoverageRepairLlm {
@@ -80,6 +81,10 @@ export interface CoverageRepairInput {
   readonly genericReview?: GenericReviewLimits;
   /** 逐文件覆盖契约缺失/skipped 的文件：补漏预算优先给这些文件 */
   readonly priorityFiles?: readonly string[];
+  /** 补漏验证器工具（可选；提供后验证器可调用工具查上下文） */
+  readonly toolkit?: ReviewToolkit;
+  /** 仓库根（补漏验证器工具需要） */
+  readonly repoPath?: string;
 }
 
 export interface CoverageRepairResult {
@@ -621,6 +626,8 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
           candidates: pending,
           llm,
           ...(input.llm.maxTokens !== undefined ? { maxTokens: input.llm.maxTokens } : {}),
+          ...(input.toolkit !== undefined ? { toolkit: input.toolkit } : {}),
+          ...(input.repoPath !== undefined ? { repoPath: input.repoPath } : {}),
         })
       : undefined;
   if (verification !== undefined) {

@@ -10,6 +10,8 @@
 //   避免验证器故障直接吞掉 recall；
 // - 回包可解析但某候选没有裁决时，按 reject 处理并留痕。
 
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import type { LlmUsage } from "../contracts/llm.js";
 import type { StructuredResponseFormat } from "../contracts/structured.js";
 import type { VerificationVerdict } from "../shared/parse.js";
@@ -17,6 +19,9 @@ import { countItemKeys } from "../shared/parse.js";
 import { extractJsonObject } from "../provider/one-shot-llm.js";
 import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
 import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import { assistantText, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
+import { buildAgentTools } from "../tools/tool-adapter.js";
+import type { ReviewToolkit } from "../tools/toolkit.js";
 import type { CoverageRepairLlm, CoverageRepairUnit } from "./coverage-repair.js";
 
 export interface PendingRepairCandidate {
@@ -38,17 +43,18 @@ const VERIFY_MAX_TOKENS = 4_096;
 
 const VERIFIER_SYSTEM_PROMPT = [
   "你是独立的代码检视证伪者。输入是补漏请求的 diff hunk 正文和若干候选意见。",
+  "你可以调用工具（get_file / search_code / get_symbol / find_references）查看相关文件、定义、调用方，以验证候选是否成立。",
   "你只判断候选是否被给出的 hunk 证据支持；不评价风格，不因为候选的 confidence / severity 高就接受。",
   "只有同时满足以下条件才 pass：",
   "1) candidate.file 与本次文件一致，candidate.line 落在给出的 hunk 新侧行区间；",
   "2) candidate.evidence 至少一条能在 hunk 原文中核对到；",
-  "3) 候选描述的缺陷与 hunk 代码一致，且不需要未给出的上下文就能成立。",
+  "3) 候选描述的缺陷与 hunk 代码一致，且能通过查上下文证实。",
   "以下情况一律 reject：",
   "- 证据与 hunk 不匹配、行号不在改动行、描述与代码矛盾；",
-  "- 依赖猜测、依赖仓库其他位置、或只是“可能”、“建议检查”；",
+  "- 依赖猜测、查上下文后仍无法证实、或只是“可能”、“建议检查”；",
   "- 候选把正常行为/风格偏好当成缺陷；",
-  "- 证据不足以证明缺陷成立。",
-  "不确定时 reject（本门优先保护 precision）。",
+  "- 查上下文后证据仍不足以证明缺陷成立。",
+  "不确定时先查上下文，查完仍不确定才 reject（本门优先保护 precision）。",
   "只输出一个 JSON 对象，不附带其他文本：",
   '{"verdicts":[{"id":"CR001","pass":true,"reason":"hunk 第 42 行新增分支未处理 null，证据成立"},{"id":"CR002","pass":false,"reason":"证据引用的行不在本 hunk"}]}',
   "每个候选必须且只能有一条 verdict；不要遗漏候选，不要编造 id。",
@@ -91,6 +97,10 @@ export async function verifyRepairCandidates(input: {
   readonly candidates: readonly PendingRepairCandidate[];
   readonly llm: CoverageRepairLlm;
   readonly maxTokens?: number;
+  /** 验证器工具（提供后可调用工具查上下文） */
+  readonly toolkit?: ReviewToolkit;
+  /** 仓库根（验证器工具需要） */
+  readonly repoPath?: string;
 }): Promise<RepairVerificationResult> {
   const groups = new Map<CoverageRepairUnit, PendingRepairCandidate[]>();
   for (const pending of input.candidates) {
@@ -108,42 +118,130 @@ export async function verifyRepairCandidates(input: {
   let usage: LlmUsage = ZERO_USAGE;
 
   for (const [unit, group] of groups) {
-    const outcome = await invokeStructured({
-      llm: input.llm,
-      purpose: "finding-verification",
-      system: VERIFIER_SYSTEM_PROMPT,
-      user: buildVerifierUserMessage(unit, group),
-      responseFormat: VERIFIER_RESPONSE_FORMAT,
-      maxTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,
-      // 截断不翻倍重发（同补漏）：验证回执短，4096 被截断说明回包本身异常；
-      // 重发只增加成本，失败按既有 fail-open / fail-closed 口径处理。
-      retryOnTruncation: false,
-      call: {
-        parse: parseVerifierStructured,
-        maxRepairAttempts: 1,
-      },
-    });
-    requests += outcome.attempts;
-    if (outcome.usage !== undefined) {
-      usage = addUsage(usage, outcome.usage);
-    }
-    if (!outcome.ok) {
-      failedRequests += 1;
-      if (outcome.failure.kind === "transport") {
-        // 请求失败仍 fail-open：验证器不可用不吞 recall，但显式计 unverified。
-        unverified += group.length;
-        markFailOpen(verdicts, group, "verifier request failed");
-      } else {
-        // 回包不可解析（重试后）fail-closed：验证门不能把坏 JSON 当成“通过”。
-        rejected += group.length;
-        markRejected(verdicts, group, "verifier reply unparseable");
+    if (input.toolkit === undefined) {
+      // 无工具：保持原 one-shot 路径（兼容旧行为）
+      const outcome = await invokeStructured({
+        llm: input.llm,
+        purpose: "finding-verification",
+        system: VERIFIER_SYSTEM_PROMPT,
+        user: buildVerifierUserMessage(unit, group),
+        responseFormat: VERIFIER_RESPONSE_FORMAT,
+        maxTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,
+        retryOnTruncation: false,
+        call: {
+          parse: parseVerifierStructured,
+          maxRepairAttempts: 1,
+        },
+      });
+      requests += outcome.attempts;
+      if (outcome.usage !== undefined) {
+        usage = addUsage(usage, outcome.usage);
+      }
+      if (!outcome.ok) {
+        failedRequests += 1;
+        if (outcome.failure.kind === "transport") {
+          unverified += group.length;
+          markFailOpen(verdicts, group, "verifier request failed");
+        } else {
+          rejected += group.length;
+          markRejected(verdicts, group, "verifier reply unparseable");
+        }
+        continue;
+      }
+      const parsed = outcome.value;
+      for (const pending of group) {
+        const id = readId(pending.candidate);
+        const verdict = id === undefined ? undefined : parsed.get(id.toLowerCase());
+        if (verdict === undefined) {
+          rejected += 1;
+          if (id !== undefined) {
+            verdicts.set(id, { pass: false, reason: "验证器未给出该候选的裁决" });
+          }
+          continue;
+        }
+        if (verdict.pass) {
+          accepted += 1;
+        } else {
+          rejected += 1;
+        }
+        if (id !== undefined) {
+          verdicts.set(id, verdict);
+        }
       }
       continue;
     }
-    const parsed = outcome.value;
+
+    // 有工具：使用 Agent 调用，验证器可调用工具查上下文
+    // 工具预算：每个补漏单元最多 6 次工具调用，耗尽后提示收口
+    let toolCallsUsed = 0;
+    const maxToolCalls = 6;
+    const verifierTools = buildAgentTools(input.toolkit, {
+      beforeExecute: () => {
+        toolCallsUsed += 1;
+        if (toolCallsUsed > maxToolCalls) {
+          return {
+            kind: "skip" as const,
+            text: `Tool call budget exhausted (${maxToolCalls} calls). Stop exploring and output verdicts based on current evidence. If evidence is insufficient, mark the candidate as rejected with reason "tool budget exhausted".`,
+          };
+        }
+        return { kind: "run" as const };
+      },
+    });
+    const verifier = new Agent({
+      initialState: {
+        systemPrompt: VERIFIER_SYSTEM_PROMPT,
+        model: reviewModelOf(input.llm.modelId, input.llm.baseUrl),
+        messages: [],
+        tools: verifierTools,
+      },
+      streamFn: reviewStreamFn({
+        apiKey: input.llm.apiKey,
+        ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
+        maxOutputTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,
+        ...(input.llm.timeoutMs !== undefined ? { timeoutMs: input.llm.timeoutMs } : {}),
+        ...(input.llm.wireExtras !== undefined ? { wireExtras: input.llm.wireExtras } : {}),
+      }),
+      toolExecution: "sequential",
+      shouldStopAfterTurn: (context): boolean => {
+        return !context.message.content.some((block) => block.type === "toolCall");
+      },
+    });
+
+    const promptMessage: AgentMessage = {
+      role: "user",
+      content: buildVerifierUserMessage(unit, group),
+      timestamp: Date.now(),
+    };
+    let replyText = "";
+    try {
+      await verifier.prompt(promptMessage);
+      const assistant = [...verifier.state.messages]
+        .reverse()
+        .find((message): message is AssistantMessage => message.role === "assistant");
+      if (assistant !== undefined && assistant.stopReason === "error") {
+        throw new Error(
+          `验证器失败：${assistant.errorMessage ?? "provider 返回 error 停因"}`,
+        );
+      }
+      replyText = assistant !== undefined ? assistantText(assistant) : "";
+    } catch (error) {
+      failedRequests += 1;
+      unverified += group.length;
+      markFailOpen(verdicts, group, `verifier request failed: ${String(error)}`);
+      continue;
+    }
+
+    const parsed = parseVerifierStructured(replyText);
+    if (!parsed.ok) {
+      failedRequests += 1;
+      rejected += group.length;
+      markRejected(verdicts, group, "verifier reply unparseable");
+      continue;
+    }
+    requests += 1;
     for (const pending of group) {
       const id = readId(pending.candidate);
-      const verdict = id === undefined ? undefined : parsed.get(id.toLowerCase());
+      const verdict = id === undefined ? undefined : parsed.value.get(id.toLowerCase());
       if (verdict === undefined) {
         rejected += 1;
         if (id !== undefined) {

@@ -900,6 +900,8 @@ async function executeReviewPass(
           thinking: input.runtime.limits.thinking,
           genericReview: input.runtime.limits.genericReview,
           ...(scope !== undefined ? { scope } : {}),
+          toolkit,
+          repoPath: input.repoPath,
           llm: {
             baseUrl: repairModel.baseUrl,
             apiKey: input.apiKey,
