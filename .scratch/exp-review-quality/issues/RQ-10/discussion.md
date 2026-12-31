@@ -156,3 +156,38 @@
 - 发现：前一轮 metrics `142348` 有 18 条 `评估过程出错: Connection error.`（FreeCAD@a050e42 9、FreeCAD@eb761fd 7、typescript-go 2），多数为空文件以外本应调用 judge 的意见；导致 a050/eb 0 命中、B27.9 被低估。
 - 重判：同配置、同 judge `deepseek-v4-pro`、同 target12、同结果目录，重跑 eval（新增 `metrics_claude_20261230_153225.json`，0 条 connection error）：生成仍 128，命中 35→41、覆盖 GT 41→50、P 27.3→32.0、R 28.5→34.7、B 27.9→33.3（token/时长不变，仍 20.57M / 3499.2s）。
 - 对照：最新回执轮相对重判后前一轮：命中 48 vs 41、覆盖 GT 52 vs 50、B 38.9 vs 33.3；真实覆盖增益 +2 GT（不是 +11），前一轮低分主要是 judge 连接失败；对比报告与 CSV 已用重判 metrics 更新。
+
+## 2026-12-30 · A 网关 target12 三轮稳定性
+
+- 配置：同一网关 `tencent/deepseek-v4.1-flash`、同 target12、repair 12/36,000、当前回执语义代码；每 PR 独立跑 r1/r2/r3，6 worker、repo 互斥；judge 统一 `deepseek-v4-pro`，结果目录 `work/aacr/results/v2_1/reviewpi/20261230-target12-stability-gateway-r{1,2,3}/`。
+- 质量：r1 P33.6 / R27.1 / B30.0（110 条/37 命中/39 GT）；r2 P29.8 / R28.5 / B29.1（124/37/41）；r3 P33.9 / R29.2 / B31.4（115/39/42）。均值 P32.4 / R28.3 / B30.2，B 极差 29.1–31.4（sd 1.2pp），judge connection error 0。
+- 单轮回执验证轮 B38.9（P42.1/R36.1，48 命中/52 GT）显著高于三轮均值，接近全部 12 PR 同时偏好，不能视为可复现提升；A 三轮与官方 flash target12 过滤口径（B29.3–31.8）同档甚至略低。
+- 逐 PR 稳定性：三轮均有命中的任务仅 lvgl、union、kestra、FreeCAD@a050e42、FreeCAD@eb761fd、ClickHouse@40a4654 等；高波动任务：FreeCAD@699b45c 生成 1/0/2 条、命中 1/0/1（receipt 轮 7 条 6 命中，主要因验证器对同一 `%d→%ld` 类型不匹配候选在 `not_introduced` 与 pass 间翻转）；timescale 命中 0/0/1、覆盖 0/2；typescript-go 覆盖 2/6/2；ollama@2ed14f2 覆盖 4/2/6。三轮覆盖 GT 交集 27、并集 58（单轮 39–42），逐条 GT 可复现性低。
+- 成本：token 20.65M / 21.76M / 20.42M（均 20.94M），总时长 3578s / 3822s / 3713s（均 3704s）；每轮补漏请求约 213–218、失败 0–1、hunksCovered 336–358、omittedHunks 129–157、failedHunks 0–12、invalidReceipts 16–38、skippedByBudget 0。
+- 结论：现有 target12 单轮差异（±5pp B 以内）无法区别于模型/验证器采样噪声；A 三轮均值 B30.2 作为网关基线。C（OCR）停在 3/36，B 官方已因 402 抛弃。
+
+## 2026-12-30 · A 三轮不稳定原因分析
+
+- 样本内诊断（A r1/r2/r3，36 个任务-run）：主检视 pass 129/132/125、findingSelection 前 total 135/140/149、`min_confidence` 丢弃 25/16/34、最终 selected 110/124/115；补漏 accepted 11/16/24（其中命中 3/2/7）；judge 命中 37/37/39、覆盖 GT 39/41/42。
+- 主因 1：验证器判定/置信度不稳定。`FindingSelection` 硬门 `limits.confidence.min=0.55`，同一候选跨轮 confidence 在 0.4–0.75 间漂移会整条丢弃。typescript-go：r2 同组 transformer 候选 conf 0.65/0.70/0.75/0.55 保留（B34.9），r3 同候选 pass 但 conf 0.40–0.50 被 `min_confidence` 全部丢弃（B16.0）。FreeCAD@699b45c：同组 `%d→%ld` 候选 receipt 轮验证器全部 pass；r1/r2/r3 8/2/7 条判 `not_introduced` 拒绝（且同根因候选成簇翻转），B 60.0 vs 14.3/0/13.3。
+- 主因 2：主模型候选供给波动。verCand 总数 150/147/147，但逐任务波动大：699b 10/2/11、timescale 4/5/7、ClickHouse@3eee886 12/20/11；同 PR 去均值后 hit/cov 与 selected 相关 +0.60/+0.66、与 main pass +0.49/+0.60，与工具数/时长相关弱（+0.19/+0.20）。
+- 次因：补漏候选采纳与追问稳定性。accepted 11/16/24、`repair-failed` hunks 0/12/6、`invalidReceipts` 20/16/38；命中贡献 3/2/7，影响局部任务（timescale r2/r3 accepted 4、CH40a r3 accepted 6）。证据不足以把补漏视为总分波动主因。
+- Judge 噪声小：同输出重判 A r1 B30.0→30.8（37→38 命中、39→40 覆盖），receipt 轮重判仍 B38.9；judge 不是 30.2 vs 38.9 或任务级大摆的主因。
+- 残留：receipt 单轮在 12 个 PR 中 10 个高于 A 三轮均值，同配置同 judge 无法由重判解释；可能是单轮有利采样/网关后端时变/并发差异，需更多轮次区分。
+- 建议：优先稳定验证层（borderline `not_introduced`、confidence 0.55 临界带、同根因候选去重后再验证），其次给补漏追问加截断拆分；评估一律看多轮均值/区间，不用单轮 B 差判方案优劣。
+
+## 2026-12-30 · A 三轮关闭置信度过滤（增量补判近似）
+
+- 方法：复用 `findingSelection.droppedItems` 的 `min_confidence:*` 丢弃项，从 session 日志恢复完整候选（75 条，无 missing），按官方不过滤补判口径仅对同文件有参考意见的 42 条补判（`deepseek-v4-pro`，无错误），33 条所在文件无参考评论直接记未命中；已选条目复用原 judge 结果并按原顺序重新计算 greedy 命中/覆盖，未重新生成。
+- 结果（过滤 → 不过滤）：r1 110/37/39 P33.6/R27.1/B30.0 → 135/42/44 P31.1/R30.6/B**30.8**（+0.8）；r2 124/37/41 P29.8/R28.5/B29.1 → 140/39/43 P27.9/R29.9/B**28.9**（−0.2）；r3 115/39/42 P33.9/R29.2/B31.4 → 149/46/50 P30.9/R34.7/B**32.7**（+1.3）。三轮均值 B30.2→**30.8**（+0.6pp），precision 约 −1.9pp、recall +2.8pp。
+- 说明：target12 上关闭置信度过滤收益微弱，不能解释 receipt 轮 B38.9 与 A 均值的差距；所有 review-pi 对比轮次本身都是 `confidence.min=0.55` 过滤口径。
+
+## 2026-12-30 · 网关全量 139 三轮（confidence.min=0，testdata 跳过）
+
+- 代码/配置：commit `540c186`（testdata 目录纳入 testFiles.skip），A 目标12配置 + `limits.confidence.min=0`，testFiles.skip=true、repair 12/36,000、并发 5；数据集 full-139（139 PR / 805 GT），网关 `tencent/deepseek-v4.1-flash`，judge `deepseek-v4-pro` 单轮；三轮严格 生成→judge 串行，每轮 138 ok + 1 skipped + 0 failed、judge 0 connection error。
+- 结果：R1 830 条 /272 命中 /305 GT，P32.8 / R37.9 / B35.1；R2 835/285/318，P34.1/R39.5/B36.6；R3 843/267/298，P31.7/R37.0/B34.1；均值 **P32.9 / R38.1 / B35.3**（836 条 /274.7 命中 /307 GT），B 极差 2.5pp；均 token 85.69M、tools 5067.7、均时 179.0s。
+- 对照：OCR 全量 139 基线（B33.0 / P32.7 / R33.3 / token189.79M / tools9174 / 218.6s）→ 网关三轮均 B +2.3pp、R +4.8pp、P +0.2pp、token −54.9%、tools −44.8%、均时 −18.1%；官方 flash 三轮 filtered B31.7（+3.6pp）、unfiltered 34.0（+1.3pp）。
+- 分语言（R1/R2 vs OCR）：网关领先 C +4.8/+6.4、C++ +2.9/+3.5、Java +11.5/+8.7、PHP +15.3/+11.9、JS +3.7/+5.9、Go +1.6/+4.6；落后 Python −7.4/−3.5、Rust −11.3/−5.7；TypeScript 基本持平（−0.4/−0.9）。Rust/Python 分析：recall 不低于 OCR，差距在 precision（无参考文件 finding、同根因重复命中已覆盖 GT、P3/可读/可维护低价值项占 miss 40–61%），另有候选主题轮间漂移与 judge `Match` 但 `matched_gt_indices=[]` 的解析异常（全局 R1 4 条/R2 3 条）。
+- 归档：`bench/reviewAgent-bench/results/2026-12-30-aacr-v21-gateway-full139-nofilter/`（报告 + 三轮 metrics + meta）；README 历史表已更新。
+
+- 归档：target12 稳定性三轮/receipt/repair12 对照与 P0 分析见 `bench/reviewAgent-bench/results/2026-12-30-aacr-v21-target12-stability/`；全量 139 Rust/Python 逐 session 分析见 `results/2026-12-30-aacr-v21-gateway-full139-nofilter/gateway-full139-rust-python-session-analysis-r1r2.md`。

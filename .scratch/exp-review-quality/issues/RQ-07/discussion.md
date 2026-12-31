@@ -16,3 +16,10 @@
 
 - genericReview 缺省规则改为空之后，缺省配置下呈现层不再过滤任何意见（`confidence.min=0`、`genericReview.rules=[]`、`severity.min=P3`）。MR 主路径上，`reviews_all`（选择层 enforce 之后）与 `reviews_eval` 的意见集合一致，RQ-07 描述的口径分叉在缺省配置下不再存在。
 - 用户显式配置 genericReview 规则或 `severity.min` 时，这两项仍只在呈现层生效，分叉会重新出现；显式配置的置信度门在 MR 主路径上由选择层执行，不产生分叉。bench 报告仍需标注读取口径。
+
+## 2026-12-31 · 置信度过滤离线扫描（AACR full139 三轮 / CRB noskip 三轮）
+
+- AACR full139 网关三轮（`confidence.min=0`、`testFiles.skip=true`）：generated_comments 与 review_output 精确 1:1 映射，基线与官方一致（P/R/B 32.9/38.1/35.3）。阈值扫描不过滤最高：conf>=0.50 → 34.2（−1.1pp）、>=0.55 → 31.9（−3.4pp）、>=0.60 → 30.1；低阈值 0.35/0.40 与不过滤等价。
+- CRB noskip 三轮：不过滤 core F2 50.6；conf>=0.50 → 51.0（+0.4pp，strict +0.8 / all +0.3）、>=0.55 → 50.9（+0.3pp，findings −20%）、>=0.60 → 50.1（−0.5）；与上一轮 skip 单轮 conf>=0.55 +2.2pp 不同，noskip 基线召回已较高（core R 74.5），再过滤拿召回换精确率不划算。
+- 结论：当前配置（`confidence.min=0`）无需开启置信度过滤；若产品需控输出量，阈值也仅宜在 0.50 附近且需接受多轮波动。
+- 归档/分析：`results/2026-12-30-aacr-v21-gateway-full139-nofilter/aacr-full139-confidence-sweep.{md,json,py}`、`results/2026-12-31-crb-neutral-noskip-3rounds/crb-noskip-confidence-sweep.{md,json,py}`；源文件 `.scratch/exp-review-quality/research/20261231-*-confidence-sweep.{md,json,py}`。
