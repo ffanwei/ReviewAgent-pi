@@ -610,6 +610,8 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
       values["limits.coverage.repair.maxChars"] = config.limits.coverage.repair.maxChars;
       values["limits.coverage.repair.maxHunksPerRequest"] =
         config.limits.coverage.repair.maxHunksPerRequest;
+      values["limits.coverage.repair.verifyWithTools"] =
+        config.limits.coverage.repair.verifyWithTools;
       continue;
     }
     // RM-02 实验键是标量而不是块；避免按字符展开。
@@ -1332,7 +1334,8 @@ ${excludeGlobLines}
         "enabled": true,                 // 是否启用补漏（缺省 true；false = 关闭）。
         "maxRequests": null,             // 每个 pass 最多发多少个补漏请求；null = 无上限（按未覆盖 hunk 数装箱发送）。
         "maxChars": 36000,               // 单请求附带的 hunk 字符上限。
-        "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
+        "maxHunksPerRequest": 12,        // 单请求最多带多少个 not-reached hunk。
+        "verifyWithTools": false          // 实验开关：补漏验证器允许调用工具（缺省 false；开启后成本明显上升）。
         // 兼容旧配置：limits.coverage.repair.thinkingOff 仍可读（回退到 limits.thinking.off）并告警，新配置不写这里。
       }
     }

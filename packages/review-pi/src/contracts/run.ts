@@ -763,6 +763,8 @@ export interface CoverageRepairVerificationAudit {
   readonly accepted: number;
   readonly rejected: number;
   readonly unverified: number;
+  /** 有工具路径下实际执行的工具调用数（无工具路径缺省缺席） */
+  readonly toolCalls?: number;
   readonly usage: LlmUsage;
 }
 

@@ -18,7 +18,7 @@ import type { VerificationVerdict } from "../shared/parse.js";
 import { countItemKeys } from "../shared/parse.js";
 import { extractJsonObject } from "../provider/one-shot-llm.js";
 import { invokeStructured, type StructuredParse } from "../provider/structured-reply.js";
-import { addUsage, ZERO_USAGE } from "../provider/usage-map.js";
+import { addUsage, piUsageToLlmUsage, ZERO_USAGE } from "../provider/usage-map.js";
 import { assistantText, reviewModelOf, reviewStreamFn } from "../provider/pi-client.js";
 import { buildAgentTools } from "../tools/tool-adapter.js";
 import type { ReviewToolkit } from "../tools/toolkit.js";
@@ -36,6 +36,8 @@ export interface RepairVerificationResult {
   readonly accepted: number;
   readonly rejected: number;
   readonly unverified: number;
+  /** 有工具路径下实际执行的工具调用数；无工具路径为 0 */
+  readonly toolCalls: number;
   readonly usage: LlmUsage;
 }
 
@@ -115,6 +117,7 @@ export async function verifyRepairCandidates(input: {
   let accepted = 0;
   let rejected = 0;
   let unverified = 0;
+  let toolCalls = 0;
   let usage: LlmUsage = ZERO_USAGE;
 
   for (const [unit, group] of groups) {
@@ -172,16 +175,30 @@ export async function verifyRepairCandidates(input: {
     }
 
     // 有工具：使用 Agent 调用，验证器可调用工具查上下文
-    // 工具预算：每个补漏单元最多 6 次工具调用，耗尽后提示收口
+    // 工具预算：每个补漏单元最多 8 次工具调用，耗尽后通过 steer 提示收口（不硬停，
+    // 保证模型还有一次文本回合输出 verdict JSON）。
     let toolCallsUsed = 0;
-    const maxToolCalls = 6;
+    let toolBudgetWarned = false;
+    let verifierAgent: Agent | undefined;
+    const maxToolCalls = 8;
     const verifierTools = buildAgentTools(input.toolkit, {
       beforeExecute: () => {
         toolCallsUsed += 1;
+        toolCalls += 1;
         if (toolCallsUsed > maxToolCalls) {
+          if (!toolBudgetWarned) {
+            toolBudgetWarned = true;
+            verifierAgent?.steer({
+              role: "user",
+              content:
+                `Tool call budget exhausted (${maxToolCalls} calls). Stop exploring and output verdicts now from current evidence. ` +
+                "If evidence is insufficient, mark the candidate rejected with reason \"tool budget exhausted\".",
+              timestamp: Date.now(),
+            });
+          }
           return {
             kind: "skip" as const,
-            text: `Tool call budget exhausted (${maxToolCalls} calls). Stop exploring and output verdicts based on current evidence. If evidence is insufficient, mark the candidate as rejected with reason "tool budget exhausted".`,
+            text: `Tool call budget exhausted (${maxToolCalls} calls). Stop exploring and output verdicts now from current evidence.`,
           };
         }
         return { kind: "run" as const };
@@ -199,13 +216,15 @@ export async function verifyRepairCandidates(input: {
         ...(input.llm.fetch !== undefined ? { fetch: input.llm.fetch } : {}),
         maxOutputTokens: input.maxTokens ?? VERIFY_MAX_TOKENS,
         ...(input.llm.timeoutMs !== undefined ? { timeoutMs: input.llm.timeoutMs } : {}),
-        ...(input.llm.wireExtras !== undefined ? { wireExtras: input.llm.wireExtras } : {}),
+        thinking: "off",
+        ...(input.llm.wireExtras !== undefined ? { thinkingExtras: input.llm.wireExtras } : {}),
       }),
       toolExecution: "sequential",
       shouldStopAfterTurn: (context): boolean => {
         return !context.message.content.some((block) => block.type === "toolCall");
       },
     });
+    verifierAgent = verifier;
 
     const promptMessage: AgentMessage = {
       role: "user",
@@ -215,15 +234,22 @@ export async function verifyRepairCandidates(input: {
     let replyText = "";
     try {
       await verifier.prompt(promptMessage);
-      const assistant = [...verifier.state.messages]
-        .reverse()
-        .find((message): message is AssistantMessage => message.role === "assistant");
+      const assistantMessages = verifier.state.messages.filter(
+        (message): message is AssistantMessage => message.role === "assistant",
+      );
+      for (const msg of assistantMessages) {
+        if (msg.usage !== undefined) {
+          usage = addUsage(usage, piUsageToLlmUsage(msg.usage));
+        }
+      }
+      const assistant = [...assistantMessages].reverse()[0];
       if (assistant !== undefined && assistant.stopReason === "error") {
         throw new Error(
           `验证器失败：${assistant.errorMessage ?? "provider 返回 error 停因"}`,
         );
       }
       replyText = assistant !== undefined ? assistantText(assistant) : "";
+      requests += Math.max(1, assistantMessages.length);
     } catch (error) {
       failedRequests += 1;
       unverified += group.length;
@@ -238,7 +264,6 @@ export async function verifyRepairCandidates(input: {
       markRejected(verdicts, group, "verifier reply unparseable");
       continue;
     }
-    requests += 1;
     for (const pending of group) {
       const id = readId(pending.candidate);
       const verdict = id === undefined ? undefined : parsed.value.get(id.toLowerCase());
@@ -260,7 +285,7 @@ export async function verifyRepairCandidates(input: {
     }
   }
 
-  return { verdicts, requests, failedRequests, accepted, rejected, unverified, usage };
+  return { verdicts, requests, failedRequests, accepted, rejected, unverified, toolCalls, usage };
 }
 
 function markFailOpen(

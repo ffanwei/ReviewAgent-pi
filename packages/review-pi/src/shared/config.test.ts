@@ -1808,6 +1808,7 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       maxRequests: null,
       maxChars: 36_000,
       maxHunksPerRequest: 12,
+      verifyWithTools: false,
     });
     expect(DEFAULT_LIMITS.coverage.repair.enabled).toBe(true);
   });
@@ -1825,6 +1826,7 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
       maxRequests: 2,
       maxChars: 5_000,
       maxHunksPerRequest: 3,
+      verifyWithTools: false,
     });
     expect(config.overridden).toContain("limits.coverage.repair");
   });

@@ -378,6 +378,8 @@ export interface CoverageRepairLimits {
   readonly maxRequests: number | null;
   readonly maxChars: number;
   readonly maxHunksPerRequest: number;
+  /** 实验开关：补漏独立验证器是否允许调用工具查上下文（缺省 false，成本明显上升） */
+  readonly verifyWithTools: boolean;
 }
 
 export interface CoverageLimits {
@@ -902,6 +904,7 @@ export const DEFAULT_LIMITS: Limits = {
       maxRequests: null,
       maxChars: 36_000,
       maxHunksPerRequest: 12,
+      verifyWithTools: false,
     },
   },
   thinking: {
@@ -1139,6 +1142,7 @@ const COVERAGE_REPAIR_KEYS = [
   "maxRequests",
   "maxChars",
   "maxHunksPerRequest",
+  "verifyWithTools",
   // 兼容旧配置：读取时作为 limits.thinking.off 的回退，新配置不再写在这里。
   "thinkingOff",
 ] as const;
@@ -1747,6 +1751,11 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         1,
         50,
         DEFAULT_LIMITS.coverage.repair.maxHunksPerRequest,
+      ),
+      verifyWithTools: boolOr(
+        repairObj.verifyWithTools,
+        "limits.coverage.repair.verifyWithTools",
+        DEFAULT_LIMITS.coverage.repair.verifyWithTools,
       ),
     },
   };

@@ -626,8 +626,12 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
           candidates: pending,
           llm,
           ...(input.llm.maxTokens !== undefined ? { maxTokens: input.llm.maxTokens } : {}),
-          ...(input.toolkit !== undefined ? { toolkit: input.toolkit } : {}),
-          ...(input.repoPath !== undefined ? { repoPath: input.repoPath } : {}),
+          ...(input.limits.verifyWithTools && input.toolkit !== undefined
+            ? { toolkit: input.toolkit }
+            : {}),
+          ...(input.limits.verifyWithTools && input.repoPath !== undefined
+            ? { repoPath: input.repoPath }
+            : {}),
         })
       : undefined;
   if (verification !== undefined) {
@@ -745,6 +749,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
               accepted: verification.accepted,
               rejected: verification.rejected,
               unverified: verification.unverified,
+              ...(verification.toolCalls > 0 ? { toolCalls: verification.toolCalls } : {}),
               usage: verification.usage,
             },
           }
@@ -907,6 +912,7 @@ export function mergeCoverageRepairAudits(
   let verifierAccepted = 0;
   let verifierRejected = 0;
   let verifierUnverified = 0;
+  let verifierToolCalls = 0;
   let hasVerification = false;
   for (const audit of audits) {
     enabled = enabled || audit.enabled;
@@ -933,6 +939,7 @@ export function mergeCoverageRepairAudits(
       verifierAccepted += audit.verification.accepted;
       verifierRejected += audit.verification.rejected;
       verifierUnverified += audit.verification.unverified;
+    verifierToolCalls += audit.verification.toolCalls ?? 0;
       verifierUsage = addUsage(verifierUsage, audit.verification.usage);
     }
   }
@@ -962,6 +969,7 @@ export function mergeCoverageRepairAudits(
             accepted: verifierAccepted,
             rejected: verifierRejected,
             unverified: verifierUnverified,
+            ...(verifierToolCalls > 0 ? { toolCalls: verifierToolCalls } : {}),
             usage: verifierUsage,
           },
         }
