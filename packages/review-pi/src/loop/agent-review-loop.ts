@@ -1086,6 +1086,7 @@ export async function runAgentReviewLoop(
       ? {
           verification: {
             contextMode: verifierLimits.contextMode,
+            rejectPolicy: verifierLimits.rejectPolicy,
             contextTruncated: verificationContextTruncated,
             budgetExhausted: verificationBudgetExhausted,
             candidates: verificationCandidates,
@@ -1482,9 +1483,20 @@ export async function runAgentReviewLoop(
       roundVerdicts = normalizeRefuteVerdicts(roundCandidates, roundVerdicts);
       recordRoundVerificationAudit();
     }
+    // 阶段六驳回策略：shadow（默认）只审计 verdict，不因 pass=false 硬丢候选；
+    // 审计仍记录原始 pass/reasonCode；enforce 保持原硬丢行为。
+    const gateVerdicts =
+      refuteEnabled && verifierLimits.rejectPolicy === "shadow"
+        ? new Map(
+            [...roundVerdicts.entries()].map(([id, verdict]) => [
+              id,
+              verdict.pass ? verdict : { ...verdict, pass: true },
+            ]),
+          )
+        : roundVerdicts;
     const gate = applyCandidateGate({
       candidates: roundCandidates,
-      verdicts: roundVerdicts,
+      verdicts: gateVerdicts,
       emittedIds,
       emittedContentKeys,
       emittedRootKeys,

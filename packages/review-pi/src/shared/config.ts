@@ -1122,6 +1122,7 @@ ${excludeGlobLines}
     // deepConfidenceBelow 及 highRiskCategories / highRiskRulePrefixes 命中时强制 deep 核验。
     "verification": {
       "contextMode": "clean-pack",
+      "rejectPolicy": "shadow",
       "contextPackMaxChars": 64000,
       "confidenceScale": "legacy",
       "confidenceCalibration": "identity",

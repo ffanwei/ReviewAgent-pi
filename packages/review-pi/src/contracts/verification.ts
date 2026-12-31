@@ -69,6 +69,7 @@ export interface VerificationVerdictRecord {
 /** 验证阶段审计（内部元数据，不进公开 Finding）。 */
 export interface VerificationAudit {
   readonly contextMode: "clean-pack" | "history";
+  readonly rejectPolicy?: "shadow" | "enforce";
   readonly contextTruncated: boolean;
   readonly budgetExhausted: boolean;
   readonly candidates: number;

@@ -666,6 +666,8 @@ export interface FindingSelectionLimits {
 
 export interface VerificationLimits {
   readonly contextMode: "clean-pack" | "history";
+  /** 阶段六驳回策略：shadow=只记录不丢弃（默认，RQ-11 证据：驳回无区分度）；enforce=硬丢。 */
+  readonly rejectPolicy: "shadow" | "enforce";
   readonly contextPackMaxChars: number;
   readonly confidenceScale: string;
   readonly confidenceCalibration: string;
@@ -1033,6 +1035,7 @@ export const DEFAULT_LIMITS: Limits = {
   },
   verification: {
     contextMode: "clean-pack",
+    rejectPolicy: "shadow",
     contextPackMaxChars: 64_000,
     confidenceScale: "legacy",
     confidenceCalibration: "identity",
@@ -1224,6 +1227,7 @@ const FINDING_SELECTION_WEIGHT_KEYS = [
 ] as const;
 const VERIFICATION_KEYS = [
   "contextMode",
+  "rejectPolicy",
   "contextPackMaxChars",
   "confidenceScale",
   "confidenceCalibration",
@@ -2350,8 +2354,19 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     warnings,
   );
   const defaultVerification = DEFAULT_LIMITS.verification;
+  const rejectPolicyRaw = verificationObj.rejectPolicy;
+  if (
+    rejectPolicyRaw !== undefined &&
+    rejectPolicyRaw !== "shadow" &&
+    rejectPolicyRaw !== "enforce"
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.verification.rejectPolicy must be "shadow" or "enforce" (got ${describe(rejectPolicyRaw)})`,
+    );
+  }
   const verification: VerificationLimits = {
     contextMode: (contextModeRaw as "clean-pack" | "history" | undefined) ?? defaultVerification.contextMode,
+    rejectPolicy: (rejectPolicyRaw as "shadow" | "enforce" | undefined) ?? defaultVerification.rejectPolicy,
     contextPackMaxChars: intOr(
       verificationObj.contextPackMaxChars,
       "limits.verification.contextPackMaxChars",
