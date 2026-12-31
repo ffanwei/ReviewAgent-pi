@@ -35,10 +35,15 @@
 
 - [ ] **TODO-1 生产误报样本归因（BLOCKED / 暂缓，2026-12-31：用户说明生产误报样本无法在这里提供）**：抽取当前生产 `confidence.min=0.5` 输出 100–200 条（覆盖各语言/仓库），标注用户认为的误报；按 confidence/severity/category/readMaint/Phase 6 salience+reasonCode/evidence/language 拆因，统计每类误报占比与真实采纳率。产出：归因表 + 主要误报模式清单。
 - [x] **TODO-2 高可信规则 v1 与离线验证（离线部分 2026-12-31 完成；线上验收仍需生产样本）**：结合 TODO-1 与 AACR/CRB 三轮，定义 `trust tier`（至少排除 P3 可读/可维护；P0/P1 非可读维护优先；加入 salience/reasonCode/证据匹配；评估 per-category/per-language 校准）；明确判断标准（例如高可信子集精确率、输出量、B/F2 损失），并做留出集/多轮验证，避免规则过拟合。
-- [ ] **TODO-3 产品实现实验开关**：在 `findingSelection`/输出层增加 trust tier/过滤开关与审计字段（记录 tier、原因、salience、证据门结果）；**不直接改全局默认**；benchmark 配置保持 `confidence.min=0`。需补单测/typecheck/replay。注意生产上报走 MCP submit（`reviews_submit.json`，由 presentation findings 过滤后投递），评测读 `reviews_eval.json`；开关必须作用于 presentation/MCP 路径才影响生产，不能只改英文 findings。
+- [x] **TODO-3 产品实现实验开关（2026-12-31 实现；验收：单测 11 passed / 全量 1851 passed / typecheck+build / replay 6/6）**：`limits.findingSelection.trustTier` 增加 `off/shadow/enforce`（缺省 off，不改全局默认；benchmark 配置保持 `confidence.min=0`），按 confidence/severity/category/Phase 6 verdict/reasonCode/salience 判定 high/standard，证据接地仅入审计；`enforce` 只作用于 presentation/MCP（`reviews_eval.json`/`reviews_submit.json`/tips），`reviews_all.json` 保持全量；审计顶层 `trustTier` 记录逐条 tier、原因、confidence、salience、verdict、reasonCode、evidence、hidden。
 - [ ] **TODO-4 生产小流量灰度**：灰度 `confidence.min=0.6` + 高可信 gate（对照当前默认 0.5），观察用户反馈/误报投诉/采纳率/输出量/延迟；定义成功与回滚条件，按语言/category 监控。
 - [ ] **TODO-5 默认收敛与文档**：灰度有效后更新默认配置、`config init` 模板、`PiAgent.example.jsonc`、ADR-0157 修订与测试；无效则进入 TODO-6。
-- [ ] **TODO-6 提示词/验证器校准备选（可先做离线部分，不依赖生产样本）**：若现有信号不足，改进 confidence 刻度提示词或 Phase 6 salience/证据判定（含 `evidence.mode` 从 warn 到 enforce 的实验验证），做离线+灰度对照；不要盲目把阈值升到 0.65+。
+- [x] **TODO-6a evidence grounding 验证与收口（2026-12-31 完成，commit `11415ab`）**：
+  - 历史 evidence 离线复算（AACR full139 三轮 + CRB noskip 三轮）：修复提取/行感知/跨文件后，AACR unverified 493→new_diff 35、CRB 338→27；旧 grounded → 新 unverified 为 0；旧 unverified 恢复 grounded 95.1%/92.0%；修复后 grounded/unverified 的精确率差基本消失（AACR 37.9 vs 37.5，CRB 28.2 vs 3.7）。
+  - 真实 8 PR 小样本（基准配置）：新提示词 findings 28（旧 r1 25、r2/r3 29/30）；标准格式 evidence 条目 81/87（旧 18/88），全部标准格式 finding 25/28（旧 3/25），新 grounder 28/28 grounded（旧 23 grounded/1 unverified/1 unverifiable）。
+  - 8 PR judge 对照（deepseek-v4-pro，22 GT）：新 P39.3/R50.0/B44.0；旧同子集 r1 48.0/54.5/51.1、r2 51.7/68.2/58.8、r3 33.3/45.5/38.5；落在旧三轮波动内，不能判定回退/提升（单轮 8 PR 方差大）。
+  - 结论：evidence grounding 保留 `evidence.mode="warn"` 作为 audit/回归监控；**不启用 `drop`，不做基于 unverified 的 severity 降级；Phase 6 参考信号暂缓**。6 个 replay trace 已重录，`pnpm test:replay` 6/6 PASS。
+- [ ] **TODO-6 提示词/验证器校准备选（证据门子项见 TODO-6a；剩余 confidence 刻度 / Phase 6 salience 校准未做）**：若现有信号不足，改进 confidence 刻度提示词或 Phase 6 salience/证据判定，做离线+灰度对照；不要盲目把阈值升到 0.65+。
 
 ## 验收
 

@@ -113,3 +113,36 @@ export interface FindingSelectionResult {
   }[];
   readonly audit: FindingSelectionAudit;
 }
+
+/**
+ * 呈现层高可信分层审计（RQ-25 TODO-3）：只在 `trustTier.mode != "off"` 且开关
+ * 可判定（Phase 6 已启用，见 TrustTierLimits）时出现。`items` 覆盖本层看到的
+ * 全部 official findings（`reviews_all` 口径），逐条记录 tier / 原因 / 信号。
+ */
+export interface TrustTierItemAudit {
+  readonly id: string;
+  readonly file: string;
+  readonly line: number;
+  readonly title: string;
+  readonly tier: "high" | "standard";
+  /** 未通过高可信门的原因（high 为空数组） */
+  readonly reasons: readonly string[];
+  readonly confidence: number;
+  /** 有效 salience = Phase 6 verdict salience，无 verdict 时回退 confidence */
+  readonly salience: number;
+  readonly verdict: "pass" | "fail" | "missing";
+  readonly reasonCode: VerificationReasonCode | null;
+  /** 证据接地结果：只记录，不参与高可信判定 */
+  readonly evidence: "grounded" | "unverified" | "unverifiable" | "not_checked";
+  /** enforce 下是否被呈现层隐藏（shadow 恒 false） */
+  readonly hidden: boolean;
+}
+
+export interface TrustTierAudit {
+  readonly mode: "shadow" | "enforce";
+  readonly total: number;
+  readonly high: number;
+  readonly standard: number;
+  readonly hidden: number;
+  readonly items: readonly TrustTierItemAudit[];
+}

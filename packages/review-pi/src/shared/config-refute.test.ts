@@ -107,3 +107,43 @@ test("阶段六与选择层按档位生效：缺省只对 precision 档，phase6
   // phase6-refute 只做核验，不产生选择层。
   expect(findingSelectionAppliesTo("phase6-refute", "precision")).toBe(false);
 });
+
+test("RQ-25 TODO-3 trustTier 缺省 off、可显式配置且非法值报错", () => {
+  const defaults = load("{}").limits.findingSelection.trustTier;
+  expect(defaults).toEqual({
+    mode: "off",
+    minConfidence: 0.6,
+    severities: ["P0", "P1", "P2"],
+    excludeCategories: ["可读性", "可维护"],
+    requireVerified: true,
+    allowedReasonCodes: ["none"],
+    minSalience: 0,
+  });
+  const configured = load(`{
+    "findingSelection": {
+      "trustTier": {
+        "mode": "enforce",
+        "minConfidence": 0.65,
+        "severities": ["P0", "P1"],
+        "excludeCategories": ["可读性"],
+        "requireVerified": false,
+        "allowedReasonCodes": ["none", "low_salience"],
+        "minSalience": 0.3
+      }
+    }
+  }`).limits.findingSelection.trustTier;
+  expect(configured).toEqual({
+    mode: "enforce",
+    minConfidence: 0.65,
+    severities: ["P0", "P1"],
+    excludeCategories: ["可读性"],
+    requireVerified: false,
+    allowedReasonCodes: ["none", "low_salience"],
+    minSalience: 0.3,
+  });
+  expect(() => load(`{"findingSelection":{"trustTier":{"mode":"bogus"}}}`)).toThrow(ConfigError);
+  expect(() => load(`{"findingSelection":{"trustTier":{"severities":["PX"]}}}`)).toThrow(ConfigError);
+  expect(() => load(`{"findingSelection":{"trustTier":{"excludeCategories":["未知"]}}}`)).toThrow(ConfigError);
+  expect(() => load(`{"findingSelection":{"trustTier":{"allowedReasonCodes":["bogus"]}}}`)).toThrow(ConfigError);
+  expect(() => load(`{"findingSelection":{"trustTier":{"unknownKey":1}}}`)).not.toThrow();
+});

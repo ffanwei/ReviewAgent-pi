@@ -722,6 +722,8 @@ export interface RunAudit {
   readonly verification?: import("./verification.js").VerificationAudit;
   /** 确定性全局选择审计（ADR-0157；仅 phase6-refute-ranked 启用时在场） */
   readonly findingSelection?: import("./verification.js").FindingSelectionAudit;
+  /** 呈现层高可信分层审计（RQ-25 TODO-3；仅 trustTier.mode != off 且可判定时在场） */
+  readonly trustTier?: import("./verification.js").TrustTierAudit;
   /** 检索预算计数（F-08b）：只在配置了上限时出现 */
   readonly retrievalBudget?: RetrievalBudgetAudit;
   /** Skill 包检视留痕：本次 diff 未命中任何 skill 根时省键 */

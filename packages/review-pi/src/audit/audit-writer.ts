@@ -143,6 +143,8 @@ export interface AuditFileContent {
   readonly verification?: import("../contracts/verification.js").VerificationAudit;
   /** 确定性全局选择审计（ADR-0157；仅实验启用时在场） */
   readonly findingSelection?: import("../contracts/verification.js").FindingSelectionAudit;
+  /** 呈现层高可信分层审计（RQ-25 TODO-3；仅 trustTier.mode != off 时在场） */
+  readonly trustTier?: import("../contracts/verification.js").TrustTierAudit;
   /**
    * 生效配置快照（ADR-0025）：全量非秘密生效值 + 来源 + digest；秘密只记
    * `set|missing`。只进审计文件（stdout 键集不变）。直调内核（测试/嵌入）可缺省。
@@ -257,6 +259,7 @@ export function buildAuditFileContent(args: {
     ...(args.audit.findingSelection !== undefined
       ? { findingSelection: args.audit.findingSelection }
       : {}),
+    ...(args.audit.trustTier !== undefined ? { trustTier: args.audit.trustTier } : {}),
     ...(args.config !== undefined ? { config: args.config } : {}),
     // 模型替换留痕（ADR-0080）：无替换整键缺席（零字节漂移）
     ...(args.audit.modelFallback !== undefined

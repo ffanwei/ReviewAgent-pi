@@ -195,3 +195,16 @@
 - 结果：新提示词 smoke P 39.3 / R 50.0 / B 44.0（findings 28、命中 11、覆盖 11/22）；旧同子集 r1 48.0/54.5/51.1、r2 51.7/68.2/58.8、r3 33.3/45.5/38.5。
 - 新结果低于旧 r1（P −8.7pp、R −4.5pp、B −7.1pp），但仍落在旧三轮同子集波动区间（B 38.5–58.8）内；8 PR 单轮 judge 方差大，不能判定为提示词回退，也不能证明质量提升。证据格式规范提升已在 smoke analysis 确认。
 - 产物：`research/20261231-prompt-evidence-smoke-judge-compare.{py,md,json}`；新 judge metrics 在 `work/aacr/results/v2_1/reviewpi/20261231-prompt-evidence-smoke-baselinecfg/metrics_claude_20261231_140821.json`（work gitignored）。
+
+
+## 2026-12-31 · TODO-6a 证据门子项收口
+
+- 结论：保留 `evidence.mode="warn"` 作为 audit/回归监控，不启用 `drop`、不做基于 unverified 的 severity 降级、Phase 6 参考暂缓；相关代码、提示词、replay trace 与离线/小样本/judge 分析已提交（commit `11415ab`）。
+- 后续推进：TODO-3 产品实验开关（presentation/MCP 路径、默认 shadow/off），等待 TODO-1 生产样本复验高可信层级。
+
+## 2026-12-31 · TODO-3 实验开关实现
+
+- 配置：`limits.findingSelection.trustTier`，缺省 `mode="off"`；缺省阈值对应 H-Standard（conf>=0.6、P0–P2、排除可读性/可维护、requireVerified、allowedReasonCodes=none、minSalience=0）；H-Strict 可配 `severities=["P0","P1"]`。`requireVerified` 且 Phase 6 未启用时 fail-open。
+- 行为：`shadow` 只写审计；`enforce` 仅在呈现层/MCP 隐藏 standard（`reviews_eval.json`、`reviews_submit.json`、tips/MCP），`reviews_all.json` 保持全量；证据接地状态只记录进审计，不参与判定。
+- 审计：顶层 `trustTier` 记录 total/high/standard/hidden 与逐条 items（tier/reasons/confidence/salience/verdict/reasonCode/evidence/hidden）。
+- 验收：单测 11 passed（含 off/shadow/enforce、配置解析、reasons、证据状态合并）；typecheck/build 通过；全量 1851 passed | 1 skipped；replay 6/6 PASS。

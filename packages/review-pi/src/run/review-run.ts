@@ -36,7 +36,15 @@ import {
 import { buildReviewsExport, writeReviewsEn, writeReviewsShadowSelected } from "../export/reviews.js";
 import type { FindingSelectionAudit, VerificationAudit } from "../contracts/verification.js";
 import { applyFindingSelection, mergeVerificationMetadataMaps } from "../finding/selection.js";
-import { findingSelectionAppliesTo, reviewPriorityFor } from "../shared/config-limits.js";
+import {
+  applyTrustTier,
+  mergeEvidenceStatusByKey,
+} from "../finding/trust-tier.js";
+import {
+  findingSelectionAppliesTo,
+  phase6RefuteAppliesTo,
+  reviewPriorityFor,
+} from "../shared/config-limits.js";
 import { attachOrigins, attachSkillAttribution, type FindingOrigin } from "../export/reviews-attribution.js";
 import { loadRuleSkills } from "../knowledge/rule-skill.js";
 import type { RepoSnapshotFile } from "../loop/messages.js";
@@ -267,9 +275,9 @@ export interface ReviewRunResult {
   /** 检视意见导出路径（ADR-0013）：`reviews_en.json` */
   readonly reviewsPath: string;
   /**
-   * 呈现层 findings（genericReview 抑制命中项已去掉）：中文 tips / MCP 上报
-   * 使用；`reviews_all.json` / stdout 仍用 record 里的全量 findings。
-   * 无抑制时缺席。
+   * 呈现层 findings（genericReview 抑制命中项与 trustTier enforce 隐藏项已去掉）：
+   * 中文 tips / MCP 上报使用；`reviews_all.json` / stdout 仍用 record 里的全量
+   * findings。无呈现层过滤时缺席。
    */
   readonly presentationFindings?: readonly Finding[];
   /**
@@ -1098,7 +1106,7 @@ async function executeSinglePass(
       transcriptPath: pass.transcriptPath,
       transcriptPaths: [pass.transcriptPath],
       reviewsPath: pass.reviewsPath,
-      ...(pass.suppressedFindingKeys.length > 0
+      ...(pass.presentationFindings.length !== pass.findings.length
         ? { presentationFindings: pass.presentationFindings }
         : {}),
       skillByMergeKey: pass.skillByMergeKey,
@@ -1246,8 +1254,35 @@ async function aggregateShards(
       findings = [...selection.selected];
     }
   }
+  // RQ-25 TODO-3：呈现层高可信分层（shadow 只审计；enforce 隐藏 standard）。
+  const trustTierConfig = selectionConfig.trustTier;
+  const phase6Active =
+    context.reviewMode !== "repo" &&
+    context.skillOnly !== true &&
+    phase6RefuteAppliesTo(context.runtime.limits.priorityExperiment, selectionPriority);
+  const trustTierActive =
+    trustTierConfig.mode !== "off" &&
+    (!trustTierConfig.requireVerified || phase6Active);
+  const evidenceStatusByKey = trustTierActive
+    ? mergeEvidenceStatusByKey(executed.map((entry) => entry.pass.evidenceStatusByKey))
+    : undefined;
+  const trustTierEvaluation = trustTierActive
+    ? applyTrustTier({
+        findings,
+        metadataByMergeKey: verificationMetadata,
+        limits: trustTierConfig,
+        ...(evidenceStatusByKey !== undefined ? { evidenceStatusByKey } : {}),
+      })
+    : undefined;
+  const trustTierKeptKeySet =
+    trustTierEvaluation !== undefined && trustTierConfig.mode === "enforce"
+      ? new Set(trustTierEvaluation.kept.map((finding) => findingContentKey(finding)))
+      : undefined;
   const presentationFindings = findings.filter(
-    (finding) => !suppressedFindingKeySet.has(findingContentKey(finding)),
+    (finding) =>
+      !suppressedFindingKeySet.has(findingContentKey(finding)) &&
+      (trustTierKeptKeySet === undefined ||
+        trustTierKeptKeySet.has(findingContentKey(finding))),
   );
   // 来源表按内容键合片（ADR-0133 / ADR-0144）：合并后的 id 已重编号，键不受影响。
   const skillByMergeKey = new Map<string, SkillAttribution>();
@@ -1555,6 +1590,9 @@ async function aggregateShards(
     ...(severityFilter !== undefined ? { severityFilter } : {}),
     ...(verificationAudit !== undefined ? { verification: verificationAudit } : {}),
     ...(selectionAudit !== undefined ? { findingSelection: selectionAudit } : {}),
+    ...(trustTierEvaluation !== undefined
+      ? { trustTier: trustTierEvaluation.audit }
+      : {}),
     ...(genericReview !== undefined ? { genericReview } : {}),
     ...(candidateNormalizations.length > 0 ? { candidateNormalizations } : {}),
     ...(tipsFormat !== undefined ? { tipsFormat } : {}),
@@ -1681,7 +1719,7 @@ async function aggregateShards(
       transcriptPath: executed[0]?.pass.transcriptPath ?? "",
       transcriptPaths: executed.map((entry) => entry.pass.transcriptPath),
       reviewsPath,
-      ...(suppressedFindingKeySet.size > 0 ? { presentationFindings } : {}),
+      ...(presentationFindings.length !== findings.length ? { presentationFindings } : {}),
       ...(skillByMergeKey.size > 0 ? { skillByMergeKey } : {}),
       ledgerHitCount,
       modelCalls,

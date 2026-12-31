@@ -27,6 +27,7 @@ import {
   applyFindingSelection,
   mergeVerificationMetadata,
 } from "../finding/selection.js";
+import { applyTrustTier } from "../finding/trust-tier.js";
 import {
   buildReviewsExport,
   writeReviewsAll,
@@ -41,6 +42,10 @@ import {
 } from "../export/opencode-compat.js";
 import { buildTranscript, transcriptStem, writeTranscript } from "../export/transcript.js";
 import { buildDiffScope } from "../gate/diff-scope.js";
+import {
+  groundFindingEvidence,
+  type EvidenceGroundingStatus,
+} from "../gate/evidence-grounding.js";
 import { parseUnifiedDiff } from "../diff/parse.js";
 import type { RuleSkill } from "../knowledge/rule-skill.js";
 import {
@@ -63,7 +68,11 @@ import { LOCKED_EFFORT_LABEL, reviewModelOf } from "../provider/pi-client.js";
 import { thinkingExtrasFor } from "../provider/thinking-extras.js";
 import type { ConfigSnapshot } from "../shared/config.js";
 import type { ToolBudgetLimits } from "../shared/config-limits.js";
-import { findingSelectionAppliesTo, reviewPriorityFor } from "../shared/config-limits.js";
+import {
+  findingSelectionAppliesTo,
+  phase6RefuteAppliesTo,
+  reviewPriorityFor,
+} from "../shared/config-limits.js";
 import { retryPolicyFor } from "../shared/llm-retry.js";
 import type { ReviewRuntime } from "../shared/review-runtime.js";
 import { summarizeSeverityFilter } from "../shared/severity-filter.js";
@@ -223,8 +232,8 @@ export interface ReviewPassResult {
   readonly finishedAt: Date;
   readonly findings: readonly Finding[];
   /**
-   * 呈现层 findings（全量去掉 genericReview 抑制命中项）：中文 tips / MCP
-   * 上报用；`reviews_all.json` 用全量 `findings`。
+   * 呈现层 findings（全量去掉 genericReview 抑制命中项与 trustTier enforce
+   * 隐藏项）：中文 tips / MCP 上报用；`reviews_all.json` 用全量 `findings`。
    */
   readonly presentationFindings: readonly Finding[];
   /** 被呈现层抑制的 finding 内容键：分片聚合后重新投影用 */
@@ -251,6 +260,8 @@ export interface ReviewPassResult {
   readonly skillTranscriptPaths: readonly string[];
   /** ADR-0157：路径修复后的内部验证元数据（分片聚合做全局选择用） */
   readonly verificationMetadata?: ReadonlyMap<string, VerificationMetadata>;
+  /** RQ-25 TODO-3：trust tier 审计用的逐 finding 证据接地状态（仅开关启用时） */
+  readonly evidenceStatusByKey?: ReadonlyMap<string, EvidenceGroundingStatus>;
 }
 
 export async function runReviewPass(input: ReviewPassInput): Promise<ReviewPassResult> {
@@ -398,6 +409,28 @@ function buildEvidenceFileReader(
       return null;
     }
   };
+}
+
+/** RQ-25 TODO-3：逐 finding 计算证据接地状态（仅 trust tier 审计用）。 */
+function buildEvidenceStatusByKey(
+  findings: readonly Finding[],
+  readFile: (file: string) => string | null,
+  minMatchChars: number,
+): ReadonlyMap<string, EvidenceGroundingStatus> {
+  const map = new Map<string, EvidenceGroundingStatus>();
+  for (const finding of findings) {
+    const key = findingContentKey(finding);
+    if (map.has(key)) {
+      continue;
+    }
+    const fileText = readFile(finding.file);
+    const result = groundFindingEvidence(finding, fileText, minMatchChars, {
+      file: finding.file,
+      readFile,
+    });
+    map.set(key, result.status);
+  }
+  return map;
 }
 
 /** 失败路径的账本旁路落盘；任何失败都不覆盖原始错误 */
@@ -577,6 +610,16 @@ async function executeReviewPass(
     priority,
     input.runtime.limits.priorityExperiment,
   );
+  // RQ-25 TODO-3：呈现层高可信分层。requireVerified 且 Phase 6 未启用的路径
+  // （repo / skill-only / 非 precision 档）整体不生效（fail-open）。
+  const phase6Active =
+    input.reviewMode !== "repo" &&
+    input.skillOnly !== true &&
+    phase6RefuteAppliesTo(input.runtime.limits.priorityExperiment, priority);
+  const trustTierConfig = input.runtime.limits.findingSelection.trustTier;
+  const trustTierActive =
+    trustTierConfig.mode !== "off" &&
+    (!trustTierConfig.requireVerified || phase6Active);
   // skill-only 优先于 lite（ADR-0153 决策 1）：lite 计划不生成、lite 注记不追加。
   const effectiveLite = input.lite === true && input.skillOnly !== true;
   const systemPrompt =
@@ -722,6 +765,10 @@ async function executeReviewPass(
     evidenceSide !== "base" && evidenceSide !== "mixed" && evidenceSide !== undefined
       ? true
       : evidenceSide === undefined;
+  const evidenceFileReader =
+    (evidenceLimits.mode !== "off" || trustTierActive) && evidenceReadable
+      ? buildEvidenceFileReader(input.repoPath, input.diff)
+      : () => null;
   const evidenceGrounding =
     evidenceLimits.mode === "off"
       ? undefined
@@ -729,9 +776,7 @@ async function executeReviewPass(
           mode: evidenceLimits.mode,
           minMatchChars: evidenceLimits.minMatchChars,
           // base / mixed 侧读到的是改前文本：接地不可判定，统一 fail-open。
-          fileText: evidenceReadable
-            ? buildEvidenceFileReader(input.repoPath, input.diff)
-            : () => null,
+          fileText: evidenceFileReader,
         };
   const candidateRepairExtras = thinkingExtrasFor(
     "candidate-repair",
@@ -927,8 +972,31 @@ async function executeReviewPass(
     }
   }
   const suppressedKeySet = new Set(suppressedFindingKeys);
+  // RQ-25 TODO-3：trust tier 在呈现层之前评估；shadow 只审计，enforce 隐藏 standard。
+  const evidenceStatusByKey = trustTierActive
+    ? buildEvidenceStatusByKey(
+        officialFindings,
+        evidenceFileReader,
+        evidenceLimits.minMatchChars,
+      )
+    : undefined;
+  const trustTierEvaluation = trustTierActive
+    ? applyTrustTier({
+        findings: officialFindings,
+        metadataByMergeKey: verificationMetadata,
+        limits: trustTierConfig,
+        ...(evidenceStatusByKey !== undefined ? { evidenceStatusByKey } : {}),
+      })
+    : undefined;
+  const trustTierKeptKeySet =
+    trustTierEvaluation !== undefined && trustTierConfig.mode === "enforce"
+      ? new Set(trustTierEvaluation.kept.map((finding) => findingContentKey(finding)))
+      : undefined;
   const presentationFindings = officialFindings.filter(
-    (finding) => !suppressedKeySet.has(findingContentKey(finding)),
+    (finding) =>
+      !suppressedKeySet.has(findingContentKey(finding)) &&
+      (trustTierKeptKeySet === undefined ||
+        trustTierKeptKeySet.has(findingContentKey(finding))),
   );
   const genericReview = mergeGenericReviewSuppressions(
     outcome.audit.genericReview,
@@ -984,6 +1052,9 @@ async function executeReviewPass(
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),
     ...(severityFilter !== undefined ? { severityFilter } : {}),
     ...(selectionAudit !== undefined ? { findingSelection: selectionAudit } : {}),
+    ...(trustTierEvaluation !== undefined
+      ? { trustTier: trustTierEvaluation.audit }
+      : {}),
     ...(genericReview !== undefined ? { genericReview } : {}),
     ...(pathRepair.repairs.length > 0 ? { pathRepairs: pathRepair.repairs } : {}),
     ...(skillReview !== undefined
@@ -1103,6 +1174,7 @@ async function executeReviewPass(
     skillBashCalls: outcome.skillBashCalls,
     skillTranscriptPaths: persisted.paths,
     ...(verificationMetadata.size > 0 ? { verificationMetadata } : {}),
+    ...(evidenceStatusByKey !== undefined ? { evidenceStatusByKey } : {}),
   };
 }
 

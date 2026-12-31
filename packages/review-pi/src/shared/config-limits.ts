@@ -25,7 +25,10 @@ import {
   type ReviewCategory,
   type ReviewSeverity,
 } from "../contracts/finding.js";
-import { VERIFICATION_REASON_CODES } from "../contracts/verification.js";
+import {
+  VERIFICATION_REASON_CODES,
+  type VerificationReasonCode,
+} from "../contracts/verification.js";
 
 /** 配置文件里 archive 大小单位：MiB（1 MiB = 1,048,576 字节）；内部一律字节 */
 const MIB = 1024 * 1024;
@@ -617,6 +620,35 @@ export interface FindingSelectionScoringLimits {
   readonly duplicatePenalty: number;
 }
 
+export type TrustTierMode = "off" | "shadow" | "enforce";
+
+/**
+ * 呈现层「高可信分层」实验开关（RQ-25 TODO-3）：只作用于中文 tips / MCP 上报
+ * （`reviews_eval.json` / `reviews_submit.json`），不改 `reviews_all.json` / stdout。
+ * 缺省 `mode="off"`，不改变任何默认行为；benchmark 配置保持 `confidence.min=0`。
+ *
+ * 高可信（high）条件（所有已启用的门同时满足，缺省对应离线验证的 H-Standard）：
+ * - `confidence >= minConfidence`；
+ * - `severity ∈ severities`（空数组 = 不限制）；
+ * - `category ∉ excludeCategories`；
+ * - `requireVerified=true` 时必须有 Phase 6 verdict 且 pass=true；Phase 6 未启用时
+ *   本开关整体不生效（fail-open）；
+ * - `allowedReasonCodes` 非空且存在 verdict 时，`reasonCode ∈ allowedReasonCodes`；
+ * - 有效 salience（verdict.salience ?? finding.confidence）`>= minSalience`。
+ *
+ * `mode="shadow"` 只写审计不改变呈现集；`mode="enforce"` 在呈现层隐藏 standard 条目。
+ * 证据接地结果只记录进审计（`evidence`），不参与高可信判定。
+ */
+export interface TrustTierLimits {
+  readonly mode: TrustTierMode;
+  readonly minConfidence: number;
+  readonly severities: readonly ReviewSeverity[];
+  readonly excludeCategories: readonly ReviewCategory[];
+  readonly requireVerified: boolean;
+  readonly allowedReasonCodes: readonly VerificationReasonCode[];
+  readonly minSalience: number;
+}
+
 export interface FindingSelectionLimits {
   readonly enabled: boolean;
   readonly mode: "shadow" | "enforce";
@@ -626,6 +658,7 @@ export interface FindingSelectionLimits {
   readonly minSalienceByReasonCode: Readonly<Record<string, number>>;
   readonly dropReasonCodes: readonly string[];
   readonly scoring: FindingSelectionScoringLimits;
+  readonly trustTier: TrustTierLimits;
 }
 
 export interface VerificationLimits {
@@ -983,6 +1016,16 @@ export const DEFAULT_LIMITS: Limits = {
       ruleValueDefault: 0.5,
       duplicatePenalty: 0.2,
     },
+    // RQ-25 TODO-3：呈现层高可信分层实验开关，缺省关闭（不改变默认输出）。
+    trustTier: {
+      mode: "off",
+      minConfidence: 0.6,
+      severities: ["P0", "P1", "P2"],
+      excludeCategories: ["可读性", "可维护"],
+      requireVerified: true,
+      allowedReasonCodes: ["none"],
+      minSalience: 0.0,
+    },
   },
   verification: {
     contextMode: "clean-pack",
@@ -1149,6 +1192,16 @@ const FINDING_SELECTION_KEYS = [
   "minSalienceByReasonCode",
   "dropReasonCodes",
   "scoring",
+  "trustTier",
+] as const;
+const TRUST_TIER_KEYS = [
+  "mode",
+  "minConfidence",
+  "severities",
+  "excludeCategories",
+  "requireVerified",
+  "allowedReasonCodes",
+  "minSalience",
 ] as const;
 const FINDING_SELECTION_SCORING_KEYS = [
   "weights",
@@ -2147,6 +2200,69 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
     coreCategory: numberOr(weightsObj.coreCategory, "limits.findingSelection.scoring.weights.coreCategory", 0, 1, defaultWeights.coreCategory),
     ruleValue: numberOr(weightsObj.ruleValue, "limits.findingSelection.scoring.weights.ruleValue", 0, 1, defaultWeights.ruleValue),
   };
+  const trustTierObj = optionalObject(
+    findingSelectionObj.trustTier,
+    "limits.findingSelection.trustTier",
+    warnings,
+  );
+  assertKnownKeys(
+    trustTierObj,
+    TRUST_TIER_KEYS,
+    "limits.findingSelection.trustTier",
+    warnings,
+  );
+  const trustTierModeRaw = trustTierObj.mode;
+  if (
+    trustTierModeRaw !== undefined &&
+    trustTierModeRaw !== "off" &&
+    trustTierModeRaw !== "shadow" &&
+    trustTierModeRaw !== "enforce"
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE_NAME}: limits.findingSelection.trustTier.mode must be "off", "shadow" or "enforce"`,
+    );
+  }
+  const trustTierDefaults = DEFAULT_LIMITS.findingSelection.trustTier;
+  const trustTier: TrustTierLimits = {
+    mode: (trustTierModeRaw as TrustTierMode | undefined) ?? trustTierDefaults.mode,
+    minConfidence: numberOr(
+      trustTierObj.minConfidence,
+      "limits.findingSelection.trustTier.minConfidence",
+      0,
+      1,
+      trustTierDefaults.minConfidence,
+    ),
+    severities: enumListOr(
+      trustTierObj.severities,
+      "limits.findingSelection.trustTier.severities",
+      REVIEW_SEVERITIES,
+      trustTierDefaults.severities,
+    ),
+    excludeCategories: enumListOr(
+      trustTierObj.excludeCategories,
+      "limits.findingSelection.trustTier.excludeCategories",
+      REVIEW_CATEGORIES,
+      trustTierDefaults.excludeCategories,
+    ),
+    requireVerified: boolOr(
+      trustTierObj.requireVerified,
+      "limits.findingSelection.trustTier.requireVerified",
+      trustTierDefaults.requireVerified,
+    ),
+    allowedReasonCodes: enumListOr(
+      trustTierObj.allowedReasonCodes,
+      "limits.findingSelection.trustTier.allowedReasonCodes",
+      VERIFICATION_REASON_CODES,
+      trustTierDefaults.allowedReasonCodes,
+    ),
+    minSalience: numberOr(
+      trustTierObj.minSalience,
+      "limits.findingSelection.trustTier.minSalience",
+      0,
+      1,
+      trustTierDefaults.minSalience,
+    ),
+  };
   const findingSelection: FindingSelectionLimits = {
     enabled: boolOr(findingSelectionObj.enabled, "limits.findingSelection.enabled", DEFAULT_LIMITS.findingSelection.enabled),
     mode: (selectionModeRaw as "shadow" | "enforce" | undefined) ?? DEFAULT_LIMITS.findingSelection.mode,
@@ -2198,6 +2314,7 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         DEFAULT_LIMITS.findingSelection.scoring.duplicatePenalty,
       ),
     },
+    trustTier,
   };
 
   const verificationObj = optionalObject(limits.verification, "limits.verification", warnings);
