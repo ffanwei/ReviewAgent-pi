@@ -10,3 +10,15 @@
 - 验收：各方案的召回、精确率、Balanced 与 token 对照报告，以及对后果错误的意见如何处理的说明。
 
 - 待办：见 ticket.md。
+
+## 2026-12-31 · 补漏验证器配工具 experiment（target12）
+
+- 假设：补漏候选拒绝率 87.4%，因为补漏验证器只读 hunk、不能查上下文且要求“不需要未给出的上下文就能成立”；给验证器配工具后应能提高接受率、兜底主检视漏报。
+- 实现：补漏验证器支持 Agent + 工具（get_file/search_code/get_symbol/find_references），工具预算 8 次/单元，耗尽通过 steer 提示收口；审计补 usage/toolCalls；配置开关 `limits.coverage.repair.verifyWithTools` 默认 **false**。
+- target12 r3（网关 tencent/deepseek-v4.1-flash，thinking off，judge deepseek-v4-pro 单轮，0 error）：
+  - 补漏候选 121，验证接受 13（10.7%），baseline 三轮均值 12.6%；failedRequests 1；toolCalls 611。
+  - 验证器 usage：input 660k + output 55k + cacheRead 2.28M ≈ 2.99M；总 token 23.08M vs baseline 三轮均 19.95M（+15.7%）。
+  - judge：P35.3/R31.4/B33.2（findings 116，命中 41，覆盖 GT 44/140）；baseline 三轮均 P31.5/R32.4/B32.0（131/41.3/45.3）。
+  - 首轮 8 并发 judge 遇 Connection error（84/84 失败），4 并发重试仍 64 error，再次重试 0 error 后得到上述结果。
+- 结论：配工具未提高接受率，成本明显上升；judge 单轮 P +2.2/R −1.0/B +1.2 落在波动内，不能归因。默认关闭 `verifyWithTools`。
+- 后续：RQ-11 需要分析验证器判定标准/稳定性（阶段六 + 补漏验证器），以及 needs-context unresolved 的闭环；本实验仅完成工具假设证伪。
