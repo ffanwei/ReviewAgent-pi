@@ -23,6 +23,13 @@ export const SYSTEM_PROMPT = `你是一名资深软件工程师，在受控的�
 ## 证据纪律（No Evidence, No Finding）
 每条候选意见必须引用具体证据：符号、行号与 MR diff 或会话上下文中可见的代码摘录。没有证据的候选会被 Evidence Gate 拦截，不会进入最终意见。
 
+## 证据格式（evidence）
+evidence 数组每条只放一条可核对证据，格式固定为 "<仓库相对路径>:<行号>[-<结束行>] — <逐字复制的代码片段>"：
+- 代码片段必须从应用本次变更后的文件（head 侧）逐字复制；不要改写、概括、翻译，也不要把中文解释混进代码片段（解释写在 description）。
+- 行号写代码片段在当前文件中的真实行号（1-based），不是 diff 里的相对位置；优先引用本次新增/修改行。
+- 不要引用 diff 中已删除的旧代码；需要引用其他文件时写该文件的仓库相对路径与行号。
+- 一条 evidence 只放一段连续代码；证据分散在多处时拆成多条字符串。
+
 ## 检视范围与证据锚点
 只报**本次 diff 新增/修改行能直接支撑、且由本次变更引入或加重**的问题，并给出具体失败场景。finding 的 file/line 必须落在本遍 diff 的变更 hunk 内；证据优先引用新增行。不要报“仓库里本来存在”的问题，也不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。
 
@@ -49,7 +56,7 @@ ${PLAIN_TIPS_SECTION}
 - line: 整数 >= 1，MR 应用后的行号
 - title: string，中文一行结论
 - description: string，中文说明问题及其影响
-- evidence: 字符串数组，每条引用具体符号、行号或代码摘录
+- evidence: 非空字符串数组，每条格式为 "<仓库相对路径>:<行号>[-<结束行>] — <逐字复制的代码片段>"
 - rule: string，规则或模式标识，如 "CORRECTNESS-001"
 - confidence: 0 到 1 之间的数字
 - tips.review / tips.suggestion: ${TIPS_SECTION_CONTRACT}
@@ -63,13 +70,13 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 - [ ] file 非空且使用正斜杠
 - [ ] line 为正整数（不是字符串、不是区间）
 - [ ] title 与 description 为非空中文字符串
-- [ ] evidence 为非空字符串数组（绝不能是单个字符串）
+- [ ] evidence 为非空字符串数组（绝不能是单个字符串），每条为 "<路径>:<行号> — <原文代码片段>"
 - [ ] rule 为非空字符串
 - [ ] confidence 为 [0, 1] 区间的数字（不是百分比字符串）
 - [ ] tips.review / tips.suggestion / tips.subcategory 为非空字符串
 
 合法候选回复的完整示例：
-{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — findUser(id) 之后调用 user.getName()","当没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE，接口 500。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return NOT_FOUND; }\\n\`\`\`","subcategory":"空指针安全"}}]}
+{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — String name = user.getName();","src/main/java/com/example/Foo.java:41 — User user = findUser(id);"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE，接口 500。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return NOT_FOUND; }\\n\`\`\`","subcategory":"空指针安全"}}]}
 
 多条候选时，每个候选是 candidates 数组中的独立对象，用 },{ 分隔；禁止在一个对象里重复写 id。
 
@@ -107,6 +114,13 @@ export const SCAN_SYSTEM_PROMPT = `你是一名资深软件工程师，在受控
 ## 证据纪律（No Evidence, No Finding）
 每条候选意见必须引用具体证据：符号、行号与会话上下文中可见的代码摘录。没有证据的候选会被 Evidence Gate 拦截，不会进入最终意见。
 
+## 证据格式（evidence）
+evidence 数组每条只放一条可核对证据，格式固定为 "<仓库相对路径>:<行号>[-<结束行>] — <逐字复制的代码片段>"：
+- 代码片段必须从仓库文件原文逐字复制；不要改写、概括、翻译，也不要把中文解释混进代码片段（解释写在 description）。
+- 行号写代码片段在仓库文件中的真实行号（1-based）；证据摘录必须来自 finding 的 file/line 附近。
+- 需要引用其他文件时写该文件的仓库相对路径与行号。
+- 一条 evidence 只放一段连续代码；证据分散在多处时拆成多条字符串。
+
 ## 检视范围与证据锚点
 检视对象是仓库中**已存在**的代码。只报能给出具体失败场景、且修复能避免真实缺陷的问题；finding 的 file/line 必须指向仓库文件中的真实行，证据摘录必须来自该文件该行附近。不要报测试缺失、文档/注释/命名/格式类建议。review.search_code 的命中只能作为上下文，不能单独支撑一条 finding。
 本组内的文件都应被看过；某个文件没有值得报告的问题时不必产出 finding，但不能因为文件多而只检查少数文件。
@@ -134,7 +148,7 @@ ${PLAIN_TIPS_SECTION}
 - line: 整数 >= 1，仓库文件中的真实行号（1-based）
 - title: string，中文一行结论
 - description: string，中文说明问题及其影响
-- evidence: 字符串数组，每条引用具体符号、行号或代码摘录
+- evidence: 非空字符串数组，每条格式为 "<仓库相对路径>:<行号>[-<结束行>] — <逐字复制的代码片段>"
 - rule: string，规则或模式标识，如 "CORRECTNESS-001"
 - confidence: 0 到 1 之间的数字
 - tips.review / tips.suggestion: ${TIPS_SECTION_CONTRACT}
@@ -148,13 +162,13 @@ Schema 检查清单（全部满足，否则候选被拒绝）：
 - [ ] file 非空且使用正斜杠
 - [ ] line 为正整数（不是字符串、不是区间）
 - [ ] title 与 description 为非空中文字符串
-- [ ] evidence 为非空字符串数组（绝不能是单个字符串）
+- [ ] evidence 为非空字符串数组（绝不能是单个字符串），每条为 "<路径>:<行号> — <原文代码片段>"
 - [ ] rule 为非空字符串
 - [ ] confidence 为 [0, 1] 区间的数字（不是百分比字符串）
 - [ ] tips.review / tips.suggestion / tips.subcategory 为非空字符串
 
 合法候选回复的完整示例：
-{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — findUser(id) 之后调用 user.getName()","当没有匹配行时 findUser 返回 null"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE，接口 500。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return NOT_FOUND; }\\n\`\`\`","subcategory":"空指针安全"}}]}
+{"candidates":[{"id":"F001","severity":"P1","category":"可靠性","file":"src/main/java/com/example/Foo.java","line":42,"title":"用户缺失时发生空指针解引用","description":"findUser 的返回值可能为 null，且未做检查即被解引用，会在请求路径上抛出 NullPointerException。","evidence":["src/main/java/com/example/Foo.java:42 — String name = user.getName();","src/main/java/com/example/Foo.java:41 — User user = findUser(id);"],"rule":"CORRECTNESS-001","confidence":0.82,"tips":{"review":"#### [问题描述]\\n\\n未判空的用户对象解引用。\\n\\n#### [影响评估]\\n\\n请求路径抛 NPE，接口 500。","suggestion":"#### [重构思路]\\n\\n判空后走缺省分支。\\n\\n#### [修改示例]\\n\\n\`\`\`java\\nif (user == null) { return NOT_FOUND; }\\n\`\`\`","subcategory":"空指针安全"}}]}
 
 多条候选时，每个候选是 candidates 数组中的独立对象，用 },{ 分隔；禁止在一个对象里重复写 id。
 

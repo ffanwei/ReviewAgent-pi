@@ -428,3 +428,48 @@ test("F-04 drop：文件不可读 fail-open（unverifiable 不拒绝）", () => 
   expect(out.rejections).toEqual([]);
   expect(out.evidenceGrounding).toMatchObject({ unverifiable: 1, dropped: 0 });
 });
+
+test("F-04 drop：跨文件 evidence 可通过 fileText(citedPath) 核对并放行", () => {
+  const out = applyCandidateGate({
+    candidates: [
+      {
+        ...VALID_CANDIDATE,
+        evidence: ["src/Other.java:1 — const external = helper(alpha);"],
+      },
+    ],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+    evidence: {
+      mode: "drop",
+      minMatchChars: 30,
+      fileText: (file) =>
+        file === "src/Other.java" ? "const external = helper(alpha);\n" : GROUNDED_FILE,
+    },
+  });
+  expect(out.findings.map((finding) => finding.id)).toEqual(["F001"]);
+  expect(out.rejections).toEqual([]);
+  expect(out.evidenceGrounding).toMatchObject({ grounded: 1, unverified: 0, dropped: 0 });
+});
+
+test("F-04 drop：跨文件 cited file 不可读按 unverifiable fail-open", () => {
+  const out = applyCandidateGate({
+    candidates: [
+      {
+        ...VALID_CANDIDATE,
+        evidence: ["src/Other.java:1 — const external = helper(alpha);"],
+      },
+    ],
+    verdicts: verdicts({ F001: { pass: true, reason: "" } }),
+    emittedIds: new Set(),
+    round: 1,
+    evidence: {
+      mode: "drop",
+      minMatchChars: 30,
+      fileText: (file) => (file === "src/Foo.java" ? GROUNDED_FILE : null),
+    },
+  });
+  expect(out.findings).toHaveLength(1);
+  expect(out.rejections).toEqual([]);
+  expect(out.evidenceGrounding).toMatchObject({ unverifiable: 1, dropped: 0 });
+});

@@ -57,6 +57,16 @@ test("SYSTEM_PROMPT 可安全装配（非空、无首尾空白、点名六阶段
   }
 });
 
+test("两份系统提示都要求 evidence 使用标准行号+逐字代码格式", () => {
+  for (const prompt of [SYSTEM_PROMPT, SCAN_SYSTEM_PROMPT, BALANCED_SYSTEM_PROMPT, SCAN_BALANCED_SYSTEM_PROMPT]) {
+    expect(prompt).toContain("## 证据格式（evidence）");
+    expect(prompt).toContain("<仓库相对路径>:<行号>[-<结束行>] — <逐字复制的代码片段>");
+    expect(prompt).toContain("不要改写、概括、翻译");
+  }
+  expect(SYSTEM_PROMPT).toContain("应用本次变更后的文件（head 侧）逐字复制");
+  expect(SCAN_SYSTEM_PROMPT).toContain("从仓库文件原文逐字复制");
+});
+
 test("SCAN_SYSTEM_PROMPT：既有仓库语义，不复用 MR 的变更措辞", () => {
   expect(SCAN_SYSTEM_PROMPT.trim().length).toBeGreaterThan(0);
   expect(SCAN_SYSTEM_PROMPT).toBe(SCAN_SYSTEM_PROMPT.trim());

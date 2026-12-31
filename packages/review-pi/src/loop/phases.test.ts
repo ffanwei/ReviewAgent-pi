@@ -67,6 +67,17 @@ test("Phase 5（MR / repo）都要求 tips 用简单直白的中文（ADR-0127�
   }
 });
 
+test("Phase 5（MR / repo）都要求 evidence 使用标准行号+逐字代码格式", () => {
+  for (const instruction of [
+    PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+    SCAN_PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],
+  ]) {
+    expect(instruction).toContain('<仓库相对路径>:<行号>[-<结束行>] — <逐字复制的代码片段>');
+    expect(instruction).toContain("代码必须逐字来自当前文件原文");
+    expect(instruction).toContain("行号用当前文件真实行号");
+  }
+});
+
 test("Phase 5 示例演示两条候选的数组边界", () => {
   for (const instruction of [
     PHASE_INSTRUCTIONS[CANDIDATES_PHASE_INDEX],

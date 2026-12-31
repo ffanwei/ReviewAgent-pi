@@ -252,6 +252,10 @@ function groundCandidate(
     candidate as { evidence?: unknown },
     fileText,
     options.minMatchChars,
+    {
+      ...(typeof file === "string" ? { file } : {}),
+      readFile: options.fileText,
+    },
   );
 }
 
