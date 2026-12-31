@@ -391,3 +391,60 @@ test("review-run + phase6-refute-ranked enforce：选择结果成为 reviews_all
   expect(exports.findings).toHaveLength(1);
   expect(exports.findings[0]?.title).toContain("parseArray");
 });
+test("RQ-23 阶段六验证预算：软收敛提示在耗尽前注入，且不阻断裁决", async () => {
+  const runsRoot = mkdtempSync(path.join(tmpdir(), "review-pi-refute-soft-budget-"));
+  tempDirs.push(runsRoot);
+  const baseReplies = script();
+  const verifierToolReply: FakeReply = {
+    toolCalls: [
+      {
+        id: "verify-call-1",
+        name: "review_get_file",
+        arguments: { path: DIFF_FILE },
+      },
+    ],
+    usage: { promptTokens: 10, completionTokens: 2, cacheReadTokens: 0 },
+  };
+  const scripted = fakeFetch([...baseReplies.slice(0, 5), verifierToolReply, baseReplies[5]!]);
+  const baseRuntime = runtime("enforce");
+  const lowBudgetRuntime: ReviewRuntime = {
+    ...baseRuntime,
+    limits: {
+      ...baseRuntime.limits,
+      verification: {
+        ...baseRuntime.limits.verification,
+        toolBudgetPerCandidate: 0,
+        toolBudgetPerCandidateHighRisk: 0,
+        toolBudgetPerShardBase: 1,
+        toolBudgetPerShardPerDeep: 0,
+        toolBudgetMinPerShard: 1,
+        toolBudgetMaxPerShard: 1,
+        toolBudgetSizeBonus: { small: 0, medium: 0, large: 0 },
+        toolBudgetPerPrBase: 1,
+        toolBudgetPerPrPerDeep: 0,
+        toolBudgetMaxPerPr: 1,
+      },
+    },
+  };
+  const result = await runReview({
+    runtime: lowBudgetRuntime,
+    caseId: "REFUTE-SOFT-BUDGET",
+    repoPath: repoFixturePath("sample"),
+    diff: goldenFixture("vul4j-1.diff"),
+    issueDescription: "test",
+    apiKey: "offline-test",
+    fetch: scripted.fetch,
+    runsRoot,
+    rep: 1,
+    ruleSkillLoader: async () => [],
+  });
+  const auditDoc = JSON.parse(readFileSync(result.auditPath, "utf8")) as {
+    verification?: { toolBudget?: number; toolCalls?: number; budgetExhausted?: boolean };
+    requests?: unknown[];
+  };
+  expect(auditDoc.verification?.toolBudget).toBe(1);
+  expect(auditDoc.verification?.toolCalls).toBe(1);
+  expect(auditDoc.verification?.budgetExhausted).toBe(false);
+  expect(JSON.stringify(auditDoc.requests ?? [])).toContain("Verification tool budget notice");
+});
+

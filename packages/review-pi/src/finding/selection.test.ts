@@ -7,7 +7,10 @@ import {
   applyFindingSelection,
   buildVerificationPack,
   computeVerificationDepth,
+  computeVerificationToolBudget,
+  isHighRiskVerificationCandidate,
   mergeVerificationMetadata,
+  shouldWarnVerificationBudget,
 } from "./selection.js";
 
 const verificationLimits = DEFAULT_REVIEW_RUNTIME.limits.verification;
@@ -130,6 +133,184 @@ describe("ADR-0157 分层核验与选择层（纯函数）", () => {
     });
     expect(tiny.packJson.length).toBeLessThanOrEqual(2_000 + 200);
     expect(tiny.contextTruncated).toBe(true);
+  });
+
+  test("RQ-23 buildVerificationPack：超限时优先候选锚定 hunk 与关键事实，而非从头截断", () => {
+    const hugeA = Array.from({ length: 1200 }, (_, index) => `+const a${String(index)} = ${String(index)};`);
+    const bHunk = [
+      "@@ -90,40 +90,40 @@",
+      ...Array.from({ length: 40 }, (_, index) => {
+        const line = 90 + index;
+        return line === 100 ? "+const candidateAnchor = targetLineUnique();" : `+const b${String(index)} = ${String(index)};`;
+      }),
+    ];
+    const diff = [
+      "diff --git a/src/A.java b/src/A.java",
+      "--- a/src/A.java",
+      "+++ b/src/A.java",
+      "@@ -1,600 +1,1200 @@",
+      ...hugeA,
+      "diff --git a/src/B.java b/src/B.java",
+      "--- a/src/B.java",
+      "+++ b/src/B.java",
+      ...bHunk,
+    ].join("\n");
+    const candidateA = {
+      id: "F000",
+      severity: "P2",
+      category: "可维护",
+      file: "src/A.java",
+      line: 1,
+      title: "候选在第一个大文件",
+      description: "说明",
+      evidence: ["src/A.java:1 const a0 = 0;"],
+      rule: "MAINT-001",
+      confidence: 0.8,
+    };
+    const candidate = {
+      id: "F001",
+      severity: "P1",
+      category: "可靠性",
+      file: "src/B.java",
+      line: 100,
+      title: "候选在第二个文件",
+      description: "说明",
+      evidence: ["src/B.java:100 const candidateAnchor = targetLineUnique();"],
+      rule: "REL-001",
+      confidence: 0.9,
+    };
+    const pack = buildVerificationPack({
+      candidates: [candidateA, candidate],
+      diff,
+      round: 1,
+      phase4Facts: "KEY_FACT: candidateAnchor at src/B.java:100",
+      reviewPriority: "precision",
+      limits: { ...verificationLimits, contextPackMaxChars: 3_000 },
+    });
+    expect(pack.contextTruncated).toBe(true);
+    expect(pack.packJson.length).toBeLessThanOrEqual(3_000);
+    expect(pack.packJson).toContain("targetLineUnique");
+    expect(pack.packJson).toContain("KEY_FACT");
+  });
+
+  test("RQ-23 buildVerificationPack：单个超大 hunk 截取候选行附近窗口并保留候选行", () => {
+    const lines = Array.from({ length: 500 }, (_, index) => {
+      const line = 1 + index;
+      return line === 250 ? "+const hugeHunkAnchor = markerAtLine250();" : `+const line${String(line)} = ${String(line)};`;
+    });
+    const diff = [
+      "diff --git a/src/Huge.java b/src/Huge.java",
+      "--- a/src/Huge.java",
+      "+++ b/src/Huge.java",
+      "@@ -1,250 +1,500 @@",
+      ...lines,
+    ].join("\n");
+    const candidate = {
+      id: "F002",
+      severity: "P0",
+      category: "安全",
+      file: "src/Huge.java",
+      line: 250,
+      title: "大 hunk 候选",
+      description: "说明",
+      evidence: ["src/Huge.java:250 const hugeHunkAnchor = markerAtLine250();"],
+      rule: "SEC-001",
+      confidence: 0.9,
+    };
+    const pack = buildVerificationPack({
+      candidates: [candidate],
+      diff,
+      round: 1,
+      phase4Facts: "KEY_FACT_HUGE",
+      reviewPriority: "precision",
+      limits: { ...verificationLimits, contextPackMaxChars: 2_500 },
+    });
+    expect(pack.contextTruncated).toBe(true);
+    expect(pack.packJson.length).toBeLessThanOrEqual(2_500);
+    expect(pack.packJson).toContain("markerAtLine250");
+  });
+
+  test("RQ-23 computeVerificationToolBudget：单候选/高风险/deep 预算生效并受 shard/PR 约束", () => {
+    const highRisk = {
+      id: "F001",
+      severity: "P0",
+      category: "安全",
+      file: "src/A.java",
+      line: 1,
+      rule: "SEC-001",
+    };
+    const normal = {
+      id: "F002",
+      severity: "P2",
+      category: "可维护",
+      file: "src/B.java",
+      line: 2,
+      rule: "MAINT-001",
+    };
+    const light = {
+      id: "F003",
+      severity: "P3",
+      category: "可维护",
+      file: "src/C.java",
+      line: 3,
+      rule: "MAINT-002",
+    };
+    const depths = new Map([
+      ["F001", "deep" as const],
+      ["F002", "deep" as const],
+      ["F003", "light" as const],
+    ]);
+    expect(isHighRiskVerificationCandidate(highRisk, verificationLimits, "Low")).toBe(true);
+    expect(isHighRiskVerificationCandidate(normal, verificationLimits, "Low")).toBe(false);
+    const budget = computeVerificationToolBudget({
+      candidates: [highRisk, normal, light],
+      depthsById: depths,
+      limits: verificationLimits,
+      riskClass: "Low",
+      round: 1,
+      files: 10,
+      changedLines: 100,
+    });
+    expect(budget.deepCount).toBe(2);
+    expect(budget.candidateBudget).toBe(5);
+    expect(budget.shardBudget).toBe(9);
+    expect(budget.perPrBudget).toBe(10);
+    expect(budget.effectiveBudget).toBe(9);
+  });
+
+  test("RQ-23 computeVerificationToolBudget：高风险候选可放大有效预算，但不超过 perPr 上限", () => {
+    const candidates = Array.from({ length: 5 }, (_, index) => ({
+      id: `F00${String(index + 1)}`,
+      severity: "P0",
+      category: "安全",
+      file: `src/A${String(index)}.java`,
+      line: 1,
+      rule: "SEC-001",
+    }));
+    const depths = new Map(candidates.map((candidate) => [candidate.id, "deep" as const]));
+    const small = computeVerificationToolBudget({
+      candidates,
+      depthsById: depths,
+      limits: verificationLimits,
+      riskClass: "Low",
+      round: 1,
+      files: 3,
+      changedLines: 100,
+    });
+    expect(small.candidateBudget).toBe(15);
+    // 单候选预算抬高 shard 基础预算，但不超过 maxPerShard=12（small bonus=0）
+    expect(small.shardBudget).toBe(12);
+    expect(small.perPrBudget).toBe(16);
+    expect(small.effectiveBudget).toBe(12);
+  });
+
+  test("RQ-23 shouldWarnVerificationBudget：剩余预算进入保留区间才提示", () => {
+    expect(shouldWarnVerificationBudget(7, 10)).toBe(false);
+    expect(shouldWarnVerificationBudget(8, 10)).toBe(true);
+    expect(shouldWarnVerificationBudget(10, 10)).toBe(false);
+    expect(shouldWarnVerificationBudget(2, 4)).toBe(false);
+    expect(shouldWarnVerificationBudget(3, 4)).toBe(true);
+    expect(shouldWarnVerificationBudget(0, 0)).toBe(false);
   });
 
   test("applyFindingSelection：硬丢、reasonCode 配置丢、精确去重、tie-break 与 unverified 留痕", () => {

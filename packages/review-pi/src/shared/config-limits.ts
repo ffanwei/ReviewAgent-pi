@@ -1029,7 +1029,7 @@ export const DEFAULT_LIMITS: Limits = {
   },
   verification: {
     contextMode: "clean-pack",
-    contextPackMaxChars: 32_000,
+    contextPackMaxChars: 64_000,
     confidenceScale: "legacy",
     confidenceCalibration: "identity",
     deepConfidenceBelow: 0.75,

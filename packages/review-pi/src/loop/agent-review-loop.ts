@@ -9,7 +9,13 @@ import type {
   VerificationMetadata,
   VerificationVerdictRecord,
 } from "../contracts/verification.js";
-import { buildVerificationPack, computeVerificationDepth, metadataFromVerdict } from "../finding/selection.js";
+import {
+  buildVerificationPack,
+  computeVerificationDepth,
+  computeVerificationToolBudget,
+  metadataFromVerdict,
+  shouldWarnVerificationBudget,
+} from "../finding/selection.js";
 import type { LlmMessage, LlmUsage } from "../contracts/llm.js";
 import { buildRunId } from "../audit/audit-writer.js";
 import { sessionAttachRunId, sessionEmit } from "../observability/session-record.js";
@@ -1802,37 +1808,23 @@ export async function runAgentReviewLoop(
     });
     roundVerificationDepths = pack.depthsById;
     roundContextTruncated = pack.contextTruncated;
-    let deepCount = 0;
-    for (const depth of pack.depthsById.values()) {
-      if (depth === "deep") {
-        deepCount += 1;
-      }
-    }
     const diffStats = diffStatsOf(inputs.mrDiff ?? "");
-    const sizeBonus =
-      diffStats.files > verifierLimits.sizeMediumMaxFiles ||
-      diffStats.changedLines > verifierLimits.sizeLargeChangedLines
-        ? verifierLimits.toolBudgetSizeBonus.large
-        : diffStats.files > verifierLimits.sizeSmallMaxFiles
-          ? verifierLimits.toolBudgetSizeBonus.medium
-          : verifierLimits.toolBudgetSizeBonus.small;
-    const shardRaw =
-      verifierLimits.toolBudgetPerShardBase +
-      Math.ceil(verifierLimits.toolBudgetPerShardPerDeep * deepCount);
-    const shardBudget =
-      Math.max(
-        verifierLimits.toolBudgetMinPerShard,
-        Math.min(verifierLimits.toolBudgetMaxPerShard, shardRaw),
-      ) + sizeBonus;
-    const perPrBudget = Math.min(
-      verifierLimits.toolBudgetMaxPerPr,
-      verifierLimits.toolBudgetPerPrBase + verifierLimits.toolBudgetPerPrPerDeep * deepCount,
-    );
-    const effectiveBudget = Math.max(0, Math.min(shardBudget, perPrBudget));
+    const verificationBudget = computeVerificationToolBudget({
+      candidates: roundCandidates,
+      depthsById: pack.depthsById,
+      limits: verifierLimits,
+      ...(roundRiskClass !== undefined ? { riskClass: roundRiskClass } : {}),
+      round,
+      files: diffStats.files,
+      changedLines: diffStats.changedLines,
+    });
+    const effectiveBudget = verificationBudget.effectiveBudget;
     roundVerifierToolBudget = effectiveBudget;
     roundVerifierToolCalls = 0;
     roundBudgetExhausted = false;
     let verifierBudgetUsed = 0;
+    let verifierSoftWarned = false;
+    let steerVerifier: (message: AgentMessage) => void = () => undefined;
     const lookupCache = new Map<string, string>();
 
     const verifierTools = buildAgentTools(inputs.toolkit, {
@@ -1856,6 +1848,22 @@ export async function runAgentReviewLoop(
             resultSummary: text,
           });
           return { kind: "skip", text };
+        }
+        if (
+          effectiveBudget > 0 &&
+          !verifierSoftWarned &&
+          shouldWarnVerificationBudget(verifierBudgetUsed, effectiveBudget)
+        ) {
+          verifierSoftWarned = true;
+          const remaining = effectiveBudget - verifierBudgetUsed;
+          steerVerifier({
+            role: "user",
+            content:
+              `Verification tool budget notice: ${String(verifierBudgetUsed)}/${String(effectiveBudget)} calls used, ${String(remaining)} remaining. ` +
+              "Stop expanding tool exploration; reuse VerificationPack and already-loaded lookups. " +
+              "Output verdicts from current evidence and default KEEP when there is no concrete counter-evidence.",
+            timestamp: Date.now(),
+          });
         }
         if (verifierBudgetUsed >= effectiveBudget) {
           roundBudgetExhausted = true;
@@ -2027,6 +2035,7 @@ export async function runAgentReviewLoop(
       },
     });
 
+    steerVerifier = (message) => verifier.steer(message);
     const instruction = buildRefutePhase6Instruction(reviewPriority);
     let promptMessage: AgentMessage = {
       role: "user",

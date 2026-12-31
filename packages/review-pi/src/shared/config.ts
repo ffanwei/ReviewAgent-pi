@@ -1115,12 +1115,12 @@ ${excludeGlobLines}
     // Phase 6 独立反驳核验（priorityExperiment 为 phase6-refute、phase6-refute-ranked、
     // phase6-refute-ranked-precision、precision-broad-scope 或 precision-neutral-scope 时生效）。
     // contextMode=clean-pack：验证会话只带结构化 VerificationPack；history 仅作对照。
-    // contextPackMaxChars 超限优先保留候选 hunk 并标记 contextTruncated。
+    // contextPackMaxChars（RQ-23：64k；超限优先保留候选锚定 hunk 与关键事实并标记 contextTruncated）。
     // confidenceScale / confidenceCalibration 为刻度与校准版本标识（首版 legacy / identity）。
     // deepConfidenceBelow 及 highRiskCategories / highRiskRulePrefixes 命中时强制 deep 核验。
     "verification": {
       "contextMode": "clean-pack",
-      "contextPackMaxChars": 32000,
+      "contextPackMaxChars": 64000,
       "confidenceScale": "legacy",
       "confidenceCalibration": "identity",
       "deepConfidenceBelow": 0.75,

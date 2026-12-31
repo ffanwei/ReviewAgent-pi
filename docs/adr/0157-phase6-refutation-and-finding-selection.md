@@ -176,3 +176,10 @@
 - **口径说明**：0.4 及以下几乎等同不过滤（平均 B≈34.0）；benchmark/召回评测若需完全 unfiltered 口径，
   仍应显式配置 `limits.confidence.min: 0`。
 - **回滚**：`limits.confidence.min: 0`（不过滤）或 `0.55`（回到 2026-12-29 口径）。
+
+## 修订（2026-12-31，RQ-23 VerificationPack 与验证预算）
+
+- `limits.verification.contextPackMaxChars` 缺省 32,000 → **64,000**。依据（历史 AACR full139 网关三轮的 634 个可重建 VerificationPack 离线模拟，不重跑模型/judge）：超限时改为优先保留候选锚定 hunk/关键事实并按候选置信度选 hunk，32k 下截断 26/25/28；48k 下 3/6/3；64k 下 0/0/0。平均 pack 约 21.3k 字符，64k 仅影响极少数超长 pack，token 增量很小。
+- `buildVerificationPack` 超限路径优先候选行覆盖/最近 hunk（候选按严重度/置信度排序），单个超大 hunk 截取候选行附近窗口；fast path（未超限）保持原字节输出。
+- Phase 6 工具预算正式纳入 `toolBudgetPerCandidate` / `toolBudgetPerCandidateHighRisk`（高风险：riskClass=High、高风险类别/规则前缀、P0–P1；deep 候选按 2/3 次累计），并与 shard/PR 预算取更小值；预算耗尽前（剩余 ≤20% 且 ≤2 次）通过 `agent.steer()` 注入收敛提示，硬耗尽行为不变（默认 KEEP 并审计 `budgetExhausted=true`）。
+

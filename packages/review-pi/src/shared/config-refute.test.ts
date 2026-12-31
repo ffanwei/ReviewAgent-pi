@@ -42,6 +42,7 @@ test("ADR-0157 配置缺省为 Phase 6 + 选择层 enforce（仅 precision 档�
   expect(defaults.limits.findingSelection.minSalienceByReasonCode).toEqual({});
   expect(defaults.limits.findingSelection.dropReasonCodes).toEqual([]);
   expect(defaults.limits.verification.contextMode).toBe("clean-pack");
+  expect(defaults.limits.verification.contextPackMaxChars).toBe(64_000);
   expect(defaults.limits.verification.deepConfidenceBelow).toBe(0.75);
 
   const configured = load(`{
