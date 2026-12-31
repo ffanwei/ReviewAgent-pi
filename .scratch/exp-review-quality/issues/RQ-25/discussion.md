@@ -35,3 +35,14 @@
   - AACR 分语言（H-Standard）：C++ P37.1（47.7 条/轮）、Rust P26.9（8.7）、TypeScript P39.6（48.0）、Python P48.6（37.0）、PHP P75.0（4.0，小样本）；H-Strict Rust 仅 14.3%。
 - 结论：三轮逐轮方向一致且规则增益存在，但 PR 级/分语言波动大，AACR 高可信精度仍约 43–46%，不能自称“高可信已可靠”；规则只能作为候选，待生产样本/人工标注验证后再定默认，不能直接替代全部输出。TODO-2 离线部分完成。
 - 产物：`.scratch/exp-review-quality/research/20261231-high-trust-rule-v1-validation.{py,md,json}`。
+
+## 2026-12-31 · AACR vs CRB 语言分层诊断
+
+- 数据：AACR full139 三轮 + CRB noskip 三轮；不重跑模型/judge。CRB 13 条 `language=null` 按 diff 扩展名推断（Discourse 10→Ruby、sentry 2→Python/混合、keycloak 1→Java）。
+- 语言组成：AACR 10 语言（C16/C++24/C#8/Go16/Java20/JS8/PHP5/Python18/Rust5/TS19）；CRB 5 语言（TS10/Go10/Java10/Python10/Ruby10）。共享仅 Go/Java/Python/TypeScript（AACR 73/139 PR、CRB 40/50 PR）；AACR 独有 66 PR(47.5%)、CRB 独有 Ruby 10 PR(20%)。
+- 语言组成不是主因：共享语言池化 AACR P/R/B 33.3/40.1/36.4（全量 32.9/38.1/35.3）、CRB core 22.0/75.0/50.6（全量 22.1/74.5/50.6）；AACR 按 CRB 共享语言 PR 重加权 33.6/40.7/36.5。
+- 置信度刻度无语言偏移：各语言均置信度约 0.60–0.68；AUC 差异大：AACR 0.515(Java)–0.657(Python)，Rust 0.38（5 PR，反向）；CRB 0.614(Java)–0.727(Go)/0.762(Ruby)。低→高置信度精确率：AACR Java 30.4→25.8、Rust 25.8→17.5（反向）、Go 38.1→43.2（平）、Python 16.5→38.5、TS 27.3→37.4；CRB 共享语言 10–13→18–35（Ruby 8.1→30.5）。
+- 高可信规则：H-Standard AACR 各语言 ΔP 均正（+4.2~+24.1pp），但绝对值 Rust26.9/C++37.1/TS39.6/Go45.5/Python48.6；CRB 各语言 32.7–44.9（ΔP +14.6~+20.8）。H-Strict AACR Python60.9/Go51.2/Java51.5，但 Rust14.3（−5.5pp）与 C++37.5 低；CRB 55.2–64.3。小语种样本（Rust5/C#8/PHP5，CRB 每语言10）不足以定阈值。
+- 结构：Java 在两集 P3（46.0 vs 46.3%）与可读维护（41.9 vs 41.5%）几乎相同但置信度方向不同；Rust 可读维护54.1%、reasonCode=none 仅38.7%；CRB Ruby 无专门语言规则文本但 AUC .762/H-Strict P55.3。
+- 结论：语言组成解释力小，benchmark GT/judge 差异为主；但语言是置信度过滤的重要分层维度。高可信规则保持全局 H-Standard/H-Strict，语言仅作分层报告/监控；不要从 5–10 PR 小语种拟合阈值；AACR Java/Rust/Go 不应仅凭 confidence 升为高可信；若要分语言阈值仅考虑 Python/TS 等样本足且方向一致的语言。
+- 产物：`.scratch/exp-review-quality/research/20261231-language-stratified-diagnostic.{py,md,json}`。
