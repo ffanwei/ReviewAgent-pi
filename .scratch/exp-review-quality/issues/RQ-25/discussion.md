@@ -46,3 +46,18 @@
 - 结构：Java 在两集 P3（46.0 vs 46.3%）与可读维护（41.9 vs 41.5%）几乎相同但置信度方向不同；Rust 可读维护54.1%、reasonCode=none 仅38.7%；CRB Ruby 无专门语言规则文本但 AUC .762/H-Strict P55.3。
 - 结论：语言组成解释力小，benchmark GT/judge 差异为主；但语言是置信度过滤的重要分层维度。高可信规则保持全局 H-Standard/H-Strict，语言仅作分层报告/监控；不要从 5–10 PR 小语种拟合阈值；AACR Java/Rust/Go 不应仅凭 confidence 升为高可信；若要分语言阈值仅考虑 Python/TS 等样本足且方向一致的语言。
 - 产物：`.scratch/exp-review-quality/research/20261231-language-stratified-diagnostic.{py,md,json}`。
+
+## 2026-12-31 · P0 离线规则模拟（通道/抑制/高可信分层）
+
+- 数据与口径：AACR full139 三轮 + CRB noskip 三轮，复用 judge 结果/audit，不重跑模型；三轮均值；CRB 为 core profile candidate 近似口径。当前生产默认：`confidence.min=0.5`、`genericReview.suppress=[P3 可读性/可维护]`；tips/MCP 生效，reviews_en/stdout 只受 confidence 门。
+- 结果（AACR / CRB core）：
+  - 生产默认 tips/MCP（conf>=0.5 + 抑制P3可读维护）：P/R/B 37.9/28.3/32.4，530.7 条/轮；CRB P/R/F1/F2 27.8/66.7/39.3/52.1，414.0 条/轮（与 P0-A 相同）。
+  - 生产默认 reviews_en/stdout（conf>=0.5 未抑制）：AACR 33.3/35.2/34.2（763.0 条/轮）；CRB 23.3/72.6/35.2/51.0（539.0 条/轮）。
+  - P0-A 全通道抑制 P3 可读维护（conf0.5 不变）：相对 reviews_en/stdout，AACR P +4.6pp、B −1.8、输出 −232.3 条/轮（−30%）；CRB P +4.5pp、F2 +1.1pp、输出 −125.0 条/轮（−23%）。对当前 tips/MCP 无变化。
+  - P0-A+ 全通道抑制全部可读维护：相对 P0-A AACR P +0.9/B −1.0/−44.7 条；CRB P −0.3/F2 −3.2，不建议扩大。
+  - 全通道 conf>=0.6 + 抑制P3可读维护：AACR 39.7/21.6/28.0（383.3 条/轮）；CRB 34.1/56.3/42.4/49.8（288.3 条/轮）。
+  - P0-B H-Standard：AACR 42.9/15.5/22.8（263.3 条/轮）；CRB 39.9/43.7/41.7/42.9（185.0 条/轮）。
+  - P0-C H-Strict：AACR 45.7/7.3/12.6（116.7 条/轮）；CRB 59.4/18.6/28.3/21.5（55.7 条/轮）。
+  - H-Wide（P0–P3，仅排除P3可读维护）：AACR 41.6/17.5/24.6（295.0）；CRB 39.3/50.6/44.2/47.8（219.0）。
+- 结论：先确认生产误报来自哪个通道；若来自 reviews_en/stdout，P0-A 是低风险止血（AACR/CRB 精度均 +4.5pp 左右、输出减 23–30%）；若来自 tips/MCP，P0-A 无变化，只能在 H-Standard/H-Strict 分层或阈值中取舍。H-Standard/H-Strict 仅作分层候选，不替代全部输出、不直接改默认；语言仍只作监控维度。
+- 产物：`.scratch/exp-review-quality/research/20261231-p0-offline-rule-simulation.{py,md,json}`。
