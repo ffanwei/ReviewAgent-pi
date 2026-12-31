@@ -8,7 +8,12 @@
 // - 未被回填的 hunk 一律 `not-reached`，不得静默成「已审」。
 
 /** 单个 hunk 的覆盖状态 */
-export type CoverageStatus = "candidate" | "no-issue" | "not-reached";
+export type CoverageStatus =
+  | "candidate"
+  | "no-issue"
+  | "candidate-rejected"
+  | "unresolved"
+  | "not-reached";
 
 /** `not-reached` 的机读原因（封闭枚举；顺序 = 报告顺序） */
 export const NOT_REACHED_CAUSES = [
@@ -77,6 +82,8 @@ export interface CoverageCounts {
   readonly hunks: number;
   readonly candidate: number;
   readonly noIssue: number;
+  readonly candidateRejected: number;
+  readonly unresolved: number;
   readonly notReached: number;
   /** finding 找不到对应 hunk 的次数（文件不在账本 / 行号落在 hunk 外） */
   readonly outOfHunk: number;
@@ -90,6 +97,10 @@ export interface CoverageSummary extends CoverageCounts {
   readonly candidateRatio: number;
   /** no-issue / hunks；hunks=0 时记 0 */
   readonly noIssueRatio: number;
+  /** candidate-rejected / hunks；hunks=0 时记 0 */
+  readonly candidateRejectedRatio: number;
+  /** unresolved / hunks；hunks=0 时记 0 */
+  readonly unresolvedRatio: number;
   /** not-reached / hunks；hunks=0 时记 0 */
   readonly notReachedRatio: number;
 }
@@ -133,4 +144,12 @@ export interface NoIssueClaim {
   readonly file: string;
   readonly hunkIndex: number;
   readonly reason: string;
+}
+
+/** 补漏回执：模型表示该 hunk 需要更多上下文才能判断 */
+export interface NeedsContextClaim {
+  readonly file: string;
+  readonly hunkIndex: number;
+  /** 需要哪些上下文（文件/符号/调用方等） */
+  readonly need: string;
 }

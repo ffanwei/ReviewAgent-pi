@@ -21,6 +21,7 @@ import {
   type ExcludedFileCoverage,
   type FileCoverage,
   type HunkCoverage,
+  type NeedsContextClaim,
   type NoIssueClaim,
   type NotReachedCause,
   type TruncatedHunkRange,
@@ -57,6 +58,8 @@ export function emptyCoverageLedger(): CoverageLedger {
       hunks: 0,
       candidate: 0,
       noIssue: 0,
+      candidateRejected: 0,
+      unresolved: 0,
       notReached: 0,
       outOfHunk: 0,
       byCause: { ...ZERO_CAUSES },
@@ -168,6 +171,7 @@ export function formatCoverageNotice(coverage: CoverageLedger): string {
     counts.outOfHunk > 0 ? `，hunk 外候选 ${String(counts.outOfHunk)}` : "";
   return (
     `覆盖账本 candidate ${String(counts.candidate)} / no-issue ${String(counts.noIssue)} / ` +
+    `candidate-rejected ${String(counts.candidateRejected)} / unresolved ${String(counts.unresolved)} / ` +
     `not-reached ${String(counts.notReached)}${causeSuffix}${outSuffix}`
   );
 }
@@ -281,6 +285,9 @@ export function markNoIssue(
         `coverage: hunk ${String(hunk.index)} of ${file.file} already has candidates`,
       );
     }
+    if (hunk.status === "candidate-rejected" || hunk.status === "unresolved") {
+      continue;
+    }
     if (hunk.status === "no-issue") {
       if (hunk.reason !== claim.reason) {
         throw new Error(
@@ -296,6 +303,102 @@ export function markNoIssue(
       new: hunk.new,
       status: "no-issue",
       reason: claim.reason,
+    };
+  }
+
+  return {
+    ...ledger,
+    files: drafts,
+    counts: computeCounts(drafts, ledger.counts.outOfHunk),
+  };
+}
+
+/**
+ * 把补漏候选被验证器拒绝的 hunk 标为 `candidate-rejected`（已检视、未采纳）。
+ * 已 candidate / no-issue 的 hunk 不受影响；重复标同一 hunk 幂等。
+ */
+export function markCandidateRejected(
+  ledger: CoverageLedger,
+  targets: readonly CoverageHunkRef[],
+): CoverageLedger {
+  const drafts = copyForUpdate(ledger);
+
+  for (const target of targets) {
+    const file = drafts.find(
+      (entry) => normalizeFile(entry.file) === normalizeFile(target.file),
+    );
+    if (file === undefined) {
+      throw new Error(`coverage: candidate-rejected target refers to unknown file: ${target.file}`);
+    }
+    const hunkIndex = file.hunks.findIndex((hunk) => hunk.index === target.hunkIndex);
+    const hunk = hunkIndex < 0 ? undefined : file.hunks[hunkIndex];
+    if (hunk === undefined || hunkIndex < 0) {
+      throw new Error(
+        `coverage: candidate-rejected target refers to unknown hunk ` +
+          `${String(target.hunkIndex)} of ${file.file}`,
+      );
+    }
+    if (hunk.status === "candidate" || hunk.status === "no-issue") {
+      continue;
+    }
+    file.hunks[hunkIndex] = {
+      index: hunk.index,
+      old: hunk.old,
+      new: hunk.new,
+      status: "candidate-rejected",
+    };
+  }
+
+  return {
+    ...ledger,
+    files: drafts,
+    counts: computeCounts(drafts, ledger.counts.outOfHunk),
+  };
+}
+
+/**
+ * 把补漏模型表示「需要更多上下文」的 hunk 标为 `unresolved`。
+ * 已 candidate / no-issue 的 hunk 不受影响；重复标同一 hunk 时 need 必须一致（幂等）。
+ */
+export function markUnresolved(
+  ledger: CoverageLedger,
+  claims: readonly NeedsContextClaim[],
+): CoverageLedger {
+  const drafts = copyForUpdate(ledger);
+
+  for (const claim of claims) {
+    const file = drafts.find(
+      (entry) => normalizeFile(entry.file) === normalizeFile(claim.file),
+    );
+    if (file === undefined) {
+      throw new Error(`coverage: unresolved claim for unknown file: ${claim.file}`);
+    }
+    const hunkIndex = file.hunks.findIndex((hunk) => hunk.index === claim.hunkIndex);
+    const hunk = hunkIndex < 0 ? undefined : file.hunks[hunkIndex];
+    if (hunk === undefined || hunkIndex < 0) {
+      throw new Error(
+        `coverage: unresolved claim for unknown hunk ` +
+          `${String(claim.hunkIndex)} of ${file.file}`,
+      );
+    }
+    if (hunk.status === "candidate" || hunk.status === "no-issue") {
+      continue;
+    }
+    if (hunk.status === "unresolved") {
+      if (hunk.reason !== claim.need) {
+        throw new Error(
+          `coverage: hunk ${String(hunk.index)} of ${file.file} already unresolved ` +
+            `with a different need`,
+        );
+      }
+      continue;
+    }
+    file.hunks[hunkIndex] = {
+      index: hunk.index,
+      old: hunk.old,
+      new: hunk.new,
+      status: "unresolved",
+      reason: claim.need,
     };
   }
 
@@ -662,6 +765,8 @@ export function summarizeCoverage(ledger: CoverageLedger): CoverageSummary {
     ...counts,
     candidateRatio: counts.hunks > 0 ? counts.candidate / denominator : 0,
     noIssueRatio: counts.hunks > 0 ? counts.noIssue / denominator : 0,
+    candidateRejectedRatio: counts.hunks > 0 ? counts.candidateRejected / denominator : 0,
+    unresolvedRatio: counts.hunks > 0 ? counts.unresolved / denominator : 0,
     notReachedRatio: counts.hunks > 0 ? counts.notReached / denominator : 0,
   };
 }
@@ -674,6 +779,8 @@ function computeCounts(
   let hunks = 0;
   let candidate = 0;
   let noIssue = 0;
+  let candidateRejected = 0;
+  let unresolved = 0;
   let notReached = 0;
 
   for (const file of files) {
@@ -683,6 +790,10 @@ function computeCounts(
         candidate += 1;
       } else if (hunk.status === "no-issue") {
         noIssue += 1;
+      } else if (hunk.status === "candidate-rejected") {
+        candidateRejected += 1;
+      } else if (hunk.status === "unresolved") {
+        unresolved += 1;
       } else {
         notReached += 1;
         byCause[hunk.cause ?? "no-signal"] += 1;
@@ -690,7 +801,16 @@ function computeCounts(
     }
   }
 
-  return { hunks, candidate, noIssue, notReached, outOfHunk, byCause };
+  return {
+    hunks,
+    candidate,
+    noIssue,
+    candidateRejected,
+    unresolved,
+    notReached,
+    outOfHunk,
+    byCause,
+  };
 }
 
 function toHunkCoverage(hunk: ParsedHunk, index: number): HunkCoverage {

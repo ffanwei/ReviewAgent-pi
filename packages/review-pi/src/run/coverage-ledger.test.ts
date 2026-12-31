@@ -230,7 +230,7 @@ describe("formatCoverageNotice", () => {
     const closed = closeCoverage(updated, "flow-error");
 
     expect(formatCoverageNotice(closed)).toBe(
-      "覆盖账本 candidate 1 / no-issue 0 / not-reached 1（flow-error=1），hunk 外候选 1",
+      "覆盖账本 candidate 1 / no-issue 0 / candidate-rejected 0 / unresolved 0 / not-reached 1（flow-error=1），hunk 外候选 1",
     );
   });
 });

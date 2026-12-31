@@ -1330,7 +1330,7 @@ ${excludeGlobLines}
     "coverage": {
       "repair": {
         "enabled": true,                 // 是否启用补漏（缺省 true；false = 关闭）。
-        "maxRequests": 12,               // 每个 pass 最多发多少个补漏请求。
+        "maxRequests": null,             // 每个 pass 最多发多少个补漏请求；null = 无上限（按未覆盖 hunk 数装箱发送）。
         "maxChars": 36000,               // 单请求附带的 hunk 字符上限。
         "maxHunksPerRequest": 12         // 单请求最多带多少个 not-reached hunk。
         // 兼容旧配置：limits.coverage.repair.thinkingOff 仍可读（回退到 limits.thinking.off）并告警，新配置不写这里。

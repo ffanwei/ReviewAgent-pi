@@ -18,6 +18,7 @@ import type {
   CoverageHunkRef,
   CoverageLedger,
   CoverageLineRange,
+  NeedsContextClaim,
   NoIssueClaim,
 } from "../contracts/coverage.js";
 import type { Finding } from "../contracts/finding.js";
@@ -44,7 +45,7 @@ import type { GenericReviewLimits } from "../shared/config-limits.js";
 import { filterGenericSuggestions } from "../shared/generic-review-policy.js";
 import type { CoverageRepairLimits, ThinkingLimits } from "../shared/config-limits.js";
 import { DEFAULT_LIMITS } from "../shared/config-limits.js";
-import { backfillCandidates, markNoIssue, markNotReached } from "./coverage-ledger.js";
+import { backfillCandidates, markCandidateRejected, markNoIssue, markNotReached, markUnresolved } from "./coverage-ledger.js";
 import { verifyRepairCandidates, type PendingRepairCandidate } from "./coverage-repair-verify.js";
 
 /** 补漏调用所需的接入点（由 run 层从配置解析后传入） */
@@ -132,7 +133,8 @@ const REPAIR_SYSTEM_PROMPT = [
   "目标：宁可多报一个可验证的真实缺陷，也不要把有行为变化的 hunk 轻率判成 no-issue。",
   "对每个 hunk 必须且只能给出一条回执，不得省略：",
   "1) 发现真实缺陷：输出 candidate（与主检视相同的字段 schema）；拿不准但存在具体可疑行为时也按 candidate 输出，由独立验证器复核；",
-  "2) 确认 hunk 确实安全：输出 no-issue，并给出非空中文 reason + evidence。",
+  "2) 确认 hunk 确实安全：输出 no-issue，并给出非空中文 reason + evidence；",
+  "3) hunk 正文不够判断、需要查更多文件/符号/调用方：输出 needs-context，并给出非空中文 need（需要查什么）。",
   "no-issue 的硬条件（缺一不可）：",
   "- hunk 是纯格式 / 注释 / 重命名 / 等价重构，或你能正面证明所有新增路径都安全；",
   "- evidence 至少一条，必须引用 hunk 里的真实代码或行号；",
@@ -285,15 +287,20 @@ export function planCoverageRepairUnits(input: {
     }
     return left.file.localeCompare(right.file);
   });
-  const capped = ordered.slice(0, input.limits.maxRequests);
-  for (const unit of ordered.slice(input.limits.maxRequests)) {
-    skipped.push(...unit.hunks.map((hunk) => ({ file: unit.file, hunkIndex: hunk.index })));
+  const capped = input.limits.maxRequests === null
+    ? ordered
+    : ordered.slice(0, input.limits.maxRequests);
+  if (input.limits.maxRequests !== null) {
+    for (const unit of ordered.slice(input.limits.maxRequests)) {
+      skipped.push(...unit.hunks.map((hunk) => ({ file: unit.file, hunkIndex: hunk.index })));
+    }
   }
   return { units: capped, skipped };
 }
 
 export interface ParsedCoverageRepair {
   readonly noIssue: readonly NoIssueClaim[];
+  readonly needsContext: readonly NeedsContextClaim[];
   readonly candidates: readonly unknown[];
   /** 与 `candidates` 等长：每条候选落在哪个缺口 hunk（验证器需要） */
   readonly candidateHunks: readonly number[];
@@ -311,20 +318,21 @@ export function parseCoverageRepairReply(
 ): ParsedCoverageRepair {
   const parsed = extractJsonObject(text, { preferKey: "receipts" });
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { noIssue: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
+    return { noIssue: [], needsContext: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
   }
   const receipts = (parsed as { receipts?: unknown }).receipts;
   if (!Array.isArray(receipts)) {
-    return { noIssue: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
+    return { noIssue: [], needsContext: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
   }
   // 重复键防御：{"kind":"no-issue","kind":"candidate"} 会把两条回执折叠成一条。
   // 整批拒绝（invalid=1）交给统一层重发，不静默接受少掉的 hunk 回执。
   if (countItemKeys(text, "receipts", "kind") > receipts.length) {
-    return { noIssue: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
+    return { noIssue: [], needsContext: [], candidates: [], candidateHunks: [], coveredHunks: [], invalid: 1 };
   }
 
   const hunks = new Map(unit.hunks.map((hunk) => [hunk.index, hunk]));
   const noIssue: NoIssueClaim[] = [];
+  const needsContext: NeedsContextClaim[] = [];
   const candidates: unknown[] = [];
   const candidateHunks: number[] = [];
   const covered = new Map<number, CoverageHunkRef>();
@@ -368,6 +376,26 @@ export function parseCoverageRepairReply(
       covered.set(hunkIndex, { file: unit.file, hunkIndex });
       continue;
     }
+    if (record.kind === "needs-context") {
+      const hunkIndex = record.hunk;
+      if (
+        typeof hunkIndex !== "number" ||
+        !Number.isInteger(hunkIndex) ||
+        !hunks.has(hunkIndex)
+      ) {
+        invalid += 1;
+        continue;
+      }
+      const need = record.need;
+      if (typeof need !== "string" || need.trim() === "" || seenHunks.has(hunkIndex)) {
+        invalid += 1;
+        continue;
+      }
+      seenHunks.add(hunkIndex);
+      needsContext.push({ file: unit.file, hunkIndex, need: need.trim() });
+      covered.set(hunkIndex, { file: unit.file, hunkIndex });
+      continue;
+    }
     if (record.kind === "candidate") {
       // candidate 回执不要求 hunk 字段：以 candidate.line 落在哪个缺口 hunk
       // 为准（提示词示例也只在 no-issue 回执里要求 hunk）。
@@ -386,7 +414,7 @@ export function parseCoverageRepairReply(
     invalid += 1;
   }
 
-  return { noIssue, candidates, candidateHunks, coveredHunks: [...covered.values()], invalid };
+  return { noIssue, needsContext, candidates, candidateHunks, coveredHunks: [...covered.values()], invalid };
 }
 
 /**
@@ -401,7 +429,7 @@ function parseCoverageUnitReply(
   unit: CoverageRepairUnit,
 ): StructuredParse<ParsedCoverageRepair> {
   const parsed = parseCoverageRepairReply(text, unit);
-  if (parsed.noIssue.length === 0 && parsed.candidates.length === 0 && parsed.invalid > 0) {
+  if (parsed.noIssue.length === 0 && parsed.needsContext.length === 0 && parsed.candidates.length === 0 && parsed.invalid > 0) {
     return {
       ok: false,
       failure: { kind: "schema", note: "补漏回执没有可用的 no-issue/candidate" },
@@ -459,6 +487,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   let ledger = input.ledger;
   let usage: LlmUsage = ZERO_USAGE;
   const claims: NoIssueClaim[] = [];
+  const needsContextClaims: NeedsContextClaim[] = [];
   const rawCandidates: unknown[] = [];
   const candidateContexts: { unit: CoverageRepairUnit; hunkIndex: number }[] = [];
   let requests = 0;
@@ -479,6 +508,7 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   const recordParsed = (parsed: ParsedCoverageRepair, contextUnit: CoverageRepairUnit): void => {
     invalid += parsed.invalid;
     claims.push(...parsed.noIssue);
+    needsContextClaims.push(...parsed.needsContext);
     parsed.candidates.forEach((candidate, index) => {
       rawCandidates.push(candidate);
       candidateContexts.push({
@@ -629,6 +659,10 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
     (claim) => hunkStatus(ledger, claim.file, claim.hunkIndex) === "not-reached",
   );
   ledger = markNoIssue(ledger, applicableClaims);
+  const applicableNeedsContext = needsContextClaims.filter(
+    (claim) => hunkStatus(ledger, claim.file, claim.hunkIndex) === "not-reached",
+  );
+  ledger = markUnresolved(ledger, applicableNeedsContext);
   if (plan.skipped.length > 0) {
     ledger = markNotReached(
       ledger,
@@ -639,6 +673,10 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
   }
   const notReachedRefs = (targets: readonly CoverageHunkRef[]): CoverageHunkRef[] =>
     targets.filter((target) => hunkStatus(ledger, target.file, target.hunkIndex) === "not-reached");
+  const candidateRejectedRefs = candidateContexts
+    .map((ctx) => ({ file: ctx.unit.file, hunkIndex: ctx.hunkIndex }))
+    .filter((target) => hunkStatus(ledger, target.file, target.hunkIndex) === "not-reached");
+  ledger = markCandidateRejected(ledger, candidateRejectedRefs);
   // 成功响应里仍未覆盖的 hunk：追问后仍省略 / 回执无效 / 候选被拒；
   // 失败请求（含追问失败）里的 hunk 单独记 repair-failed，避免同一 hunk 双计。
   const failedRefs = notReachedRefs(sentFailedHunks);
@@ -683,6 +721,9 @@ export async function repairCoverageGaps(input: CoverageRepairInput): Promise<Co
       failedHunks: failedRefs.length,
       invalidReceipts: invalid,
       noIssue: applicableClaims.length,
+      needsContextHunks: applicableNeedsContext.length,
+      unresolvedHunks: applicableNeedsContext.length,
+      candidateRejectedHunks: candidateRejectedRefs.length,
       candidates: rawCandidates.length,
       acceptedFindings: findings.length,
       rejectedCandidates: rawCandidates.length - findings.length + invalid,
@@ -716,6 +757,9 @@ function emptyCoverageRepairAudit(enabled: boolean): CoverageRepairAudit {
     failedHunks: 0,
     invalidReceipts: 0,
     noIssue: 0,
+    needsContextHunks: 0,
+    unresolvedHunks: 0,
+    candidateRejectedHunks: 0,
     candidates: 0,
     acceptedFindings: 0,
     rejectedCandidates: 0,
@@ -842,6 +886,9 @@ export function mergeCoverageRepairAudits(
   let failedHunks = 0;
   let invalidReceipts = 0;
   let noIssue = 0;
+  let needsContextHunks = 0;
+  let unresolvedHunks = 0;
+  let candidateRejectedHunks = 0;
   let candidates = 0;
   let acceptedFindings = 0;
   let rejectedCandidates = 0;
@@ -864,6 +911,9 @@ export function mergeCoverageRepairAudits(
     failedHunks += audit.failedHunks;
     invalidReceipts += audit.invalidReceipts;
     noIssue += audit.noIssue;
+    needsContextHunks += audit.needsContextHunks;
+    unresolvedHunks += audit.unresolvedHunks;
+    candidateRejectedHunks += audit.candidateRejectedHunks;
     candidates += audit.candidates;
     acceptedFindings += audit.acceptedFindings;
     rejectedCandidates += audit.rejectedCandidates;
@@ -889,6 +939,9 @@ export function mergeCoverageRepairAudits(
     failedHunks,
     invalidReceipts,
     noIssue,
+    needsContextHunks,
+    unresolvedHunks,
+    candidateRejectedHunks,
     candidates,
     acceptedFindings,
     rejectedCandidates,

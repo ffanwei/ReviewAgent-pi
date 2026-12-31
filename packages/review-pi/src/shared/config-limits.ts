@@ -374,7 +374,8 @@ export interface MicroLimits {
  */
 export interface CoverageRepairLimits {
   readonly enabled: boolean;
-  readonly maxRequests: number;
+  /** 每个 pass 的请求硬上限；null = 无上限（按未覆盖 hunk 数装箱发送） */
+  readonly maxRequests: number | null;
   readonly maxChars: number;
   readonly maxHunksPerRequest: number;
 }
@@ -898,7 +899,7 @@ export const DEFAULT_LIMITS: Limits = {
   coverage: {
     repair: {
       enabled: true,
-      maxRequests: 12,
+      maxRequests: null,
       maxChars: 36_000,
       maxHunksPerRequest: 12,
     },
@@ -1723,13 +1724,16 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         "limits.coverage.repair.enabled",
         DEFAULT_LIMITS.coverage.repair.enabled,
       ),
-      maxRequests: intOr(
-        repairObj.maxRequests,
-        "limits.coverage.repair.maxRequests",
-        0,
-        64,
-        DEFAULT_LIMITS.coverage.repair.maxRequests,
-      ),
+      maxRequests:
+        repairObj.maxRequests === null
+          ? null
+          : intOr(
+              repairObj.maxRequests,
+              "limits.coverage.repair.maxRequests",
+              0,
+              64,
+              DEFAULT_LIMITS.coverage.repair.maxRequests ?? 12,
+            ),
       maxChars: intOr(
         repairObj.maxChars,
         "limits.coverage.repair.maxChars",

@@ -450,7 +450,7 @@ describe("repairCoverageGaps", () => {
     expect(result.audit.rejectedCandidates).toBe(1);
     expect(result.audit.verification).toMatchObject({ accepted: 0, rejected: 1, unverified: 0 });
     const a = result.ledger.files.find((file) => file.file === "src/a.ts");
-    expect(a?.hunks[1]?.status).toBe("not-reached");
+    expect(a?.hunks[1]?.status).toBe("candidate-rejected");
   });
 
   test("验证器请求失败 → fail-open，候选保留并计 unverified", async () => {
@@ -653,7 +653,7 @@ describe("repairCoverageGaps", () => {
       unverified: 0,
     });
     const a = result.ledger.files.find((file) => file.file === "src/a.ts");
-    expect(a?.hunks[1]?.status).toBe("not-reached");
+    expect(a?.hunks[1]?.status).toBe("candidate-rejected");
   });
 
   test("候选与已有意见重复 → 候选门拒绝，hunk 保持未覆盖", async () => {
@@ -697,9 +697,9 @@ describe("repairCoverageGaps", () => {
     expect(result.audit.acceptedFindings).toBe(0);
     expect(result.audit.rejectedCandidates).toBe(1);
     const a = result.ledger.files.find((file) => file.file === "src/a.ts");
-    expect(a?.hunks[1]?.status).toBe("not-reached");
-    expect(a?.hunks[1]?.cause).toBe("repair-omitted");
-    expect(result.audit.omittedHunks).toBe(1);
+    expect(a?.hunks[1]?.status).toBe("candidate-rejected");
+    expect(a?.hunks[1]?.cause).toBeUndefined();
+    expect(result.audit.omittedHunks).toBe(0);
   });
 
   test("首轮缺少回执 → 只对缺失 hunk 追问一次并合并回执", async () => {

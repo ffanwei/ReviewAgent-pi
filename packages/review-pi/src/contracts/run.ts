@@ -795,6 +795,9 @@ export interface CoverageRepairAudit {
   readonly failedHunks: number;
   readonly invalidReceipts: number;
   readonly noIssue: number;
+  readonly needsContextHunks: number;
+  readonly unresolvedHunks: number;
+  readonly candidateRejectedHunks: number;
   readonly candidates: number;
   readonly acceptedFindings: number;
   readonly rejectedCandidates: number;
