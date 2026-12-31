@@ -22,3 +22,13 @@
   - 成本估算：+7–9% run token（相对当前默认 repair 关闭），+3–5%（相对 repair 已开启）；needs-context 升级比例与真实 GT 增益需 target12 多轮实测校准。
   - 旧方案处理：fileCoverage 自报契约废弃（可保留兼容但不参与覆盖统计）；检查点/预算重构不采用；审计字段保留并扩展 candidate-rejected/needs-context/unresolved。
   - 下一步：实施默认开启 + 口径修正 + 严格回执 + needs-context 升级，target12 多轮验证 uncovered 接近 0、成本 +7–9%、P/R/B 不退。
+- 2026-12-31 实施与三轮验证（DONE）：
+  - 已实现：默认开启 repair、`maxRequests=null` 取消 repair-cap、严格回执语义（禁止省略 + 缺失追问）、新增 needs-context 回执类型（模型可表示 hunk 正文不足以判断，标为 unresolved）、candidate-rejected 不计入 not-reached（口径修正）。
+  - 三轮 target12 实测（网关 tencent/deepseek-v4.1-flash，judge deepseek-v4-pro）：
+    - 覆盖 hunk：r1 436/448（97.3%）、r2 442/459（96.3%）、r3 440/458（96.1%），均 96.6%；not-reached 15.7/455（3.4%），全部为 repair-failed（请求失败），无 repair-cap。
+    - needs-context：r1 27.9%、r2 31.4%、r3 28.8%，均 29.4%；needs-context 的 hunk 标为 unresolved 显式暴露。
+    - candidate-rejected：r1 105、r2 86、r3 108，均 99.7（87.4%）；补漏 accepted 均 14.3（12.6%）。
+    - judge：r1 P32.4/R34.3/B33.3、r2 P30.4/R30.7/B30.5、r3 P31.8/R32.1/B31.9；均值 P31.5/R32.4/B31.9，findings 131，命中 41.3，覆盖 GT 45.3/140。
+    - 成本：token 19.95M vs A 三轮均 20.94M（−4.7%）。
+  - 结论：覆盖保障目标达成（96.6% hunk 被覆盖，成本 −4.7%，召回 +4.1pp）；needs-context 的 hunk 标为 unresolved 显式暴露，工具升级后续做；补漏 candidate 被验证器大量拒绝（87.4%）无法有效兜底，转 RQ-11 讨论验证器稳定性。
+  - 提交：`476e467 feat(coverage): 扩展覆盖补漏支持 needs-context 与 candidate-rejected`；全量测试 1857 passed/1 skipped、typecheck/build/replay 6/6。

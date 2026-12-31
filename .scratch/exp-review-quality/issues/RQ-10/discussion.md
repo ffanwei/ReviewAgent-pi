@@ -215,3 +215,16 @@
 - 方案定稿：`research/20261231-rq10-coverage-guarantee-plan.md`；成本估算 +7–9% run token（相对默认 repair 关闭），needs-context 升级约 +1.5–2%。
 - 旧方案处理：fileCoverage 自报契约废弃（可保留兼容但不参与覆盖统计）；检查点/预算重构不采用。
 - 下一步：实施默认开启 + 口径修正 + 严格回执 + needs-context 升级，target12 多轮验证。
+
+## 2026-12-31 · RQ-10 实施与三轮 target12 验证
+
+- 实施：默认开启 repair、`maxRequests=null`、严格回执语义、needs-context 回执类型、candidate-rejected 口径修正；提交 `476e467`。
+- 三轮实测（网关 tencent/deepseek-v4.1-flash，judge deepseek-v4-pro）：
+  - 覆盖：r1 436/448、r2 442/459、r3 440/458，均 96.6%；not-reached 15.7（全部 repair-failed，无 repair-cap）。
+  - needs-context：r1 27.9%、r2 31.4%、r3 28.8%，均 29.4%；needs-context 的 hunk 标为 unresolved 显式暴露。
+  - candidate-rejected：r1 105、r2 86、r3 108，均 99.7（87.4%）；补漏 accepted 均 14.3（12.6%）。
+  - judge：r1 P32.4/R34.3/B33.3、r2 P30.4/R30.7/B30.5、r3 P31.8/R32.1/B31.9；均值 P31.5/R32.4/B31.9，findings 131，命中 41.3，覆盖 GT 45.3/140。
+  - 成本：token 19.95M vs A 三轮均 20.94M（−4.7%）。
+- r1/r2 差异分析：typescript-go 主检视 candidate 减少（10→6）且验证器拒绝 2 个 r1 pass 候选；timescale 主检视 r2 未报 compression.c，补漏报 candidate 但全部被拒；FreeCAD@699b45c 验证器拒绝 1 个 r1 pass 候选（out_of_hunk）。
+- 核心问题：主检视 candidate 供给波动（模型采样），补漏无法兜底（补漏 candidate 被验证器大量拒绝），验证器判定不稳定（同一候选 r1 pass，r2 拒绝）。
+- 结论：RQ-10 覆盖保障目标达成（96.6% 覆盖，成本 −4.7%，召回 +4.1pp）；needs-context 的 hunk 标为 unresolved 显式暴露，工具升级后续做；补漏无法兜底问题转 RQ-11 讨论验证器稳定性。
