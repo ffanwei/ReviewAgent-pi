@@ -6,3 +6,8 @@
 - 仿真（precision 臂）：每 PR top8 by confidence → all P 37.2/R 51.4/F2 47.8（core 36.2/53.8/49.0）；top6 → all 39.9/48.0/46.1。
 - 验证：离线评估 per-PR 预算、跨 shard 同类合并/去重规则；再真实生成对照 CRB/AACR（含大 PR 分桶）。
 - 验收：预算/去重策略对照报告。
+
+## 结论（2026-12-31）
+
+- 跨 shard 精确 `findingMergeKey` 去重已实现；`maxPerPr` 多轮验证任意 N 均伤 recall/AACR，保持 `null`；模糊合并不做。状态：DONE。
+

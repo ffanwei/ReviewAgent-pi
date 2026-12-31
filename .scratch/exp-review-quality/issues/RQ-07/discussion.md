@@ -23,3 +23,10 @@
 - CRB noskip 三轮：不过滤 core F2 50.6；conf>=0.50 → 51.0（+0.4pp，strict +0.8 / all +0.3）、>=0.55 → 50.9（+0.3pp，findings −20%）、>=0.60 → 50.1（−0.5）；与上一轮 skip 单轮 conf>=0.55 +2.2pp 不同，noskip 基线召回已较高（core R 74.5），再过滤拿召回换精确率不划算。
 - 结论：当前配置（`confidence.min=0`）无需开启置信度过滤；若产品需控输出量，阈值也仅宜在 0.50 附近且需接受多轮波动。
 - 归档/分析：`results/2026-12-30-aacr-v21-gateway-full139-nofilter/aacr-full139-confidence-sweep.{md,json,py}`、`results/2026-12-31-crb-neutral-noskip-3rounds/crb-noskip-confidence-sweep.{md,json,py}`；源文件 `.scratch/exp-review-quality/research/20261231-*-confidence-sweep.{md,json,py}`。
+
+## 2026-12-31 · 收口：读取口径与双轨报告已固定
+
+- benchmark 文档与脚本已固定：评测读取 `reviews_all.json`，`reviews_eval.json` 仅作呈现层近似对照；`bench/reviewAgent-bench/README.md` 明确读取口径、报告必须记录 benchmark/子集/judge/轮次/commit/读取口径，`CLAUDE.md` 与 bridge 脚本均以 `reviews_all.json` 为输入（`review_output_source` 留痕）。
+- 产品默认过滤（confidence/genericReview/severity）与 benchmark nofilter 配置分离：评测报告注明 `reviews_all` 口径，生产/呈现口径单独说明；2026-12-31 离线置信度扫描补充了 `confidence.min=0` 口径依据。
+- 结论：口径说明、报告规范与脚本输入已统一，RQ-07 标 DONE；显式配置导致的呈现层差异属于预期行为，不再作为独立任务追踪。
+

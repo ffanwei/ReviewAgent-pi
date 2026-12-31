@@ -491,3 +491,10 @@
 - 结果（默认评测集 139 PR / 805 条参考意见，判官 deepseek-v4-pro 单轮，离线重算）：OCR P 32.73 / R 33.29 / Balanced 33.01（721 条意见，命中 236，覆盖 268 条参考意见）；review-pi（12-27 轮）36.07 / 26.34 / 30.45（535 条，193，212）。OCR 召回高 6.9 个点、Balanced 高 2.6 个点；review-pi 精确率高 3.3 个点。两者覆盖的参考意见重合 155 条，合并后 325 条。
 - 分范围：与旧 108 重合的 106 个 PR 上，OCR 33.61 对 review-pi 32.54（review-pi 的 12-26 轮在同一批 PR 上为 35.01，高于 OCR）；新增的 33 个较大 PR 上，OCR 31.14 对 review-pi 23.37。差距主要来自较大的 PR，与「较大的 PR 中部分文件未被检视」的分析一致（见 RQ-10）。
 - 归档：`bench/reviewAgent-bench/results/2026-12-28-aacr-v21-ocr/`，bench README 已登记。
+
+## 2026-12-31 · 收口：选择层已进入产品默认
+
+- ADR-0157 的选择层已成为 MR 主路径产品默认：`priorityExperiment="precision-neutral-scope"`、`findingSelection.enforce`（含置信度门、精确 findingMergeKey 去重、逐条审计）；规则阈值经多轮校准后保持 `dropReasonCodes=[]`、`minSalienceByReasonCode={}`、`maxPerPr=null`。
+- 2026-12-28 离线参数扫描结论：现有过滤参数均无法明显提升 Balanced（稳健收益至多 +0.04），继续加阈值属于过拟合；高可信分层与生产灰度已拆到 RQ-25，per-PR 预算/跨 shard 去重结论归 RQ-04。
+- 结论：RQ-01 的“可复跑选择器实验报告 + 是否进入产品实现”验收已满足，标 DONE；后续不再在 RQ-01 下继续调参。
+
