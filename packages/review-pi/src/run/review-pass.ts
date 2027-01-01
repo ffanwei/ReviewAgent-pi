@@ -90,6 +90,7 @@ import {
 import { systemPromptFor } from "../loop/system-prompt.js";
 import { repairFilePaths } from "../finding/path-repair.js";
 import { repairCoverageGaps } from "./coverage-repair.js";
+import { runCandidateCompleteness } from "./candidate-completeness.js";
 import { createDetachedUsageScope, summarizeUsage, type UsageScope } from "../observability/usage-ledger.js";
 import type { MrBoundaryDecision } from "./mr-boundary-guard.js";
 import { formatRepoSnapshotModelNote, type RepoSnapshotSideRecord } from "./repo-side.js";
@@ -915,12 +916,45 @@ async function executeReviewPass(
           },
         })
       : undefined;
-  const findings =
+  const preCompletenessFindings =
     repair === undefined ? outcomeFindings : [...outcomeFindings, ...repair.findings];
+  // RQ-27：资格只读 repair 前 mainCoverage；repair 仅参与最终确定性防撞。
+  const candidateCompleteness =
+    input.skillOnly !== true &&
+    input.reviewMode !== "repo" &&
+    input.runtime.limits.coverage.candidateCompleteness.enabled
+      ? await runCandidateCompleteness({
+          diff: input.diff,
+          ledger: repair?.ledger ?? mainCoverage,
+          mainFindings: outcomeFindings,
+          dedupFindings: preCompletenessFindings,
+          limits: input.runtime.limits.coverage.candidateCompleteness,
+          thinking: input.runtime.limits.thinking,
+          ...(scope !== undefined ? { scope } : {}),
+          genericReview: input.runtime.limits.genericReview,
+          ...(input.shard !== undefined ? { shard: input.shard.index } : {}),
+          llm: {
+            baseUrl: repairModel.baseUrl,
+            apiKey: input.apiKey,
+            modelId: input.modelId,
+            timeoutMs: input.runtime.limits.timeouts.oneShotMs,
+            retry: retryPolicyFor(input.runtime.limits.retry, "oneShot"),
+            usageScope,
+            ...(input.abortSignal !== undefined ? { signal: input.abortSignal } : {}),
+            ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+            ...(routingSessionId !== undefined ? { sessionId: routingSessionId } : {}),
+          },
+        })
+      : undefined;
+  const findings =
+    candidateCompleteness === undefined
+      ? preCompletenessFindings
+      : [...preCompletenessFindings, ...candidateCompleteness.findings];
   const suppressedFindingKeys = [
     ...new Set([
       ...suppressedMainKeys,
       ...(repair?.suppressedFindingKeys ?? []),
+      ...(candidateCompleteness?.suppressedFindingKeys ?? []),
     ]),
   ];
   // ADR-0157：内部验证元数据按路径修复后的 findingMergeKey 关联；覆盖补漏未核验 -> 无元数据（fail-open KEEP）。
@@ -1001,14 +1035,14 @@ async function executeReviewPass(
         trustTierKeptKeySet.has(findingContentKey(finding))),
   );
   const genericReview = mergeGenericReviewSuppressions(
-    outcome.audit.genericReview,
-    repair?.genericReview,
+    mergeGenericReviewSuppressions(outcome.audit.genericReview, repair?.genericReview),
+    candidateCompleteness?.genericReview,
   );
-  // 补漏是一次性调用：成本记在 `coverageRepair.usage` 与 one-shot 账本，
+  // repair/CC 是一次性调用：成本记各自 audit.usage 与 one-shot 账本，
   // 不并入主会话 usage（避免与 one-shot 汇总重复计数）。
   const usage = outcome.usage;
   const closedCoverage = closeCoverage(
-    repair?.ledger ?? mainCoverage,
+    candidateCompleteness?.ledger ?? repair?.ledger ?? mainCoverage,
     coverageCauseFor(outcome),
   );
 
@@ -1040,11 +1074,17 @@ async function executeReviewPass(
   const tipsFilter = summarizeTipsFilter(officialFindings, input.tipsConfidenceMin);
   const severityFilter = summarizeSeverityFilter(officialFindings, input.tipsSeverityMin);
   const usageLedger = summarizeUsage(usageScope.ledger, { scope: usageScope.id });
-  const tipsFormat = mergeTipsFormatAudits(outcome.audit.tipsFormat, repair?.audit.tipsFormat);
+  const tipsFormat = mergeTipsFormatAudits(
+    mergeTipsFormatAudits(outcome.audit.tipsFormat, repair?.audit.tipsFormat),
+    candidateCompleteness?.audit.tipsFormat,
+  );
   const audit: RunAudit = {
     ...outcome.audit,
     coverage: closedCoverage,
     ...(repair !== undefined ? { coverageRepair: repair.audit } : {}),
+    ...(candidateCompleteness !== undefined
+      ? { candidateCompleteness: candidateCompleteness.audit }
+      : {}),
     ...(tipsFormat !== undefined ? { tipsFormat } : {}),
     ruleSkill: input.ruleSkillAudit,
     ...(input.flowSkillAudit !== undefined && input.flowSkillAudit.length > 0

@@ -733,3 +733,136 @@ test("F-04 warn：证据接地计数进审计，且不丢候选", async () => {
   });
   expect(run.record.baseline.findings).toHaveLength(1);
 });
+
+function riskBlock(name: string, marker: string): string {
+  return `${fileBlock(name, marker)}\n+if (ready) update();`;
+}
+
+const RISK_A = riskBlock("src/main/java/com/example/Alpha.java", "ALPHA-MARKER");
+const RISK_B = riskBlock("src/main/java/com/example/Beta.java", "BETA-MARKER");
+const RISK_DIFF = `${RISK_A}\n${RISK_B}`;
+
+function completenessRuntime(enabled: boolean): ReviewRuntime {
+  const base = splitRuntime({
+    enabled: true,
+    maxShardChars: Math.max(RISK_A.length, RISK_B.length) + 1,
+    maxShards: 4,
+    concurrency: 1,
+  });
+  return {
+    ...base,
+    limits: {
+      ...base.limits,
+      coverage: {
+        ...base.limits.coverage,
+        candidateCompleteness: { ...base.limits.coverage.candidateCompleteness, enabled },
+      },
+    },
+  };
+}
+
+function completenessShardFetch() {
+  const counts = new Map<string, number>();
+  let totalCalls = 0;
+  const fetch: FetchFunction = async (_input, init) => {
+    totalCalls += 1;
+    const body = String(init?.body ?? "");
+    const key = body.includes("ALPHA-MARKER") ? "A" : "B";
+    const call = (counts.get(key) ?? 0) + 1;
+    counts.set(key, call);
+    const file = key === "A"
+      ? "src/main/java/com/example/Alpha.java"
+      : "src/main/java/com/example/Beta.java";
+    if (call <= 6) {
+      const reply: FakeReply = call === 5
+        ? { text: JSON.stringify({ candidates: [candidate("C1", file, 3)] }), usage: USAGE }
+        : call === 6
+          ? { text: JSON.stringify({ verdicts: [{ id: "C1", pass: true, reason: "ok" }], complete: true }), usage: USAGE }
+          : ZERO_REPLY;
+      return new Response(sseBody(reply), { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    const parsed = JSON.parse(body) as { messages: { role: string; content: string }[] };
+    const user = parsed.messages.at(-1)?.content ?? "";
+    let text: string;
+    if (call === 7) {
+      const existingId = /"id"\s*:\s*"([^"]+)"/.exec(user)?.[1];
+      if (existingId === undefined) throw new Error("CC request missing existing id");
+      text = JSON.stringify({
+        kind: "additional-independent-issues",
+        hunk: 1,
+        issues: [{
+          rootCauseDifference: `CC ${key} independent failure`,
+          comparedTo: [existingId],
+          candidate: {
+            id: "CC-TMP",
+            severity: "P1",
+            category: "可靠性",
+            file,
+            line: 2,
+            title: `CC ${key} unique defect`,
+            description: "independent CC failure",
+            evidence: [`${file}:2 new code`],
+            rule: `CC-${key}`,
+            confidence: 0.8,
+            tips: {
+              review: "#### [问题描述]\n\nCC\n\n#### [影响评估]\n\nfailure",
+              suggestion: "#### [重构思路]\n\nfix\n\n#### [修改示例]\n\nhandle it",
+              subcategory: "逻辑错误",
+            },
+          },
+        }],
+      });
+    } else if (call === 8) {
+      const id = /"id"\s*:\s*"(CC-[^"]+)"/.exec(user)?.[1];
+      if (id === undefined) throw new Error(`CC verifier missing id: ${user}`);
+      text = JSON.stringify({ verdicts: [{ id, pass: true, reason: "independent" }] });
+    } else {
+      throw new Error(`unexpected CC call ${String(call)}`);
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: "assistant", content: text } }],
+      usage: { prompt_tokens: 30, completion_tokens: 2, prompt_cache_hit_tokens: 10 },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  return { fetch, calls: () => totalCalls };
+}
+
+test("RQ-27 多分片集成：默认 off 零漂移，on 聚合 findings/coverage/audit/usage", async () => {
+  const offFetch = completenessShardFetch();
+  const off = await runReview(baseInput(tempRunsRoot(), RISK_DIFF, completenessRuntime(false), offFetch.fetch));
+  expect(off.record.baseline.findings).toHaveLength(2);
+  expect(off.record.baseline.audit.candidateCompleteness).toBeUndefined();
+  expect(offFetch.calls()).toBe(12);
+  const offAudit = JSON.parse(readFileSync(off.auditPath, "utf8")) as Record<string, unknown>;
+  expect(offAudit.candidateCompleteness).toBeUndefined();
+
+  const onFetch = completenessShardFetch();
+  const on = await runReview(baseInput(tempRunsRoot(), RISK_DIFF, completenessRuntime(true), onFetch.fetch));
+  expect(onFetch.calls()).toBe(16);
+  expect(on.record.baseline.findings).toHaveLength(4);
+  expect(on.record.baseline.findings.filter((finding) => finding.title.startsWith("CC "))).toHaveLength(2);
+  expect(on.record.baseline.audit.candidateCompleteness).toMatchObject({
+    requests: 2,
+    candidates: 2,
+    acceptedFindings: 2,
+  });
+  const audit = JSON.parse(readFileSync(on.auditPath, "utf8")) as any;
+  expect(audit.candidateCompleteness).toMatchObject({
+    enabled: true,
+    candidateHunks: 2,
+    eligibleHunks: 2,
+    hunksSent: 2,
+    requests: 2,
+    acceptedFindings: 2,
+  });
+  expect(audit.candidateCompleteness.candidatesAudit.map((item: { id: string }) => item.id)).toEqual([
+    "CC-S01-001", "CC-S02-001",
+  ]);
+  expect(audit.candidateCompleteness.hunks.map((item: { outcome: string }) => item.outcome)).toEqual(["accepted", "accepted"]);
+  const ccHunks = audit.coverage.files.flatMap((file: any) => file.hunks)
+    .filter((hunk: any) => (hunk.sources ?? []).includes("candidate-completeness"));
+  expect(ccHunks).toHaveLength(2);
+  expect(audit.candidateCompleteness.usage).toEqual({ inputTokens: 80, outputTokens: 8, cacheReadTokens: 40 });
+  expect(on.record.baseline.usage).toEqual({ inputTokens: 240, outputTokens: 24, cacheReadTokens: 120 });
+  expect(on.usageLedger.aggregate().usage).toEqual({ inputTokens: 320, outputTokens: 32, cacheReadTokens: 160 });
+});

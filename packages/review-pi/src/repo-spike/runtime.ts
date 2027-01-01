@@ -98,6 +98,7 @@ export function buildSpikeRuntime(
         mode: "warn",
       },
       coverage: {
+        ...limits.coverage,
         repair: {
           ...limits.coverage.repair,
           enabled: false,

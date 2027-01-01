@@ -743,6 +743,8 @@ export interface RunAudit {
    * 关闭时整键缺席（零漂移）。
    */
   readonly coverageRepair?: CoverageRepairAudit;
+  /** RQ-27：candidate hunk 兄弟缺陷补检；默认关闭，关闭时整键缺席。 */
+  readonly candidateCompleteness?: CandidateCompletenessAudit;
   /**
    * 本遍用量账本摘要（ADR-0066 收敛）：按 source / model 聚合，含 Agent / Skill
    * / 解析修复 / 候选修复 / 覆盖补漏；落审计可供基准与复盘直接读取，不再
@@ -809,6 +811,63 @@ export interface CoverageRepairAudit {
   readonly tipsFormat?: TipsFormatAudit;
   /** v3 独立证伪门；只在真有补漏候选并执行验证时在场 */
   readonly verification?: CoverageRepairVerificationAudit;
+}
+
+export type CandidateCompletenessDisposition =
+  | "accepted"
+  | "duplicate"
+  | "verification-rejected"
+  | "gate-rejected";
+
+export interface CandidateCompletenessCandidateAudit {
+  readonly id: string;
+  readonly file: string;
+  readonly hunkIndex: number;
+  readonly rootCauseDifference: string;
+  readonly comparedTo: readonly string[];
+  /** 合法/非法 normalized candidate 均保留，供 CC-only judge 与误拒分析。 */
+  readonly candidate: unknown;
+  readonly disposition: CandidateCompletenessDisposition;
+  readonly reason?: string;
+  readonly verdictPass?: boolean;
+  readonly verdictReason?: string;
+}
+
+export interface CandidateCompletenessHunkAudit {
+  readonly file: string;
+  readonly hunkIndex: number;
+  readonly riskReasons: readonly string[];
+  readonly riskScore: number;
+  readonly changedLines: number;
+  readonly existingCandidateIds: readonly string[];
+  readonly inputChars: number;
+  readonly outcome: "accepted" | "no-additional-issue" | "needs-context" | "request-failed" | "all-duplicates" | "all-rejected";
+  readonly rawCandidateIds: readonly string[];
+  readonly acceptedFindingIds: readonly string[];
+}
+
+export interface CandidateCompletenessAudit {
+  readonly enabled: boolean;
+  readonly candidateHunks: number;
+  readonly eligibleHunks: number;
+  readonly hunksSent: number;
+  readonly requests: number;
+  readonly failedRequests: number;
+  readonly invalidReceipts: number;
+  readonly skippedByBudget: number;
+  readonly skippedByInputCap: number;
+  readonly skippedByExistingBudget: number;
+  readonly noAdditionalIssueHunks: number;
+  readonly needsContextHunks: number;
+  readonly candidates: number;
+  readonly duplicateCandidates: number;
+  readonly rejectedCandidates: number;
+  readonly acceptedFindings: number;
+  readonly usage: LlmUsage;
+  readonly verification?: CoverageRepairVerificationAudit;
+  readonly tipsFormat?: TipsFormatAudit;
+  readonly candidatesAudit: readonly CandidateCompletenessCandidateAudit[];
+  readonly hunks: readonly CandidateCompletenessHunkAudit[];
 }
 
 /** 六阶段循环一次完整运行的结果（审计投影的输入） */

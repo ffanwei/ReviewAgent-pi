@@ -264,12 +264,16 @@ def read_usage(tasks_root: Path, task_id: str) -> Dict[str, Any]:
         return {}
     usage = audit.get("usage") or {}
     repair_usage = (audit.get("coverageRepair") or {}).get("usage") or {}
+    completeness_usage = (audit.get("candidateCompleteness") or {}).get("usage") or {}
 
     def total(key: str) -> int:
-        # audit.usage 只含 Agent 内调用（ADR-0066）；补漏是 run 内独立 one-shot，
-        # 单独记在 coverageRepair.usage。基准的 token 口径必须把两者相加，
-        # 否则会低估启用补漏时的真实成本。
-        return (usage.get(key, 0) or 0) + (repair_usage.get(key, 0) or 0)
+        # audit.usage 只含 Agent 内调用（ADR-0066）；repair/CC 是 run 内独立 one-shot，
+        # 分项记 usage。基准 token 口径必须全部相加，避免低估真实成本。
+        return (
+            (usage.get(key, 0) or 0)
+            + (repair_usage.get(key, 0) or 0)
+            + (completeness_usage.get(key, 0) or 0)
+        )
 
     payload: Dict[str, Any] = {
         "model": audit.get("model"),
@@ -280,7 +284,7 @@ def read_usage(tasks_root: Path, task_id: str) -> Dict[str, Any]:
             "cache_read_input_tokens": total("cacheReadTokens"),
         },
     }
-    if repair_usage:
+    if repair_usage or completeness_usage:
         payload["token_usage_breakdown"] = {
             "agent": {
                 "input_tokens": usage.get("inputTokens", 0) or 0,
@@ -291,6 +295,11 @@ def read_usage(tasks_root: Path, task_id: str) -> Dict[str, Any]:
                 "input_tokens": repair_usage.get("inputTokens", 0) or 0,
                 "output_tokens": repair_usage.get("outputTokens", 0) or 0,
                 "cache_read_input_tokens": repair_usage.get("cacheReadTokens", 0) or 0,
+            },
+            "candidate_completeness": {
+                "input_tokens": completeness_usage.get("inputTokens", 0) or 0,
+                "output_tokens": completeness_usage.get("outputTokens", 0) or 0,
+                "cache_read_input_tokens": completeness_usage.get("cacheReadTokens", 0) or 0,
             },
         }
     return payload

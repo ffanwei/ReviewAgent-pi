@@ -73,6 +73,7 @@ import {
   truncatedRangesFromShardRecords,
 } from "./coverage-ledger.js";
 import { mergeCoverageRepairAudits } from "./coverage-repair.js";
+import { mergeCandidateCompletenessAudits } from "./candidate-completeness.js";
 import {
   buildRunContext,
   runPasses,
@@ -1330,6 +1331,13 @@ async function aggregateShards(
       entry.pass.audit.coverageRepair !== undefined ? [entry.pass.audit.coverageRepair] : [],
     ),
   );
+  const candidateCompleteness = mergeCandidateCompletenessAudits(
+    executed.flatMap((entry) =>
+      entry.pass.audit.candidateCompleteness !== undefined
+        ? [entry.pass.audit.candidateCompleteness]
+        : [],
+    ),
+  );
   // 单文件超预算截取留痕（ADR-0070）：片序 → 块序，无截取时为空数组
   const shardTruncation = executed.flatMap((entry) =>
     entry.descriptor.kind === "shard" ? entry.descriptor.shard.truncated : [],
@@ -1584,6 +1592,7 @@ async function aggregateShards(
     ...(fileCoverage !== undefined ? { fileCoverage } : {}),
     ...(timeBudgetAudit !== undefined ? { timeBudget: timeBudgetAudit } : {}),
     ...(coverageRepair.enabled ? { coverageRepair } : {}),
+    ...(candidateCompleteness !== undefined ? { candidateCompleteness } : {}),
     ...(shardTruncation.length > 0 ? { shardTruncation } : {}),
     ...(skillPassLog.length > 0 ? { skillPassLog } : {}),
     ...(tipsFilter !== undefined ? { tipsFilter } : {}),

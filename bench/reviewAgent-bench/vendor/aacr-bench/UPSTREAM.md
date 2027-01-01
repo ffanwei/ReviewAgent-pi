@@ -26,6 +26,7 @@ The vendored framework stays at `c648685`. Between that commit and the v2.1 comm
 ## Local changes vs upstream
 
 - `aacr_reviewpi_bridge.py`: removed the hard-coded `D:/Project/ReviewAgent-pi/...` CLI path; default CLI now resolves from `REVIEW_PI_CLI` / `REVIEW_PI_ROOT` / sibling `../ReviewAgent-pi` (same convention as `scripts/paths.py`). Default repo clone cache points to `work/aacr/repo` instead of `evaluation/repo`.
+- `aacr_reviewpi_bridge.py`: `read_usage` adds independent one-shot `coverageRepair.usage` and RQ-27 `candidateCompleteness.usage` to Agent usage; `token_usage_breakdown` keeps `agent` / `coverage_repair` / `candidate_completeness` separate so enabled experiments cannot under-report token cost.
 - `evaluate.py`: judge `.env` now loaded from `AACR_ENV_FILE` / `REVIEW_BENCH_ENV` (defaults to `evaluation/.env`), so the shared `reviewAgent-bench/.env` is used.
 - Everything else is upstream code unchanged.
 

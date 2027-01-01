@@ -24,6 +24,7 @@ const LIMITS: CoverageRepairLimits = {
   maxRequests: 1,
   maxChars: 24_000,
   maxHunksPerRequest: 6,
+  verifyWithTools: false,
 };
 
 const DIFF = [

@@ -382,8 +382,23 @@ export interface CoverageRepairLimits {
   readonly verifyWithTools: boolean;
 }
 
+export interface CandidateCompletenessLimits {
+  /** 实验开关：只对已有 main candidate 的高风险 hunk 补检兄弟缺陷（缺省 false）。 */
+  readonly enabled: boolean;
+  /** 每 pass/shard 的初始生成请求数；一 hunk 一请求，不含 verifier/tips/HTTP retry。 */
+  readonly maxRequests: number;
+  /** 完整初始 user message 字符上限。 */
+  readonly maxChars: number;
+  /** 同 hunk 全部已有 main candidates 的数量/序列化字符上限；超限跳过，不静默省略。 */
+  readonly maxExistingCandidates: number;
+  readonly maxExistingCandidateChars: number;
+  /** 单次补检最多接受的独立缺陷数。 */
+  readonly maxIssuesPerHunk: number;
+}
+
 export interface CoverageLimits {
   readonly repair: CoverageRepairLimits;
+  readonly candidateCompleteness: CandidateCompletenessLimits;
 }
 
 /**
@@ -908,6 +923,14 @@ export const DEFAULT_LIMITS: Limits = {
       maxHunksPerRequest: 12,
       verifyWithTools: false,
     },
+    candidateCompleteness: {
+      enabled: false,
+      maxRequests: 4,
+      maxChars: 24_000,
+      maxExistingCandidates: 8,
+      maxExistingCandidateChars: 6_000,
+      maxIssuesPerHunk: 3,
+    },
   },
   thinking: {
     categories: {
@@ -1139,7 +1162,7 @@ const MICRO_KEYS = [
   "argumentsSummaryChars",
   "progressDetailChars",
 ] as const;
-const COVERAGE_KEYS = ["repair"] as const;
+const COVERAGE_KEYS = ["repair", "candidateCompleteness"] as const;
 const COVERAGE_REPAIR_KEYS = [
   "enabled",
   "maxRequests",
@@ -1148,6 +1171,14 @@ const COVERAGE_REPAIR_KEYS = [
   "verifyWithTools",
   // 兼容旧配置：读取时作为 limits.thinking.off 的回退，新配置不再写在这里。
   "thinkingOff",
+] as const;
+const CANDIDATE_COMPLETENESS_KEYS = [
+  "enabled",
+  "maxRequests",
+  "maxChars",
+  "maxExistingCandidates",
+  "maxExistingCandidateChars",
+  "maxIssuesPerHunk",
 ] as const;
 const THINKING_KEYS = ["categories", "off", "effort"] as const;
 const REPO_SCAN_KEYS = [
@@ -1725,6 +1756,17 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
   assertKnownKeys(coverageObj, COVERAGE_KEYS, "limits.coverage", warnings);
   const repairObj = optionalObject(coverageObj.repair, "limits.coverage.repair", warnings);
   assertKnownKeys(repairObj, COVERAGE_REPAIR_KEYS, "limits.coverage.repair", warnings);
+  const completenessObj = optionalObject(
+    coverageObj.candidateCompleteness,
+    "limits.coverage.candidateCompleteness",
+    warnings,
+  );
+  assertKnownKeys(
+    completenessObj,
+    CANDIDATE_COMPLETENESS_KEYS,
+    "limits.coverage.candidateCompleteness",
+    warnings,
+  );
   const coverage: CoverageLimits = {
     repair: {
       enabled: boolOr(
@@ -1760,6 +1802,48 @@ export function parseLimits(raw: unknown, warnings: string[]): Limits {
         repairObj.verifyWithTools,
         "limits.coverage.repair.verifyWithTools",
         DEFAULT_LIMITS.coverage.repair.verifyWithTools,
+      ),
+    },
+    candidateCompleteness: {
+      enabled: boolOr(
+        completenessObj.enabled,
+        "limits.coverage.candidateCompleteness.enabled",
+        DEFAULT_LIMITS.coverage.candidateCompleteness.enabled,
+      ),
+      maxRequests: intOr(
+        completenessObj.maxRequests,
+        "limits.coverage.candidateCompleteness.maxRequests",
+        0,
+        64,
+        DEFAULT_LIMITS.coverage.candidateCompleteness.maxRequests,
+      ),
+      maxChars: intOr(
+        completenessObj.maxChars,
+        "limits.coverage.candidateCompleteness.maxChars",
+        1_000,
+        500_000,
+        DEFAULT_LIMITS.coverage.candidateCompleteness.maxChars,
+      ),
+      maxExistingCandidates: intOr(
+        completenessObj.maxExistingCandidates,
+        "limits.coverage.candidateCompleteness.maxExistingCandidates",
+        1,
+        50,
+        DEFAULT_LIMITS.coverage.candidateCompleteness.maxExistingCandidates,
+      ),
+      maxExistingCandidateChars: intOr(
+        completenessObj.maxExistingCandidateChars,
+        "limits.coverage.candidateCompleteness.maxExistingCandidateChars",
+        200,
+        100_000,
+        DEFAULT_LIMITS.coverage.candidateCompleteness.maxExistingCandidateChars,
+      ),
+      maxIssuesPerHunk: intOr(
+        completenessObj.maxIssuesPerHunk,
+        "limits.coverage.candidateCompleteness.maxIssuesPerHunk",
+        1,
+        8,
+        DEFAULT_LIMITS.coverage.candidateCompleteness.maxIssuesPerHunk,
       ),
     },
   };

@@ -249,6 +249,9 @@ export function buildAuditFileContent(args: {
     ...(args.audit.coverageRepair !== undefined
       ? { coverageRepair: args.audit.coverageRepair }
       : {}),
+    ...(args.audit.candidateCompleteness !== undefined
+      ? { candidateCompleteness: args.audit.candidateCompleteness }
+      : {}),
     ...(args.audit.retrievalBudget !== undefined
       ? { retrievalBudget: args.audit.retrievalBudget }
       : {}),

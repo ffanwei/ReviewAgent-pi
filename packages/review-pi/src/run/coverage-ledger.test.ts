@@ -527,6 +527,8 @@ describe("assertCoverageInvariant", () => {
           hunks: 1,
           candidate: 1,
           noIssue: 0,
+          candidateRejected: 0,
+          unresolved: 0,
           notReached: 0,
           outOfHunk: 0,
           byCause: { ...base.counts.byCause },

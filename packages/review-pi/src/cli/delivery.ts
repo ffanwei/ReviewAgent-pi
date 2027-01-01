@@ -409,6 +409,18 @@ function announceInput(input: DeliveryInput): void {
         )} / 预算跳过 ${String(repair.skippedByBudget)}${verification}\n`,
     );
   }
+  const completeness = audit.candidateCompleteness;
+  if (completeness !== undefined && completeness.enabled) {
+    log(
+      `review-pi: 兄弟缺陷补检 请求 ${String(completeness.requests)}（失败 ${String(
+        completeness.failedRequests,
+      )}）/ hunk ${String(completeness.hunksSent)} / 新候选 ${String(
+        completeness.candidates,
+      )} / 采纳 ${String(completeness.acceptedFindings)} / 重复 ${String(
+        completeness.duplicateCandidates,
+      )}\n`,
+    );
+  }
 }
 
 /** 覆盖补报：变更文件全集 − 已上报（ADR-0061 / ADR-0068）；失败只留痕 */

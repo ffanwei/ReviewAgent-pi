@@ -7,6 +7,7 @@ import type { LlmUsage } from "../contracts/llm.js";
 import type { UsageLedgerSummary } from "../observability/usage-ledger.js";
 import type {
   CacheBreakRecord,
+  CandidateCompletenessAudit,
   CandidateNormalizationRecord,
   CandidateRejection,
   CandidateRejectionCounts,
@@ -74,6 +75,8 @@ export interface AuditLight {
   readonly retrievalBudget?: RetrievalBudgetAudit;
   /** 覆盖缺口补漏（F-01b）：只在启用时在场 */
   readonly coverageRepair?: CoverageRepairAudit;
+  /** RQ-27：兄弟缺陷补检，只在启用时在场 */
+  readonly candidateCompleteness?: CandidateCompletenessAudit;
   /** 覆盖账本 JSON 汇总（F-01c）：只在 pass 携带 coverage 时在场 */
   readonly coverageSummary?: CoverageSummary;
   /** 用量账本摘要（ADR-0066）：按 source / model 聚合，审计与 run.json 同源 */
@@ -227,6 +230,9 @@ export function toAuditLight(audit: RunAudit): AuditLight {
       ? { retrievalBudget: audit.retrievalBudget }
       : {}),
     ...(audit.coverageRepair !== undefined ? { coverageRepair: audit.coverageRepair } : {}),
+    ...(audit.candidateCompleteness !== undefined
+      ? { candidateCompleteness: audit.candidateCompleteness }
+      : {}),
     ...(audit.coverage !== undefined ? { coverageSummary: summarizeCoverage(audit.coverage) } : {}),
     ...(audit.usageLedger !== undefined ? { usageLedger: audit.usageLedger } : {}),
   };

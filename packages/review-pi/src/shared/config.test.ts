@@ -1859,6 +1859,52 @@ describe("loadConfig：limits.coverage.repair（F-01b）", () => {
   });
 });
 
+describe("loadConfig：limits.coverage.candidateCompleteness（RQ-27）", () => {
+  test("缺省关闭并带独立有界预算", () => {
+    const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;
+    expect(config.limits.coverage.candidateCompleteness).toEqual({
+      enabled: false,
+      maxRequests: 4,
+      maxChars: 24_000,
+      maxExistingCandidates: 8,
+      maxExistingCandidateChars: 6_000,
+      maxIssuesPerHunk: 3,
+    });
+  });
+
+  test("可显式开启并覆盖独立预算", () => {
+    const config = loadConfig({
+      configPath: writeConfig(minimalConfig(
+        `,"limits":{"coverage":{"candidateCompleteness":{"enabled":true,"maxRequests":2,"maxChars":12000,"maxExistingCandidates":4,"maxExistingCandidateChars":3000,"maxIssuesPerHunk":2}}}`,
+      )),
+    }).config;
+    expect(config.limits.coverage.candidateCompleteness).toEqual({
+      enabled: true,
+      maxRequests: 2,
+      maxChars: 12_000,
+      maxExistingCandidates: 4,
+      maxExistingCandidateChars: 3_000,
+      maxIssuesPerHunk: 2,
+    });
+    expect(config.overridden).toContain("limits.coverage.candidateCompleteness");
+  });
+
+  test("config init 模板显式保留默认关闭的实验块", () => {
+    expect(DEFAULT_CONFIG_TEMPLATE).toContain('"candidateCompleteness"');
+    const config = loadConfig({ configPath: writeConfig(DEFAULT_CONFIG_TEMPLATE) }).config;
+    expect(config.limits.coverage.candidateCompleteness.enabled).toBe(false);
+  });
+
+  test("非法预算 fail fast", () => {
+    expect(() => loadConfig({
+      configPath: writeConfig(minimalConfig(
+        `,"limits":{"coverage":{"candidateCompleteness":{"maxIssuesPerHunk":0}}}`,
+      )),
+    })).toThrow(/limits\.coverage\.candidateCompleteness\.maxIssuesPerHunk/);
+  });
+});
+
+
 describe("loadConfig：limits.thinking（ADR-0131）", () => {
   test("缺省：agent 流式会话开思考（锁档），五类一次性调用全部关思考，off 映射与旧缺省同源", () => {
     const config = loadConfig({ configPath: writeConfig(minimalConfig()) }).config;

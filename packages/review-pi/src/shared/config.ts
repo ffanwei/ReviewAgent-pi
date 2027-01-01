@@ -612,6 +612,18 @@ function effectiveValues(config: ResolvedConfig): Readonly<Record<string, unknow
         config.limits.coverage.repair.maxHunksPerRequest;
       values["limits.coverage.repair.verifyWithTools"] =
         config.limits.coverage.repair.verifyWithTools;
+      values["limits.coverage.candidateCompleteness.enabled"] =
+        config.limits.coverage.candidateCompleteness.enabled;
+      values["limits.coverage.candidateCompleteness.maxRequests"] =
+        config.limits.coverage.candidateCompleteness.maxRequests;
+      values["limits.coverage.candidateCompleteness.maxChars"] =
+        config.limits.coverage.candidateCompleteness.maxChars;
+      values["limits.coverage.candidateCompleteness.maxExistingCandidates"] =
+        config.limits.coverage.candidateCompleteness.maxExistingCandidates;
+      values["limits.coverage.candidateCompleteness.maxExistingCandidateChars"] =
+        config.limits.coverage.candidateCompleteness.maxExistingCandidateChars;
+      values["limits.coverage.candidateCompleteness.maxIssuesPerHunk"] =
+        config.limits.coverage.candidateCompleteness.maxIssuesPerHunk;
       continue;
     }
     // RM-02 实验键是标量而不是块；避免按字符展开。
@@ -1338,6 +1350,15 @@ ${excludeGlobLines}
         "maxHunksPerRequest": 12,        // 单请求最多带多少个 not-reached hunk。
         "verifyWithTools": false          // 实验开关：补漏验证器允许调用工具（缺省 false；开启后成本明显上升）。
         // 兼容旧配置：limits.coverage.repair.thinkingOff 仍可读（回退到 limits.thinking.off）并告警，新配置不写这里。
+      },
+      // RQ-27：已有 main candidate 的高风险 hunk 补检兄弟缺陷；首轮实验默认关闭。
+      "candidateCompleteness": {
+        "enabled": false,
+        "maxRequests": 4,               // 每 pass/shard 初始生成请求数；一 hunk 一请求，不含验证/修复重试。
+        "maxChars": 24000,              // 完整初始 user message 字符上限。
+        "maxExistingCandidates": 8,     // 同 hunk 已有 main candidates 超限则跳过，不静默省略。
+        "maxExistingCandidateChars": 6000,
+        "maxIssuesPerHunk": 3
       }
     }
   }
